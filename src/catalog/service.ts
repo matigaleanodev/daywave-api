@@ -508,6 +508,12 @@ export function createCatalogService(
         throw new CatalogInputError('Las obras deben ser distintas y estar sin fusionar');
       }
       if (!reason.trim()) throw new CatalogInputError('Una fusión necesita motivo');
+      // Sus reclamos y entradas quedarían apuntando a una obra retirada y la obra evadiría D-1.
+      if (await repository.isReferenced(source.id)) {
+        throw new CatalogInputError(
+          `${source.id} tiene referencias editoriales y no se puede retirar: fusionar en sentido inverso; si ambas las tienen, todavía no se pueden fusionar`,
+        );
+      }
       const at = stamp();
       const sameAs = (a: Recording, b: Recording) =>
         a.mbid !== undefined && a.mbid.value === b.mbid?.value;
@@ -586,7 +592,7 @@ export function createCatalogService(
           xrefs.push({ key, target: target.id, expected: source.id });
         }
       }
-      await repository.commit({ works: [merged, retired], xrefs });
+      await repository.commit({ works: [merged, retired], xrefs, retiring: [source.id] });
       return merged;
     },
   };

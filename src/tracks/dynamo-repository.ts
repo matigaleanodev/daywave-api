@@ -10,6 +10,12 @@ import { DEFAULT_ARTIST_COOLDOWN_DAYS } from '../music-selection/rules.ts';
 import { recordingKeyOf } from '../music-selection/recording-key.ts';
 import type { IsoDate } from '../shared/dates.ts';
 import { artistControlKeys } from './artist-key.ts';
+import {
+  assertLegacyWritesAllowed,
+  LegacyWriteBlockedError,
+  legacyWriteCheck,
+  legacyWriteStamp,
+} from './legacy-guard.ts';
 import type {
   CreateTrackResult,
   ListTracksOptions,
@@ -134,6 +140,10 @@ export class DynamoTrackRepository implements TrackRepository {
       : null;
   }
 
+  assertWritable(): Promise<void> {
+    return assertLegacyWritesAllowed(this.#client, this.#tableName);
+  }
+
   async create(track: DailyTrack): Promise<CreateTrackResult> {
     const artistKeys = [...artistControlKeys(track)];
 
@@ -194,6 +204,8 @@ export class DynamoTrackRepository implements TrackRepository {
                   },
                 };
               }),
+              legacyWriteCheck(this.#tableName),
+              legacyWriteStamp(this.#tableName),
             ],
           }),
         );
@@ -202,6 +214,7 @@ export class DynamoTrackRepository implements TrackRepository {
         if (!(error instanceof TransactionCanceledException)) throw error;
         const codes = (error.CancellationReasons ?? []).map((reason) => reason.Code ?? 'None');
         const failed = (index: number) => codes[index] === 'ConditionalCheckFailed';
+        if (failed(3 + artistKeys.length)) throw new LegacyWriteBlockedError();
         if (failed(0)) return 'already-exists';
         if (failed(1)) return 'duplicate-track';
         if (failed(2)) return 'duplicate-recording';

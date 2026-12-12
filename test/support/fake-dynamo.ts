@@ -32,6 +32,10 @@ export function fakeDynamo({ pageSize }: { pageSize?: number } = {}) {
         transactions();
         const entries = command.input.TransactItems ?? [];
         const reasons = entries.map((entry) => {
+          if (entry.ConditionCheck) {
+            const exists = items.has(keyOf(entry.ConditionCheck.Key as Record<string, unknown>));
+            return { Code: exists ? 'ConditionalCheckFailed' : 'None' };
+          }
           const put = entry.Put;
           const del = entry.Delete;
           const values = (put ?? del)?.ExpressionAttributeValues as

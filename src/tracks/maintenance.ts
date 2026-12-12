@@ -15,6 +15,7 @@ import {
   recordingClaimKey,
   TRACKS_PARTITION,
 } from './dynamo-repository.ts';
+import { assertLegacyWritesAllowed, legacyWriteCheck } from './legacy-guard.ts';
 import { isPublicSomewhere } from './publication.ts';
 import type { DailyTrack } from './types.ts';
 
@@ -164,7 +165,8 @@ export async function auditControlRecords(
 
   const trackDates = new Set(tracks.map((track) => track.date));
   const existingClaims = new Set<string>();
-  for (const item of claimItems) {
+  // Los reclamos `work#` y los registros `art#` son del modelo editorial: no se auditan aquí.
+  for (const item of claimItems.filter((i) => !String(i.date).startsWith('work#'))) {
     const key = String(item.date);
     const heldBy = item.trackDate as IsoDate;
     const kind = key.split('#')[0];
@@ -189,7 +191,7 @@ export async function auditControlRecords(
   }
 
   const existingArtists = new Map<string, { dates: IsoDate[]; version: number }>();
-  for (const item of artistItems) {
+  for (const item of artistItems.filter((i) => !String(i.date).startsWith('art#'))) {
     const key = String(item.date);
     const dates = (item.dates as IsoDate[] | undefined) ?? [];
     const version = item.version as number;
@@ -263,6 +265,7 @@ export async function reindexControlRecords(
     blocked: audit.conflicts.length > 0,
   };
   if (report.blocked || !write) return report;
+  await assertLegacyWritesAllowed(client, tableName);
 
   report.written = 0;
   for (const { key, trackDate } of audit.missingClaims) {
@@ -425,6 +428,7 @@ export async function applyControlRepair(
   rawPlan: ControlRepairPlan,
 ): Promise<ApplyRepairResult> {
   const { ops } = parseControlRepairPlan(rawPlan);
+  await assertLegacyWritesAllowed(client, tableName);
 
   const itemOf = (op: ControlRepairOp) => {
     const Key = { pk: op.pk, date: op.key };
@@ -541,6 +545,7 @@ export async function removeTrack(
   } = {},
 ): Promise<RemoveResult> {
   if (isPublicSomewhere(date, clock())) return 'published';
+  await assertLegacyWritesAllowed(client, tableName);
   const read = async (pk: string, key: string) =>
     (
       await client.send(
@@ -601,6 +606,7 @@ export async function removeTrack(
       },
     });
   }
+  items.push(legacyWriteCheck(tableName));
   if (isPublicSomewhere(date, clock())) return 'published';
   try {
     await client.send(new TransactWriteCommand({ TransactItems: items }));

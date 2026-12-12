@@ -12,6 +12,8 @@ import type { Artist, Work } from './types.ts';
 export const WORK_PARTITION = 'WORK';
 export const ARTIST_PARTITION = 'CATART';
 export const XREF_PARTITION = 'XREF';
+/** Guardián que escribe el modelo editorial al referenciar una obra. */
+export const WORKREF_PARTITION = 'WORKREF';
 const MAX_TRANSACTION_ITEMS = 100;
 
 export class DynamoCatalogRepository implements CatalogRepository {
@@ -49,6 +51,10 @@ export class DynamoCatalogRepository implements CatalogRepository {
     return item ? (item.target as string) : null;
   }
 
+  async isReferenced(workId: string) {
+    return (await this.#get(WORKREF_PARTITION, workId)) !== null;
+  }
+
   async listWorks() {
     const works: Work[] = [];
     let startKey: Record<string, unknown> | undefined;
@@ -68,7 +74,7 @@ export class DynamoCatalogRepository implements CatalogRepository {
     return works;
   }
 
-  async commit({ works = [], artists = [], xrefs = [] }: CatalogCommit) {
+  async commit({ works = [], artists = [], xrefs = [], retiring = [] }: CatalogCommit) {
     const versioned = (pk: string, item: Work | Artist) => ({
       Put: {
         TableName: this.#tableName,
@@ -96,6 +102,13 @@ export class DynamoCatalogRepository implements CatalogRepository {
                 ExpressionAttributeNames: { '#target': 'target' },
                 ExpressionAttributeValues: { ':expected': expected },
               }),
+        },
+      })),
+      ...retiring.map((id) => ({
+        ConditionCheck: {
+          TableName: this.#tableName,
+          Key: { pk: WORKREF_PARTITION, date: id },
+          ConditionExpression: 'attribute_not_exists(pk)',
         },
       })),
     ];
