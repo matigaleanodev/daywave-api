@@ -544,6 +544,135 @@ describe('idempotencia, concurrencia y fallos', () => {
   });
 });
 
+describe('listados que se cruzan con otra asignación (falso «sin adoptar»)', () => {
+  /**
+   * Entre la lectura de días de `neighbours` y la de proyecciones, `concurrent` termina una orden:
+   * su `TRACK` aparece y su `DAY` no. Hasta `times` cruces, uno por lectura de días con rango.
+   */
+  function raceAfterDayList(
+    w: ReturnType<typeof world>,
+    concurrent: (round: number) => Promise<unknown>,
+    times = 1,
+  ) {
+    const list = w.store.list.bind(w.store);
+    let round = 0;
+    let inside = false;
+    w.store.list = async (pk, range) => {
+      const items = await list(pk, range);
+      if (pk === 'DAY' && range && round < times && !inside) {
+        round += 1;
+        inside = true;
+        try {
+          await concurrent(round);
+        } finally {
+          inside = false;
+        }
+      }
+      return items;
+    };
+    return () => round;
+  }
+
+  const assignedEvents = async (w: ReturnType<typeof world>) =>
+    (await w.service.history())
+      .filter((e) => e.action === 'assigned')
+      .map((e) => e.date)
+      .sort();
+
+  it('la primera activación con otra asignación simultánea no da un falso «sin adoptar»', async () => {
+    const w = world([work(1), work(2)]);
+    const [a, b] = [await w.approved(1), await w.approved(2)];
+    raceAfterDayList(w, () => w.service.assign('2027-02-10', b));
+    const result = await w.service.assign(DATE, a);
+    expect(result.data.entryId).toBe(a);
+    expect((await w.projected()).map((t) => t.date)).toEqual([DATE, '2027-02-10']);
+    expect(await w.store.get('CONFIG', 'editorial-model')).not.toBeNull();
+    expect(await assignedEvents(w)).toEqual([DATE, '2027-02-10']);
+    expect(await w.store.list('CLAIM')).toHaveLength(2);
+  });
+
+  it('con el modelo activo, fechas distintas a la vez terminan las dos sin duplicar', async () => {
+    const w = world([work(1), work(2), work(3)]);
+    const [a, b, c] = [await w.approved(1), await w.approved(2), await w.approved(3)];
+    await w.service.assign('2027-06-01', c);
+    raceAfterDayList(w, () => w.service.assign('2027-02-10', b));
+    await w.service.assign(DATE, a, {}, { requestId: 'asignar-a' });
+    expect((await w.projected()).map((t) => t.date)).toEqual([DATE, '2027-02-10', '2027-06-01']);
+    expect(await assignedEvents(w)).toEqual([DATE, '2027-02-10', '2027-06-01']);
+    // El reintento interno no deja la orden a medias: repetirla es una repetición sin efectos.
+    expect((await w.service.assign(DATE, a, {}, { requestId: 'asignar-a' })).replayed).toBe(true);
+    expect(await assignedEvents(w)).toHaveLength(3);
+  });
+
+  it('la misma fecha tomada mientras se listaba se informa como ocupada, no «sin adoptar»', async () => {
+    const w = world([work(1), work(2)]);
+    const [a, b] = [await w.approved(1), await w.approved(2)];
+    raceAfterDayList(w, () => w.service.assign(DATE, b));
+    await expect(w.service.assign(DATE, a)).rejects.toEqual(code('DATE_TAKEN'));
+    expect((await w.projected()).map((t) => t.title)).toEqual(['Tema 2']);
+  });
+
+  it('la misma obra tomada en otra fecha mientras se listaba se informa por su reclamo', async () => {
+    const w = world([work(1)]);
+    const id = await w.approved(1);
+    const { data } = await w.service.propose({
+      workId: 'wrk_1',
+      recordingId: 'rec_1b',
+      notes: NOTES,
+    });
+    await w.service.approve(data.id);
+    await w.service.link('rec_1b', spotify(2));
+    raceAfterDayList(w, () => w.service.assign('2027-09-01', data.id));
+    const error = (await w.service.assign(DATE, id).catch((e: unknown) => e)) as EditorialError;
+    expect(error.code).toBe('RULE_VIOLATION');
+    expect(error.message).toContain('D-1 la obra ya ocupa 2027-09-01');
+    expect(await w.projected()).toHaveLength(1);
+    expect(await w.store.list('CLAIM')).toHaveLength(1);
+  });
+
+  it('una carga antigua real sigue bloqueando aunque además se cruce otra asignación', async () => {
+    const w = world([work(1), work(2)]);
+    // Fuera del año pero dentro de la ventana de 2027-01-05; no afecta a 2027-03-10.
+    const legacy = { pk: 'TRACK', date: '2026-12-20', title: 'Vieja' };
+    await w.store.transact([{ type: 'put', item: legacy, expect: 'absent' }]);
+    const [a, b] = [await w.approved(1), await w.approved(2)];
+    raceAfterDayList(w, () => w.service.assign('2027-03-10', b));
+    const error = (await w.service
+      .assign('2027-01-05', a)
+      .catch((e: unknown) => e)) as EditorialError;
+    expect(error.code).toBe('RULE_VIOLATION');
+    expect(error.message).toContain('sin adoptar: 2026-12-20');
+    expect(error.message).not.toContain('2027-03-10');
+    expect((await w.projected()).map((t) => t.date)).toEqual(['2026-12-20', '2027-03-10']);
+    expect(await w.store.get('TRACK', '2026-12-20')).toEqual(legacy);
+  });
+
+  it('aunque cada intento se cruce con otra asignación, termina sin «sin adoptar»', async () => {
+    const w = world([1, 2, 3, 4, 5, 6, 7, 8].map((n) => work(n)));
+    const id = await w.approved(1);
+    const others: string[] = [];
+    for (const n of [2, 3, 4, 5, 6, 7, 8]) others.push(await w.approved(n));
+    const rounds = raceAfterDayList(
+      w,
+      (round) => w.service.assign(`2027-0${round + 2}-15`, others[round - 1]!),
+      others.length,
+    );
+    await w.service.assign(DATE, id);
+    // La primera vuelta choca por la activación simultánea; la segunda se confirma.
+    expect(rounds()).toBe(2);
+    expect((await w.projected()).map((t) => t.date)).toEqual([DATE, '2027-03-15', '2027-04-15']);
+  });
+
+  it('why no informa «sin adoptar» si se cruza otra asignación', async () => {
+    const w = world([work(1), work(2)]);
+    const [a, b] = [await w.approved(1), await w.approved(2)];
+    await w.service.assign(DATE, a);
+    raceAfterDayList(w, () => w.service.assign('2027-02-10', b));
+    const result = await w.service.why(DATE);
+    expect('evaluation' in result && result.evaluation.blocking).toEqual([]);
+  });
+});
+
 describe('regresiones de la revisión', () => {
   const correct = (w: ReturnType<typeof world>, field: 'year' | 'genre', value: string) =>
     createCatalogService(w.catalog).correct('wrk_1', {

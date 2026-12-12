@@ -189,6 +189,87 @@ describe('modelo editorial sobre DynamoDB Local', () => {
     expect((await w.store.list('CLAIM')).filter((c) => c.date.startsWith('work#'))).toEqual([]);
   });
 
+  describe('listados cruzados con otra asignación (falso «sin adoptar»)', () => {
+    /** Entre la lectura de días y la de proyecciones de una orden, otra orden termina. */
+    function raceAfterDayList(
+      w: Awaited<ReturnType<typeof world>>,
+      concurrent: () => Promise<unknown>,
+    ) {
+      const list = w.store.list.bind(w.store);
+      let raced = false;
+      w.store.list = async (pk, range) => {
+        const items = await list(pk, range);
+        if (pk === 'DAY' && range && !raced) {
+          raced = true;
+          await concurrent();
+        }
+        return items;
+      };
+    }
+    const assigned = async (w: Awaited<ReturnType<typeof world>>) =>
+      (await w.service.history())
+        .filter((e) => e.action === 'assigned')
+        .map((e) => e.date)
+        .sort();
+
+    it('la primera activación con otra asignación en el medio termina las dos', async () => {
+      const w = await world([{}, {}]);
+      const [a, b] = [await w.approved(1), await w.approved(2)];
+      raceAfterDayList(w, () => w.service.assign('2027-02-10', b));
+      await w.service.assign('2027-02-01', a);
+      expect((await w.projected()).map((t) => t.date)).toEqual(['2027-02-01', '2027-02-10']);
+      expect(await w.store.get('CONFIG', 'editorial-model')).not.toBeNull();
+      expect(await assigned(w)).toEqual(['2027-02-01', '2027-02-10']);
+    });
+
+    it('la misma fecha tomada en el medio se informa como ocupada', async () => {
+      const w = await world([{}, {}]);
+      const [a, b] = [await w.approved(1), await w.approved(2)];
+      raceAfterDayList(w, () => w.service.assign('2027-02-01', b));
+      await expect(w.service.assign('2027-02-01', a)).rejects.toMatchObject({
+        code: 'DATE_TAKEN',
+      });
+      expect(await w.store.list('CLAIM')).toHaveLength(1);
+    });
+
+    it('asignaciones paralelas en fechas distintas: ninguna queda frenada por «sin adoptar»', async () => {
+      const w = await world([{}, {}, {}, {}]);
+      const ids = [
+        await w.approved(1),
+        await w.approved(2),
+        await w.approved(3),
+        await w.approved(4),
+      ];
+      const order = (n: number) => ({ requestId: `paralela-${n}` });
+      const run = () =>
+        Promise.allSettled(
+          ids.map((id, n) => w.service.assign(`2027-0${n + 2}-01`, id, {}, order(n))),
+        );
+      for (const result of await run()) {
+        // Solo vale un conflicto transitorio que agotó sus reintentos; nunca una regla.
+        if (result.status === 'rejected') {
+          expect(result.reason).toMatchObject({ code: 'VERSION_CONFLICT' });
+        }
+      }
+      expect((await run()).every((r) => r.status === 'fulfilled')).toBe(true);
+      expect(await assigned(w)).toEqual(['2027-02-01', '2027-03-01', '2027-04-01', '2027-05-01']);
+      expect(await w.store.list('CLAIM')).toHaveLength(4);
+      expect(await w.projected()).toHaveLength(4);
+    });
+
+    it('una canción antigua real sigue bloqueando aunque se cruce otra asignación', async () => {
+      const w = await world([{}, {}]);
+      const legacy = new DynamoTrackRepository(w.client, w.tableName);
+      expect(await legacy.create(track('2026-12-20', 90))).toBe('created');
+      const [a, b] = [await w.approved(1), await w.approved(2)];
+      raceAfterDayList(w, () => w.service.assign('2027-03-10', b));
+      const error = (await w.service.assign('2027-01-05', a).catch((e: unknown) => e)) as Error;
+      expect(error).toMatchObject({ code: 'RULE_VIOLATION' });
+      expect(error.message).toContain('sin adoptar: 2026-12-20');
+      expect(error.message).not.toContain('2027-03-10');
+    });
+  });
+
   it('con el modelo activo, todas las operaciones editoriales siguen funcionando', async () => {
     const w = await world([{}, {}, {}]);
     const [a, b] = [await w.approved(1), await w.approved(2)];
