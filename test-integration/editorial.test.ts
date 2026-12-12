@@ -321,4 +321,54 @@ describe('modelo editorial sobre DynamoDB Local', () => {
     const audit = await auditControlRecords(w.client, w.tableName);
     expect(audit.findings.filter((f) => JSON.stringify(f).includes('wrk_'))).toEqual([]);
   });
+
+  it('nota de X: escribe, aprueba, consulta fechas futuras y no cambia lo público', async () => {
+    const w = await world([{}, {}]);
+    const [a, b] = [await w.approved(1), await w.approved(2)];
+    await w.service.assign('2027-02-01', a);
+    await w.service.assign('2027-02-02', b);
+    const before = await snapshotTable(w.client, w.tableName);
+    const projected = await w.projected();
+    const text = 'A song picked for this test, with a short note written only for X.';
+    await w.service.setXNote('2027-02-01', { text });
+    await w.service.setXNote(a, { approve: true, expectedXRevision: 1 });
+    await expect(
+      w.service.setXNote(a, { text: `${text} Again.`, expectedXRevision: 0 }),
+    ).rejects.toThrow(/versión 1/);
+    expect(await w.projected()).toEqual(projected);
+    const next = await w.service.xNext({ from: '2027-02-01', count: 3 });
+    expect(next.posts.map((p) => [p.date, p.status, p.ready])).toEqual([
+      ['2027-02-01', 'approved', true],
+      ['2027-02-02', 'incomplete', false],
+      ['2027-02-03', 'incomplete', false],
+    ]);
+    // Solo cambió la entrada y su historial: ni días, ni reclamos, ni proyección.
+    const after = await snapshotTable(w.client, w.tableName);
+    const changed = (after as { pk: string; date: string }[]).filter(
+      (item) => !(before as unknown[]).some((old) => JSON.stringify(old) === JSON.stringify(item)),
+    );
+    expect([...new Set(changed.map((i) => i.pk.replace(/#\d+$/, '')))].sort()).toEqual([
+      'ENTRY',
+      'EVENT',
+      'REQ',
+    ]);
+  });
+
+  it('nota de X: dos escrituras a la vez sobre la misma versión, gana una', async () => {
+    const w = await world([{}]);
+    const a = await w.approved(1);
+    expect(
+      await outcomes([
+        w.service.setXNote(a, {
+          text: 'First note written for X, long enough to pass.',
+          expectedXRevision: 0,
+        }),
+        w.service.setXNote(a, {
+          text: 'Second note written for X, long enough to pass.',
+          expectedXRevision: 0,
+        }),
+      ]),
+    ).toEqual(ONE_WINS);
+    expect((await w.service.show(a)).entry.xNote?.revision).toBe(1);
+  });
 });

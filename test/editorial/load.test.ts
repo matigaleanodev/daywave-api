@@ -5,6 +5,7 @@ import { EditorialError } from '../../src/editorial/service.ts';
 import {
   loadSchedule,
   parseSchedule,
+  parseXNotes,
   renderLoadReport,
   rollbackSchedule,
   type LoadInput,
@@ -537,5 +538,138 @@ describe('formato de la programación', () => {
       EditorialError,
     );
     expect(() => parseSchedule({ editions: [] })).toThrow(/ediciones/);
+  });
+});
+
+describe('notas de X en la carga', () => {
+  const xText = (n: number) => `Song ${n} picked for the test, with a note written only for X.`;
+  const xNotes = (approved = false, days = [1, 2, 3]) =>
+    parseXNotes({
+      notes: Object.fromEntries(days.map((d) => [date(d), { text: xText(d), approved }])),
+    });
+
+  it('guarda las notas de X como propuestas sin aprobar y sin tocar la proyección', async () => {
+    const t = setup();
+    const plain = setup();
+    await loadSchedule(plain.target, plain.input(), { write: true });
+    const report = await loadSchedule(t.target, t.input({ xNotes: xNotes() }), { write: true });
+    expect(report.dates.map((d) => d.xNote?.status)).toEqual(['set', 'set', 'set']);
+    expect(report.complete).toBe(true);
+    const entries = (await t.service.entries()).sort((a, b) =>
+      (a.entry.date ?? '').localeCompare(b.entry.date ?? ''),
+    );
+    expect(
+      entries.map((e) => [e.entry.xNote?.text, e.entry.xNoteApproval, e.entry.revision]),
+    ).toEqual([1, 2, 3].map((d) => [xText(d), undefined, 1]));
+    expect(await t.projected()).toEqual(await plain.projected());
+    expect((await t.service.xPost(date(1))).status).toBe('pending');
+    expect(renderLoadReport(report)).toContain('nota de X guardada sin aprobar');
+  });
+
+  it('sin archivo de notas de X la carga sigue igual que antes', async () => {
+    const t = setup();
+    const report = await loadSchedule(t.target, t.input(), { write: true });
+    expect(report.dates.every((d) => d.xNote === undefined)).toBe(true);
+  });
+
+  it('es idempotente y no pisa una nota editada después de la carga', async () => {
+    const t = setup();
+    await loadSchedule(t.target, t.input({ xNotes: xNotes() }), { write: true });
+    const edited = `${xText(2)} Edited by hand.`;
+    await t.service.setXNote(date(2), { text: edited });
+    const first = t.store.snapshot();
+    const again = await loadSchedule(t.target, t.input({ xNotes: xNotes() }), { write: true });
+    expect(again.dates.map((d) => d.xNote?.status)).toEqual(['unchanged', 'kept', 'unchanged']);
+    expect(t.store.snapshot()).toEqual(first);
+    expect((await t.service.show(again.dates[1]!.entryId!)).entry.xNote?.text).toBe(edited);
+  });
+
+  it('solo aprueba lo que el archivo marca como aprobado, también en una corrida posterior', async () => {
+    const t = setup();
+    await loadSchedule(t.target, t.input({ xNotes: xNotes() }), { write: true });
+    const report = await loadSchedule(t.target, t.input({ xNotes: xNotes(true, [1]) }), {
+      write: true,
+    });
+    expect(report.dates.map((d) => d.xNote?.status)).toEqual(['approved', undefined, undefined]);
+    expect((await t.service.xPost(date(1))).status).toBe('approved');
+    expect((await t.service.xPost(date(2))).status).toBe('pending');
+  });
+
+  it('no reaprueba una aprobación vencida: la informa para revisarla a mano', async () => {
+    const t = setup();
+    const first = await loadSchedule(t.target, t.input({ xNotes: xNotes(true, [1]) }), {
+      write: true,
+    });
+    expect(first.dates[0]!.xNote?.status).toBe('approved');
+    const { entry } = await t.service.show(first.dates[0]!.entryId!);
+    await t.service.revise(entry.id, {
+      notes: { en: `${entry.notes.en} Revised by hand.` },
+      approve: true,
+    });
+    expect((await t.service.xPost(date(1))).status).toBe('pending');
+    const again = await loadSchedule(t.target, t.input({ xNotes: xNotes(true, [1]) }), {
+      write: true,
+    });
+    expect(again.dates[0]!.xNote?.status).toBe('stale');
+    expect((await t.service.xPost(date(1))).status).toBe('pending');
+    expect(renderLoadReport(again)).toContain('aprobarla a mano');
+  });
+
+  it('informa la nota de X que no se pudo cargar porque la edición no se propuso', async () => {
+    const t = setup();
+    await loadSchedule(t.target, t.input(), { write: true });
+    t.json.editions[1]!.notes = {
+      es: 'Otra nota inventada para la misma canción, también sin proveedores externos.',
+      en: 'Another made up note for the same song, also with no external providers.',
+    };
+    const report = await loadSchedule(
+      t.target,
+      t.input({ schedule: parseSchedule(t.json), xNotes: xNotes() }),
+      { write: true },
+    );
+    expect(report.dates[1]).toMatchObject({ status: 'blocked', xNote: { status: 'skipped' } });
+    expect(renderLoadReport(report)).toContain('nota de X sin cargar');
+  });
+
+  it('un texto inválido marcado como aprobado no bloquea la fecha: se informa', async () => {
+    const t = setup();
+    const notes = parseXNotes({ notes: { [date(1)]: { text: 'Too short.', approved: true } } });
+    const report = await loadSchedule(t.target, t.input({ xNotes: notes }), { write: true });
+    expect(report.dates[0]).toMatchObject({ status: 'ready', xNote: { status: 'error' } });
+    expect(report.complete).toBe(true);
+  });
+
+  it('prepara el texto aunque la fecha quede bloqueada por una revisión, sin desbloquearla', async () => {
+    const t = setup([{}, { confidence: 'low' }, {}]);
+    const report = await loadSchedule(t.target, t.input({ xNotes: xNotes() }), { write: true });
+    expect(report.dates[1]).toMatchObject({ status: 'review', xNote: { status: 'set' } });
+    expect(await t.service.calendar(date(2), date(2))).toEqual([]);
+  });
+
+  it('el dry-run no escribe las notas de X', async () => {
+    const t = setup();
+    const report = await loadSchedule(t.target, t.input({ xNotes: xNotes() }), { write: false });
+    expect(report.dates.map((d) => d.xNote?.status)).toEqual(['set', 'set', 'set']);
+    expect(t.store.snapshot()).toEqual([]);
+  });
+
+  it('la reversión sigue funcionando con notas de X guardadas', async () => {
+    const t = setup();
+    await loadSchedule(t.target, t.input({ xNotes: xNotes() }), { write: true });
+    const report = await rollbackSchedule(t.target, t.input(), { write: true, reason: 'ensayo' });
+    expect(report.dates.map((d) => d.status)).toEqual(['reverted', 'reverted', 'reverted']);
+  });
+
+  it('rechaza un archivo mal formado o con fechas fuera de la programación', async () => {
+    expect(() => parseXNotes({ notes: { [date(1)]: 'texto suelto' } })).toThrow(EditorialError);
+    expect(() => parseXNotes({ notes: { 'no-es-fecha': { text: 'x' } } })).toThrow(/fecha/);
+    expect(() => parseXNotes({ notes: { [date(1)]: { text: 'x', approved: 'si' } } })).toThrow(
+      /approved/,
+    );
+    const t = setup();
+    await expect(
+      loadSchedule(t.target, t.input({ xNotes: xNotes(false, [9]) }), { write: true }),
+    ).rejects.toThrow(/programación/);
+    expect(t.store.snapshot()).toEqual([]);
   });
 });

@@ -151,6 +151,64 @@ describe('órdenes editoriales', () => {
   });
 });
 
+describe('notas de X', () => {
+  const X_NOTE = 'A song picked for this test, with a short note written only for X.';
+
+  async function scheduled() {
+    const id = await propose(1);
+    expect(await run('approve', id, '--write')).toBe(0);
+    expect(await run('link', 'rec_1', `--spotify=${spotify(1)}`, '--write')).toBe(0);
+    expect(await run('assign', '2027-02-01', id, '--write')).toBe(0);
+    return id;
+  }
+
+  it('escribe, aprueba y muestra el post completo de una fecha futura', async () => {
+    const id = await scheduled();
+    expect(await run('x-note', '2027-02-01', `--text=${X_NOTE}`)).toBe(0);
+    expect(output()).toContain('dry-run');
+    expect(await run('x-note', '2027-02-01', `--text=${X_NOTE}`, '--write')).toBe(0);
+    expect(await run('x-text', '2027-02-01')).toBe(0);
+    expect(output()).toContain('2027-02-01 · 032 · Tema 1 · Artista art_1');
+    expect(output()).toContain('pendiente de aprobación');
+    expect(output()).toContain(X_NOTE);
+    expect(output()).toContain('https://daywave.matiasgaleano.dev/tracks/2027-02-01');
+    expect(await run('x-note', id, '--approve', '--expected-x-revision=1', '--write')).toBe(0);
+    expect(await run('x-text', '2027-02-01', '--json')).toBe(0);
+    expect(JSON.parse(output())).toMatchObject({ status: 'approved', ready: true });
+    expect(await projected()).toBe(1);
+  });
+
+  it('lista las próximas publicaciones en texto y en JSON', async () => {
+    await scheduled();
+    expect(await run('x-next', '--from=2027-01-31', '--count=3')).toBe(0);
+    expect(output()).toContain('2027-01-31 → 2027-02-02');
+    expect(output()).toContain('2027-01-31 · 031 · sin edición');
+    expect(output()).toContain('NO programar');
+    expect(output()).toContain('protegidas y provisorias');
+    expect(await run('x-next', '--from=2027-01-31', '--count=3', '--json')).toBe(0);
+    const json = JSON.parse(output()) as { posts: { date: string; status: string }[] };
+    expect(json.posts.map((p) => [p.date, p.status])).toEqual([
+      ['2027-01-31', 'incomplete'],
+      ['2027-02-01', 'incomplete'],
+      ['2027-02-02', 'incomplete'],
+    ]);
+  });
+
+  it('por omisión arranca mañana en Buenos Aires con diez fechas', async () => {
+    expect(await run('x-next', '--json')).toBe(0);
+    const json = JSON.parse(output()) as { from: string; posts: unknown[] };
+    expect(json.from).toBe('2026-12-13');
+    expect(json.posts).toHaveLength(10);
+  });
+
+  it('valida los argumentos', async () => {
+    expect(await run('x-note', '2027-02-01')).toBe(1);
+    expect(await run('x-text')).toBe(1);
+    expect(await run('x-next', '--count=diez')).toBe(1);
+    expect(await run('x-next', '--count=0')).toBe(1);
+  });
+});
+
 describe('carga de la programación desde la CLI', () => {
   const schedule = {
     period: { from: '2027-01-01', to: '2027-01-02' },
@@ -230,6 +288,18 @@ describe('carga de la programación desde la CLI', () => {
     expect(await run('postpone', '2027-01-02', '--reason=la muevo', '--write')).toBe(0);
     expect(await run('rollback', file(), '--reason=ensayo', '--write')).toBe(2);
     expect(output()).toContain('se conserva');
+  });
+
+  it('carga las notas de X de un archivo aparte, sin aprobarlas', async () => {
+    await files();
+    const notes = path.join(dir, 'textos-x.json');
+    const text = 'A song picked for this test, with a short note written only for X.';
+    await writeFile(notes, JSON.stringify({ notes: { '2027-01-02': { text } } }));
+    expect(await run('load', file(), `--x-notes=${notes}`, '--write')).toBe(0);
+    expect(output()).toContain('nota de X guardada sin aprobar');
+    expect(await run('x-text', '2027-01-02')).toBe(0);
+    expect(output()).toContain('pendiente de aprobación');
+    expect(output()).toContain(text);
   });
 
   it('pide el archivo de la programación y el motivo de la reversión', async () => {

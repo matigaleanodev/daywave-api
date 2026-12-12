@@ -35,6 +35,24 @@ node scripts/editorial.ts rollback --file=programacion.json --reason=M --local -
 - Cada paso tiene un identificador derivado de `--run` (por defecto, el nombre del archivo): repetir la carga no cambia nada y una interrupción se recupera repitiéndola. Cambiar las notas con el mismo `--run` da `REQUEST_REUSED`; para eso está `revise`.
 - `rollback` solo deshace propuestas creadas por esa carga, en fechas que todavía ocupan, sin revisiones posteriores y aún no visibles; lo demás se informa y se conserva. No desactiva el modelo editorial ni borra enlaces, obras copiadas o historial. Termina con código 2 si algo quedó sin revertir. Después de revertir, una carga nueva necesita otro `--run`.
 
+## Notas de X
+
+Cada entrada puede tener su propia nota en inglés para X (`xNote`), aparte de las notas del sitio. Escribirla nunca cambia la revisión de la entrada, las notas del sitio, sus aprobaciones ni la proyección pública, y no hace falta para que una edición se publique.
+
+```bash
+node scripts/editorial.ts x-note 2027-01-01 --text="..." --local --write   # propuesta, sin aprobar
+node scripts/editorial.ts x-note 2027-01-01 --approve --local --write      # solo aprueba Mati
+node scripts/editorial.ts x-text 2027-01-01 --local                         # post completo, peso y estado
+node scripts/editorial.ts x-next --local [--from=F] [--count=10] [--json]
+```
+
+- `x-note` recibe una entrada o la fecha que ocupa. Un texto nuevo sube la versión de la nota de X y pierde su aprobación; `--expected-x-revision` evita pisar la edición de otro. Aprobar exige una nota válida cuyo post entre en 280.
+- Una nota válida tiene de 40 a 500 caracteres, un solo párrafo, sin comillas, hashtags, enlaces, emojis ni puntos suspensivos al final, y no es la nota del sitio en inglés ni un recorte de ella.
+- La aprobación cubre el texto, los datos del catálogo del post, las notas del sitio y la fecha: si cambia algo, queda vencida y el post vuelve a pendiente.
+- `x-next` lista un post por día desde mañana en `America/Argentina/Buenos_Aires`, también fechas futuras, sin cambiar lo que muestra la API pública. Cada post queda `approved`, `pending`, `invalid` (problemas de la nota o más de 280, que se muestra completo con su peso) o `incomplete` (sin edición, sin nota o con datos faltantes). Solo está listo para programar si está aprobado y su edición puede proyectarse; si no, dice qué falta (por ejemplo `sin-enlace-de-spotify`).
+- Todavía no se distinguen fechas protegidas y provisorias: llega con el cierre semanal.
+- `load --x-notes=notas.json` carga `{ "notes": { "AAAA-MM-DD": { "text": "...", "approved": false } } }` como un paso aparte que nunca bloquea la fecha. No pisa una nota distinta ya guardada y solo aprueba lo que el archivo marca como `approved`, en una nota nunca aprobada: una aprobación vencida se informa para que Mati la revise y apruebe a mano, nunca se renueva desde el archivo.
+
 ## Límites operativos
 
 - Desde la primera asignación de fecha exitosa, `load-track`, `edit-description`, el reindexado, la reparación y el borrado de canciones quedan deshabilitados en esa tabla, y la reposición falla antes de llamar a ningún proveedor.

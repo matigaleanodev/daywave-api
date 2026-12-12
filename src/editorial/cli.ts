@@ -12,6 +12,8 @@ import type { CatalogRepository } from '../catalog/repository.ts';
 import { createEditorialService, EditorialError, type Command, type Outcome } from './service.ts';
 import { InMemoryEditorialStore, type EditorialStore, type Item } from './store.ts';
 import type { EditorialException, Evaluation, Notes } from './types.ts';
+import { X_POST_MAX_WEIGHT } from '../x-posts/post-text.ts';
+import type { XPostView } from './x-note.ts';
 
 export const EDITORIAL_USAGE = `Uso: node scripts/editorial.ts <orden>
   propose --work=W [--recording=R] [--notes-es=T] [--notes-en=T] [--rationale=T] [--date-bound=F]
@@ -27,8 +29,11 @@ export const EDITORIAL_USAGE = `Uso: node scripts/editorial.ts <orden>
   revalidate   (reproyecta lo programado con el catálogo actual)
   entries | show <entrada> | calendar --from=F --to=F | why <fecha>
   history [--date=F] [--work=W] [--entry=E]
-  load --file=programacion.json [--run=R] [--accept-file=revisiones.json]
+  load --file=programacion.json [--run=R] [--accept-file=revisiones.json] [--x-notes=notas.json]
       (catálogo, importación y enlaces de la sesión 05 en --dir; no llama a Spotify)
+  x-note <entrada|fecha> [--text=T] [--approve] [--expected-x-revision=N]
+  x-text <fecha>   (post de X completo, con peso y estado; también fechas futuras)
+  x-next [--from=F] [--count=10]   (desde mañana en Buenos Aires; no publica nada)
   rollback --file=programacion.json [--run=R] --reason=M
 Opciones: --write  --reason=M  --request-id=ID  --expected-revision=N  --json
 Destino: --local [--dir=.tmp/catalog] | --dynamodb-endpoint=http://127.0.0.1:8000 | AWS_PROFILE
@@ -76,6 +81,10 @@ const options = {
   file: { type: 'string' },
   run: { type: 'string' },
   'accept-file': { type: 'string' },
+  'x-notes': { type: 'string' },
+  text: { type: 'string' },
+  count: { type: 'string' },
+  'expected-x-revision': { type: 'string' },
 } as const;
 
 class UsageError extends Error {}
@@ -210,6 +219,28 @@ export async function runEditorialCli(
       show: () => service.show(need(first, 'la entrada')),
       calendar: () => service.calendar(need(values.from, '--from'), need(values.to, '--to')),
       why: () => service.why(need(first, 'la fecha')),
+      'x-note': () => {
+        if (values.text === undefined && !values.approve) {
+          throw new UsageError('Indicar --text, --approve o ambos');
+        }
+        return service.setXNote(
+          need(first, 'la entrada o la fecha'),
+          {
+            ...(values.text !== undefined && { text: values.text }),
+            ...(values.approve && { approve: true }),
+            ...(values['expected-x-revision'] !== undefined && {
+              expectedXRevision: integer(values['expected-x-revision'], '--expected-x-revision'),
+            }),
+          },
+          command,
+        );
+      },
+      'x-text': () => service.xPost(need(first, 'la fecha')),
+      'x-next': () =>
+        service.xNext({
+          ...(values.from !== undefined && { from: values.from }),
+          ...(values.count !== undefined && { count: integer(values.count, '--count') }),
+        }),
       history: () =>
         service.history({
           ...(values.date !== undefined && { date: values.date }),
@@ -217,6 +248,10 @@ export async function runEditorialCli(
           ...(values.entry !== undefined && { entryId: values.entry }),
         }),
     };
+    function integer(value: string, what: string) {
+      if (!/^\d+$/.test(value)) throw new UsageError(`${what} debe ser un número entero`);
+      return Number(value);
+    }
     function assign(replace: boolean) {
       return service.assign(
         need(first, 'la fecha'),
@@ -240,6 +275,7 @@ export async function runEditorialCli(
       const {
         loadSchedule,
         parseSchedule,
+        parseXNotes,
         renderLoadReport,
         renderRollbackReport,
         rollbackSchedule,
@@ -260,6 +296,9 @@ export async function runEditorialCli(
         }),
         ...(values['accept-file'] && {
           accepted: acceptedReviews(JSON.parse(await readFile(values['accept-file'], 'utf8'))),
+        }),
+        ...(values['x-notes'] && {
+          xNotes: parseXNotes(JSON.parse(await readFile(values['x-notes'], 'utf8'))),
         }),
       };
       const target = { ...backend, ...(now && { now }) };
@@ -285,7 +324,9 @@ export async function runEditorialCli(
     if (!operation) throw new UsageError(`Orden desconocida: ${name}`);
     const result = await operation();
     if (values.write) await persist();
-    if (values.json || !isOutcome(result)) log(JSON.stringify(result, null, 2));
+    if (!values.json && name === 'x-text') log(renderXPost(result as XPostView));
+    else if (!values.json && name === 'x-next') log(renderXNext(result as XNext));
+    else if (values.json || !isOutcome(result)) log(JSON.stringify(result, null, 2));
     else print(result, log);
     return 0;
   } catch (error) {
@@ -335,4 +376,39 @@ function print(outcome: Outcome<unknown>, log: (line: string) => void) {
   }
   for (const warning of outcome.warnings) log(`  aviso: ${warning}`);
   log(`requestId ${outcome.requestId}`);
+}
+
+type XNext = Awaited<ReturnType<ReturnType<typeof createEditorialService>['xNext']>>;
+
+const X_STATUS: Record<XPostView['status'], string> = {
+  approved: 'aprobada',
+  pending: 'pendiente de aprobación',
+  invalid: 'inválida',
+  incomplete: 'incompleta',
+};
+
+/** Post de una fecha, legible para programarlo a mano. */
+export function renderXPost(post: XPostView): string {
+  const who = post.title ? `${post.title} · ${post.artist}` : 'sin edición';
+  const facts = [
+    X_STATUS[post.status],
+    post.ready ? 'lista para programar' : 'NO programar',
+    post.weight !== undefined && `peso ${post.weight}/${X_POST_MAX_WEIGHT}`,
+  ].filter(Boolean);
+  const lines = [`${post.date} · ${post.folio} · ${who}`, facts.join(' · ')];
+  if (post.issues.length > 0) lines.push(`problemas: ${post.issues.join('; ')}`);
+  if (post.blockers.length > 0) lines.push(`edición pendiente: ${post.blockers.join(', ')}`);
+  if (post.text !== undefined) lines.push('', post.text);
+  return lines.join('\n');
+}
+
+export function renderXNext(next: XNext): string {
+  const s = next.summary;
+  return [
+    `Próximas publicaciones de X: ${next.from} → ${next.to} (${next.timeZone})`,
+    `${next.posts.length} fechas · ${s.ready} listas para programar · ${s.approved} aprobadas · ${s.pending} pendientes · ${s.invalid} inválidas · ${s.incomplete} incompletas`,
+    'Todavía no se distinguen fechas protegidas y provisorias: llega con el cierre semanal (06b).',
+    'Solo consulta: nada se publica ni cambia la visibilidad pública.',
+    ...next.posts.flatMap((post) => ['', '────────', renderXPost(post)]),
+  ].join('\n');
 }
