@@ -30,6 +30,7 @@ export type PublicTrack = Pick<
   | 'createdAt'
   | 'coverUrl'
   | 'description'
+  | 'descriptionEn'
 >;
 
 export function toPublicTrack(track: DailyTrack): PublicTrack {
@@ -45,6 +46,7 @@ export function toPublicTrack(track: DailyTrack): PublicTrack {
     createdAt: track.createdAt,
     coverUrl: track.coverUrl,
     description: track.description,
+    ...(track.descriptionEn !== undefined && { descriptionEn: track.descriptionEn }),
   };
 }
 
@@ -54,9 +56,7 @@ export interface TrackResponse {
 }
 
 /** GET /api/tracks/:date */
-export interface TrackDetailResponse {
-  data: PublicTrack & Pick<DailyTrack, 'descriptionEn'>;
-}
+export type TrackDetailResponse = TrackResponse;
 
 /** GET /api/tracks */
 export interface TrackListResponse {

@@ -161,12 +161,20 @@ const leadingKeys = (...keys: string[]) => ({
 export function rolePolicies(): Record<RoleName, Json[]> {
   const functionArns = Object.values(FUNCTIONS).map(functionArn);
   return {
-    http: [lambdaLogs(FUNCTIONS.http), allow(['dynamodb:GetItem', 'dynamodb:Query'], [tableArn])],
+    // La API pública solo lee la proyección: propuestas, vetos e historial quedan fuera de su alcance.
+    http: [
+      lambdaLogs(FUNCTIONS.http),
+      allow(['dynamodb:GetItem', 'dynamodb:Query'], [tableArn], leadingKeys('TRACK')),
+    ],
     // Reposición del catálogo: lee todo el catálogo (Query) para no repetir canciones ni artistas,
     // escribe una fecha por vez (PutItem condicional) y lee las credenciales de OpenAI y Spotify.
     generate: [
       lambdaLogs(FUNCTIONS.generate),
-      allow(['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:Query'], [tableArn]),
+      // ConditionCheckItem: su alta verifica que el modelo editorial no esté activo.
+      allow(
+        ['dynamodb:ConditionCheckItem', 'dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:Query'],
+        [tableArn],
+      ),
       allow(
         ['ssm:GetParameters'],
         [

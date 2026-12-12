@@ -12,7 +12,13 @@ export class InMemoryCatalogRepository implements CatalogRepository {
   readonly #artists = new Map<string, Artist>();
   readonly #xrefs = new Map<string, string>();
 
-  constructor(snapshot: CatalogSnapshot = { works: [], artists: [], xrefs: {} }) {
+  readonly #referenced: (workId: string) => Promise<boolean>;
+
+  constructor(
+    snapshot: CatalogSnapshot = { works: [], artists: [], xrefs: {} },
+    referenced: (workId: string) => Promise<boolean> = () => Promise.resolve(false),
+  ) {
+    this.#referenced = referenced;
     for (const work of snapshot.works) this.#works.set(work.id, structuredClone(work));
     for (const artist of snapshot.artists) this.#artists.set(artist.id, structuredClone(artist));
     for (const [key, target] of Object.entries(snapshot.xrefs)) this.#xrefs.set(key, target);
@@ -34,7 +40,13 @@ export class InMemoryCatalogRepository implements CatalogRepository {
     return this.#xrefs.get(key) ?? null;
   }
 
-  async commit({ works = [], artists = [], xrefs = [] }: CatalogCommit) {
+  isReferenced(workId: string) {
+    return this.#referenced(workId);
+  }
+
+  async commit({ works = [], artists = [], xrefs = [], retiring = [] }: CatalogCommit) {
+    for (const id of retiring)
+      if (await this.#referenced(id)) throw new CatalogConflictError(`work ${id} is referenced`);
     const stale = (map: Map<string, { version: number }>, item: { id: string; version: number }) =>
       (map.get(item.id)?.version ?? 0) !== item.version - 1;
     for (const work of works)

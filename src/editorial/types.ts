@@ -1,0 +1,144 @@
+/** Modelo editorial. No duplica el catálogo: referencia obras y grabaciones por identificador. */
+import type { IsoDate } from '../shared/dates.ts';
+
+/** Versión de la política que aplican las reglas y sus parámetros. */
+export const RULES_VERSION = 'policy-1.2';
+export const ARTIST_WINDOW_DAYS = 20;
+export const ALBUM_WINDOW_DAYS = 45;
+export const RELATED_WINDOW_DAYS = 7;
+export const ARTIST_YEARLY_REFERENCE = 6;
+
+export type Actor = 'mati' | 'system';
+
+export interface Notes {
+  es?: string;
+  en?: string;
+}
+
+/** E-1 efeméride P1, E-2 noticia u oportunidad verificada, E-3 decisión de Mati. */
+export interface EditorialException {
+  kind: 'E-1' | 'E-2' | 'E-3';
+  reason: string;
+  evidence?: string;
+}
+
+export interface SelectionApproval {
+  /** Versión de la propuesta aprobada. */
+  revision: number;
+  /** Resumen de los datos aprobados; si el catálogo cambia, la aprobación queda vencida. */
+  fingerprint: string;
+  at: string;
+  actor: Actor;
+  reason: string;
+  acceptedReviews: string[];
+  rulesVersion: string;
+  evaluated: RuleResult[];
+}
+
+export interface NotesApproval {
+  revision: number;
+  hash: string;
+  at: string;
+  actor: Actor;
+}
+
+/** Propuesta editorial. Puede existir sin aprobación y sin fecha. */
+export interface Entry {
+  id: string;
+  workId: string;
+  recordingId: string;
+  state: 'candidate' | 'review' | 'approved' | 'rejected';
+  revision: number;
+  notes: Notes;
+  rationale?: string;
+  /** Las notas afirman algo sobre esta fecha: moverla exige notas nuevas. */
+  dateBound?: IsoDate;
+  date?: IsoDate;
+  selection?: SelectionApproval;
+  notesApproval?: NotesApproval;
+  createdAt: string;
+}
+
+/** Asignación de una fecha. */
+export interface Day {
+  date: IsoDate;
+  entryId?: string;
+  pinned: boolean;
+  exception?: EditorialException;
+  acceptedReviews: string[];
+}
+
+export interface Claim {
+  date: IsoDate;
+  entryId: string;
+}
+
+export interface Veto {
+  scope: 'work' | 'artist';
+  targetId: string;
+  active: boolean;
+  reason: string;
+  createdAt: string;
+  revokedAt?: string;
+}
+
+/** Referencia externa de reproducción, separada de la identidad canónica. */
+export interface Link {
+  trackId: string;
+  url: string;
+  linkedAt: string;
+}
+
+export type EventAction =
+  | 'proposed'
+  | 'revised'
+  | 'approved'
+  | 'rejected'
+  | 'assigned'
+  | 'moved'
+  | 'replaced'
+  | 'postponed'
+  | 'pinned'
+  | 'unpinned'
+  | 'vetoed'
+  | 'veto-revoked'
+  | 'linked'
+  | 'published'
+  | 'withdrawn';
+
+export interface EditorialEvent {
+  id: string;
+  at: string;
+  actor: Actor;
+  action: EventAction;
+  requestId: string;
+  date?: IsoDate;
+  entryId?: string;
+  workId?: string;
+  artistId?: string;
+  revision?: number;
+  reason?: string;
+  exception?: EditorialException;
+  before?: unknown;
+  after?: unknown;
+  rulesVersion: string;
+}
+
+export type RuleOutcome = 'pass' | 'block' | 'review' | 'warn' | 'excepted';
+
+export interface RuleResult {
+  rule: string;
+  outcome: RuleOutcome;
+  /** Código estable para aceptar una revisión (`--accept`). */
+  code: string;
+  message: string;
+}
+
+export interface Evaluation {
+  blocking: RuleResult[];
+  review: RuleResult[];
+  warnings: RuleResult[];
+  exceptionsUsed: EditorialException[];
+  evaluated: RuleResult[];
+  rulesVersion: string;
+}

@@ -12,6 +12,8 @@ export interface CatalogCommit {
   works?: Work[];
   artists?: Artist[];
   xrefs?: XrefWrite[];
+  /** Obras que dejan de estar vigentes: no pueden tener referencias editoriales. */
+  retiring?: string[];
 }
 
 export class CatalogConflictError extends Error {
@@ -26,6 +28,8 @@ export interface CatalogRepository {
   listWorks(): Promise<Work[]>;
   getArtist(id: string): Promise<Artist | null>;
   getXref(key: string): Promise<string | null>;
+  /** Si el modelo editorial (propuestas, reclamos o vetos) usa la obra. */
+  isReferenced(workId: string): Promise<boolean>;
   /** Todo o nada. Lanza `CatalogConflictError` si alguna condición no se cumple. */
   commit(changes: CatalogCommit): Promise<void>;
 }
