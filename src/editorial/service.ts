@@ -276,9 +276,13 @@ export function createEditorialService({
       others.push({ ...candidateOf(song as Song), date: day.date, entryId: day.entryId });
     }
     const managed = new Set(days.map((d) => d.date));
+    // Sin adoptar es solo lo que escribió la vía antigua, que nunca guarda `workId`. Una
+    // proyección propia (con `workId`) sale en la misma transacción que su día: si aquí aparece
+    // sin él, es otra orden confirmada entre los dos listados, no una carga antigua. Los choques
+    // con esa orden los resuelven los guardianes, el reclamo y el día en la transacción.
     const unadopted = (await store.list('TRACK', { from: start, to: end }))
-      .map((i) => i.date)
-      .filter((d) => !managed.has(d));
+      .filter((i) => !managed.has(i.date) && i.workId === undefined)
+      .map((i) => i.date);
     return { others, unadopted };
   }
 

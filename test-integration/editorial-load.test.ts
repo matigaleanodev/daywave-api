@@ -153,10 +153,9 @@ describe('carga inicial sobre DynamoDB Local', () => {
       loadSchedule(t.target, input(), { write: true }),
       loadSchedule(t.target, input(), { write: true }),
     ]);
-    // Una de las dos puede frenar una fecha (falso "sin adoptar" al leer en paralelo, falla
-    // cerrado): nunca deja datos a medias y la siguiente repetición la completa.
+    // Dos cargas a la vez solo chocan por conflictos transitorios, nunca por «sin adoptar».
     for (const item of results.flatMap((r) => [...r.dates, ...r.reserves])) {
-      if (item.error) expect(item.error.message).toMatch(/sin adoptar/);
+      if (item.error) expect(item.error.code).toBe('VERSION_CONFLICT');
     }
     const final = await loadSchedule(t.target, input(), { write: true });
     expect(final.complete).toBe(true);
@@ -167,6 +166,57 @@ describe('carga inicial sobre DynamoDB Local', () => {
     expect(days.map((d) => [d.date, d.approvals, d.projected])).toEqual(
       [1, 2, 3, 4].map((n) => [day(n), 'approved', true]),
     );
+  });
+
+  it('una carga interrumpida con una asignación ajena en el medio se reanuda y se revierte sin tocarla', async () => {
+    const t = await table();
+    const { input } = fixture();
+    await t.catalog.commit({ works: [work(6)] });
+    const foreign = await t.approved(6);
+    const list = t.store.list.bind(t.store);
+    const transact = t.store.transact.bind(t.store);
+    let raced = false;
+    let cut = true;
+    const store = {
+      get: t.store.get.bind(t.store),
+      list: async (pk: string, range?: { from: string; to: string }) => {
+        const items = await list(pk, range);
+        if (pk === 'DAY' && range && !raced) {
+          raced = true;
+          await t.service.assign('2027-03-10', foreign);
+        }
+        return items;
+      },
+      transact: async (writes: Parameters<typeof transact>[0]) => {
+        const key = (w: (typeof writes)[number]) => (w.type === 'put' ? w.item : w.key);
+        if (cut && writes.some((w) => key(w).pk === 'DAY' && key(w).date === day(3))) {
+          cut = false;
+          throw new Error('corte de red');
+        }
+        return transact(writes);
+      },
+    };
+    const first = await loadSchedule({ ...t.target, store }, input(), { write: true });
+    expect(first.complete).toBe(false);
+    expect(first.dates.map((d) => d.error?.code ?? d.status)).toEqual([
+      'ready',
+      'ready',
+      'INTERNAL',
+      'ready',
+    ]);
+    const resumed = await loadSchedule(t.target, input(), { write: true });
+    expect(resumed.complete).toBe(true);
+    expect((await t.service.entries()).filter((e) => e.entry.workId !== 'wrk_6')).toHaveLength(5);
+
+    const rollback = await rollbackSchedule(t.target, input(), { write: true, reason: 'ensayo' });
+    expect(rollback.dates.every((d) => d.status === 'reverted')).toBe(true);
+    const [kept] = await t.service.calendar('2027-03-10', '2027-03-10');
+    expect(kept).toMatchObject({ entryId: foreign, projected: true });
+    const history = await t.service.history();
+    expect(history.filter((e) => e.action === 'assigned' && e.date === '2027-03-10')).toHaveLength(
+      1,
+    );
+    expect(history.filter((e) => e.action === 'assigned' && e.date === day(3))).toHaveLength(1);
   });
 
   it('el dry-run no activa el modelo editorial; la carga sí, y bloquea las altas antiguas', async () => {
