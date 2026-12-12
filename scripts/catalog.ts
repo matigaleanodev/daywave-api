@@ -141,7 +141,7 @@ if (command === 'list') {
               ? 'el post contiene emojis'
               : issue.reason === 'ADDITIONAL_URL'
                 ? 'el post contiene enlaces adicionales'
-                : 'el post requiere tres hashtags únicos';
+                : 'faltan datos del catálogo para el post';
     console.log(`${issue.date} · X · ${message}`);
   }
 } else {

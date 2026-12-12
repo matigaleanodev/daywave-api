@@ -4,6 +4,7 @@ import { DynamoCatalogRepository } from '../src/catalog/dynamo-repository.ts';
 import {
   loadSchedule,
   parseSchedule,
+  parseXNotes,
   rollbackSchedule,
   type LoadInput,
 } from '../src/editorial/load.ts';
@@ -144,6 +145,36 @@ describe('carga inicial sobre DynamoDB Local', () => {
       after.filter((i) => i.pk === 'DAY').every((i) => !(i.data as { entryId?: string }).entryId),
     ).toBe(true);
     expect(after.filter((i) => String(i.date).startsWith('work#'))).toEqual([]);
+  });
+
+  it('carga notas de X sin aprobarlas, repite sin cambios, conserva ediciones y revierte', async () => {
+    const t = await table();
+    const { input } = fixture();
+    const text = (n: number) => `Song ${n} picked for the test, with a note written only for X.`;
+    const xNotes = parseXNotes({
+      notes: Object.fromEntries([1, 2, 3, 4].map((n) => [day(n), { text: text(n) }])),
+    });
+    const report = await loadSchedule(t.target, { ...input(), xNotes }, { write: true });
+    expect(report.dates.map((d) => d.xNote?.status)).toEqual(['set', 'set', 'set', 'set']);
+    const next = await t.service.xNext({ from: day(1), count: 4 });
+    expect(next.summary).toMatchObject({ pending: 4, approved: 0, ready: 0 });
+    await t.service.setXNote(day(3), { text: `${text(3)} Edited.` });
+    const loaded = await snapshotTable(t.client, t.tableName);
+    const again = await loadSchedule(t.target, { ...input(), xNotes }, { write: true });
+    expect(again.dates.map((d) => d.xNote?.status)).toEqual([
+      'unchanged',
+      'unchanged',
+      'kept',
+      'unchanged',
+    ]);
+    expect(await snapshotTable(t.client, t.tableName)).toEqual(loaded);
+    const rollback = await rollbackSchedule(t.target, input(), { write: true, reason: 'ensayo' });
+    expect(rollback.dates.map((d) => d.status)).toEqual([
+      'reverted',
+      'reverted',
+      'reverted',
+      'reverted',
+    ]);
   });
 
   it('dos cargas simultáneas no duplican nada y una repetición completa lo que quedó', async () => {

@@ -62,7 +62,21 @@ export interface LoadInput {
   source: CatalogSnapshot;
   /** Revisiones que Mati resolvió por escrito, por fecha o `reserva-N`. Nunca se suponen. */
   accepted?: Record<string, string[]>;
+  /** Notas de X por fecha. `approved` solo lo marca Mati; por omisión quedan sin aprobar. */
+  xNotes?: Record<IsoDate, XNoteInput>;
 }
+
+export interface XNoteInput {
+  text: string;
+  approved: boolean;
+}
+
+/**
+ * set: guardada por esta carga · approved: aprobada por esta carga · unchanged: ya estaba igual ·
+ * kept: había otro texto (una edición posterior) y se conserva · error: no se pudo guardar.
+ */
+export type XNoteLoadStatus =
+  'set' | 'approved' | 'unchanged' | 'kept' | 'stale' | 'skipped' | 'error';
 
 export interface LoadTarget {
   store: EditorialStore;
@@ -96,6 +110,8 @@ export interface DateReport {
   review: string[];
   replayed: boolean;
   error?: StepError;
+  /** Solo si el archivo de notas de X trae esta fecha. No cuenta para `complete`. */
+  xNote?: { status: XNoteLoadStatus; error?: StepError };
 }
 
 export interface ReserveReport {
@@ -184,6 +200,23 @@ export function parseSchedule(json: unknown): Schedule {
   return { editions: parsed.sort((a, b) => a.date.localeCompare(b.date)), reserves };
 }
 
+/** Lee el archivo de notas de X: `{ "notes": { "AAAA-MM-DD": { "text", "approved"? } } }`. */
+export function parseXNotes(json: unknown): Record<IsoDate, XNoteInput> {
+  const notes = record(record(json).notes);
+  const parsed: Record<IsoDate, XNoteInput> = {};
+  for (const [date, raw] of Object.entries(notes)) {
+    if (!isIsoDate(date)) invalid(`Notas de X: ${date} no es una fecha`);
+    const row = record(raw);
+    const value = text(row.text);
+    if (!value) invalid(`Notas de X: ${date} no tiene texto`);
+    if (row.approved !== undefined && typeof row.approved !== 'boolean') {
+      invalid(`Notas de X: ${date} approved debe ser verdadero o falso`);
+    }
+    parsed[date] = { text: value!, approved: row.approved === true };
+  }
+  return parsed;
+}
+
 /** Comprueba que todo cuadre antes de escribir nada. */
 function rowsFor(input: LoadInput) {
   if (!RUN.test(input.run)) invalid('--run admite letras, números y guiones (hasta 40)');
@@ -204,6 +237,10 @@ function rowsFor(input: LoadInput) {
   for (const key of Object.keys(input.accepted ?? {})) {
     if (!rows.has(key))
       invalid(`${key}: las revisiones aceptadas no corresponden a la programación`);
+  }
+  const dates = new Set(input.schedule.editions.map((e) => e.date));
+  for (const date of Object.keys(input.xNotes ?? {})) {
+    if (!dates.has(date)) invalid(`${date}: la nota de X no corresponde a la programación`);
   }
   return rows;
 }
@@ -350,7 +387,12 @@ export async function loadSchedule(
   }
 
   /** Propone (o recupera la propuesta de esta carga) y aprueba la selección. */
-  async function proposeAndApprove(key: string, row: ImportRow, content: Partial<Entry>) {
+  async function proposeAndApprove(
+    key: string,
+    row: ImportRow,
+    content: Partial<Entry>,
+    onProposed: (entry: Entry) => void = () => {},
+  ) {
     const proposed = await service.propose(
       { workId: row.workId, recordingId: row.recordingId, ...content },
       command(key, 'propose'),
@@ -362,6 +404,7 @@ export async function loadSchedule(
         `La carga ${input.run} ya se revirtió para ${key}: usar otro --run`,
       );
     }
+    onProposed(entry);
     const accept = input.accepted?.[key] ?? [];
     const approved = await once(key, 'approve', () =>
       service.approve(entry.id, { accept }, command(key, 'approve')),
@@ -393,6 +436,43 @@ export async function loadSchedule(
     return { linked: true, verdict: link.verdict };
   }
 
+  /**
+   * Paso aparte y tolerante: nunca bloquea la fecha. No pisa un texto distinto ya guardado
+   * (una edición posterior) y solo aprueba lo que el archivo marca como aprobado.
+   */
+  async function loadXNote(date: IsoDate, entryId: string, wanted: XNoteInput) {
+    try {
+      const { entry } = await service.show(entryId);
+      if (!entry.xNote) {
+        await once(date, 'xnote', () =>
+          service.setXNote(
+            entryId,
+            { text: wanted.text, ...(wanted.approved && { approve: true }) },
+            command(date, 'xnote'),
+          ),
+        );
+        return { status: wanted.approved ? 'approved' : 'set' } as const;
+      }
+      if (entry.xNote.text !== wanted.text.normalize('NFC').trim())
+        return { status: 'kept' } as const;
+      if (!wanted.approved) return { status: 'unchanged' } as const;
+      const state = await service.xNoteState(entryId);
+      if (state === 'approved') return { status: 'unchanged' } as const;
+      // Una aprobación vencida (cambió el catálogo, la nota web o la fecha) no se renueva desde
+      // el archivo: el `approved` del archivo no dice qué versión aprobó Mati.
+      if (state === 'stale') return { status: 'stale' } as const;
+      await once(date, 'xnote-approve', () =>
+        service.setXNote(entryId, { approve: true }, command(date, 'xnote-approve')),
+      );
+      // Una respuesta repetida de una corrida anterior puede no haber aprobado nada ahora.
+      return (await service.xNoteState(entryId)) === 'approved'
+        ? ({ status: 'approved' } as const)
+        : ({ status: 'stale' } as const);
+    } catch (error) {
+      return { status: 'error', error: stepError(error) } as const;
+    }
+  }
+
   const dates: DateReport[] = [];
   for (const edition of input.schedule.editions) {
     const row = rows.get(edition.date)!;
@@ -414,11 +494,12 @@ export async function loadSchedule(
     };
     const outcomes: Outcome<unknown>[] = [];
     try {
-      const done = await proposeAndApprove(edition.date, row, {
-        notes: edition.notes,
-        rationale: edition.reason,
-        ...(bound && { dateBound: bound }),
-      });
+      const done = await proposeAndApprove(
+        edition.date,
+        row,
+        { notes: edition.notes, rationale: edition.reason, ...(bound && { dateBound: bound }) },
+        (entry) => (report.entryId = entry.id),
+      );
       report.entryId = done.entry.id;
       outcomes.push(...done.outcomes);
       const link = await linkIfVerified(edition.date, row, outcomes);
@@ -468,6 +549,11 @@ export async function loadSchedule(
       report.status = report.review.length > 0 ? 'review' : 'blocked';
     }
     report.replayed = outcomes.length > 0 && outcomes.every((o) => o.replayed);
+    const xNote = input.xNotes?.[edition.date];
+    if (xNote)
+      report.xNote = report.entryId
+        ? await loadXNote(edition.date, report.entryId, xNote)
+        : { status: 'skipped' };
     dates.push(report);
   }
 
@@ -688,6 +774,19 @@ const problem = (item: { review: string[]; error?: StepError | undefined }) =>
     ? `revisión obligatoria, aceptar solo tras revisarla: ${item.review.join(', ')}`
     : item.error && `${item.error.code}: ${item.error.message}`;
 
+const X_NOTE_LABEL: Record<XNoteLoadStatus, string> = {
+  set: 'nota de X guardada sin aprobar',
+  approved: 'nota de X aprobada',
+  unchanged: 'nota de X sin cambios',
+  kept: 'nota de X distinta ya guardada, se conserva',
+  stale: 'nota de X sin aprobación vigente: revisarla y aprobarla a mano',
+  skipped: 'nota de X sin cargar: la edición no se pudo proponer',
+  error: 'nota de X no guardada',
+};
+const xNoteNote = (d: DateReport) =>
+  d.xNote &&
+  `${X_NOTE_LABEL[d.xNote.status]}${d.xNote.error ? ` (${d.xNote.error.code}: ${d.xNote.error.message})` : ''}`;
+
 const STATUS_LABEL: Record<DateStatus | ReserveStatus | RollbackStatus, string> = {
   ready: 'lista y en la proyección',
   assigned: 'asignada, fuera de la proyección',
@@ -716,6 +815,7 @@ export function renderLoadReport(report: LoadReport): string {
       d.replayed && 'repetida',
       d.pending.length > 0 && `pendiente: ${d.pending.join(', ')}`,
       problem(d),
+      xNoteNote(d),
     ].filter(Boolean);
     lines.push(
       `${d.date} · ${d.title} — ${d.artist}: ${STATUS_LABEL[d.status]}${extras.length ? ` (${extras.join('; ')})` : ''}`,

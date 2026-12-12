@@ -6,7 +6,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { CatalogRepository } from '../catalog/repository.ts';
 import type { Work } from '../catalog/types.ts';
-import { addDays, isIsoDate, type IsoDate } from '../shared/dates.ts';
+import { addDays, getLocalDate, isIsoDate, type IsoDate } from '../shared/dates.ts';
 import { isPublicSomewhere, PUBLICATION_START_DATE } from '../tracks/publication.ts';
 import { EDITORIAL_MARKER, LEGACY_WRITES } from '../tracks/legacy-guard.ts';
 import {
@@ -36,6 +36,19 @@ import {
   type Veto,
 } from './types.ts';
 import { UnitOfWork } from './unit-of-work.ts';
+import {
+  composeEntryXPost,
+  viewXPost,
+  X_NEXT_DEFAULT_COUNT,
+  X_NEXT_MAX_COUNT,
+  X_NEXT_TIME_ZONE,
+  xNoteApproved,
+  xNoteHashOf,
+  xNoteIssues,
+  xPostIssue,
+  type XPostStatus,
+  type XPostView,
+} from './x-note.ts';
 
 export type EditorialErrorCode =
   | 'INVALID'
@@ -286,47 +299,54 @@ export function createEditorialService({
     return { others, unadopted };
   }
 
+  /**
+   * Motivos por los que una fecha no puede proyectarse, con lo que se leyó para decidirlo. La
+   * proyección pública y la consulta de X usan las mismas reglas.
+   */
+  async function pendingOf(uow: UnitOfWork, date: IsoDate) {
+    const day = await uow.get<Day>('DAY', date);
+    if (!day?.entryId) return { pending: ['sin-edicion'] };
+    const entry = await need<Entry>(uow, 'ENTRY', day.entryId, 'la entrada');
+    const song = await songOf(uow, entry);
+    const vetoes = await vetoesOf(uow, song);
+    const approvals = approvalsOf(entry, song, vetoes);
+    const link = await uow.get<Link>('LINK', `spotify#${entry.recordingId}`);
+    const candidate = candidateOf(song, entry);
+    const pending: string[] = [];
+    if (approvals.status === 'vetoed') pending.push('veto');
+    if (approvals.status === 'rejected') pending.push('rechazada');
+    if (!approvals.selection) pending.push('seleccion-sin-aprobar');
+    if (!approvals.notes) pending.push('notas-sin-aprobar');
+    if (candidate.genre === 'rejected') pending.push('genero-excluido');
+    if (candidate.album === undefined || candidate.year === undefined) pending.push('datos');
+    if (!link) pending.push('sin-enlace-de-spotify');
+    return { pending, entry, song, link, candidate };
+  }
+
   /** Aptitud para publicación y proyección `TRACK` de una fecha, según el estado ya preparado. */
   async function project(tx: Tx, date: IsoDate): Promise<Publication> {
     const { uow } = tx;
-    const day = await uow.get<Day>('DAY', date);
+    const { pending, entry, song, link, candidate } = await pendingOf(uow, date);
     const current = await uow.getRaw('TRACK', date);
-    const pending: string[] = [];
     let track: Record<string, unknown> | undefined;
-    if (!day?.entryId) pending.push('sin-edicion');
-    else {
-      const entry = await need<Entry>(uow, 'ENTRY', day.entryId, 'la entrada');
-      const song = await songOf(uow, entry);
-      const vetoes = await vetoesOf(uow, song);
-      const approvals = approvalsOf(entry, song, vetoes);
-      const link = await uow.get<Link>('LINK', `spotify#${entry.recordingId}`);
-      const candidate = candidateOf(song, entry);
-      if (approvals.status === 'vetoed') pending.push('veto');
-      if (approvals.status === 'rejected') pending.push('rechazada');
-      if (!approvals.selection) pending.push('seleccion-sin-aprobar');
-      if (!approvals.notes) pending.push('notas-sin-aprobar');
-      if (candidate.genre === 'rejected') pending.push('genero-excluido');
-      if (candidate.album === undefined || candidate.year === undefined) pending.push('datos');
-      if (!link) pending.push('sin-enlace-de-spotify');
-      if (pending.length === 0 && link) {
-        track = {
-          pk: 'TRACK',
-          date,
-          title: song.work.title.value,
-          artist: song.recording.credit,
-          album: candidate.album,
-          releaseYear: candidate.year,
-          spotifyTrackId: link.trackId,
-          spotifyUrl: link.url,
-          selectionCriterion: 'editorial',
-          description: entry.notes.es,
-          descriptionEn: entry.notes.en,
-          createdAt: (current?.createdAt as string | undefined) ?? stamp(),
-          workId: entry.workId,
-          recordingId: entry.recordingId,
-          rulesVersion: RULES_VERSION,
-        };
-      }
+    if (entry && song && candidate && pending.length === 0 && link) {
+      track = {
+        pk: 'TRACK',
+        date,
+        title: song.work.title.value,
+        artist: song.recording.credit,
+        album: candidate.album,
+        releaseYear: candidate.year,
+        spotifyTrackId: link.trackId,
+        spotifyUrl: link.url,
+        selectionCriterion: 'editorial',
+        description: entry.notes.es,
+        descriptionEn: entry.notes.en,
+        createdAt: (current?.createdAt as string | undefined) ?? stamp(),
+        workId: entry.workId,
+        recordingId: entry.recordingId,
+        rulesVersion: RULES_VERSION,
+      };
     }
     if (track) {
       if (!current || canonical(current) !== canonical(track)) {
@@ -929,6 +949,130 @@ export function createEditorialService({
         requestId: `req_${newId()}`,
         dryRun,
         replayed: false,
+      };
+    },
+
+    /**
+     * Escribe o aprueba la nota de X de una entrada (por id o por la fecha que ocupa). No toca la
+     * revisión, las notas web, sus aprobaciones ni la proyección pública. Aprobar es de Mati.
+     */
+    async setXNote(
+      target: string,
+      changes: { text?: string; approve?: boolean; expectedXRevision?: number },
+      command: Command = {},
+    ) {
+      return execute<Entry>('x-note', { target, ...changes }, command, async (tx) => {
+        if (changes.text === undefined && !changes.approve) {
+          fail('INVALID', 'Indicá el texto, la aprobación o ambos');
+        }
+        let entryId = target;
+        if (isIsoDate(target)) {
+          const day = await tx.uow.get<Day>('DAY', target);
+          entryId = day?.entryId ?? fail('NOT_FOUND', `${target} no tiene edición`);
+        }
+        const entry = await need<Entry>(tx.uow, 'ENTRY', entryId, 'la entrada');
+        if (entry.state === 'rejected') fail('RULE_VIOLATION', 'La propuesta fue rechazada');
+        const current = entry.xNote?.revision ?? 0;
+        if (changes.expectedXRevision !== undefined && changes.expectedXRevision !== current) {
+          fail(
+            'VERSION_CONFLICT',
+            `La nota de X está en la versión ${current}, no ${changes.expectedXRevision}`,
+          );
+        }
+        if (changes.approve) onlyMati(tx.actor);
+        const song = await songOf(tx.uow, entry);
+        let changed = false;
+        if (changes.text !== undefined) {
+          const text = changes.text.normalize('NFC').trim();
+          if (text === '') fail('INVALID', 'La nota de X está vacía');
+          if (entry.xNote?.text !== text) {
+            const before = entry.xNote && { text: entry.xNote.text, revision: current };
+            entry.xNote = { text, revision: current + 1, updatedAt: stamp(), actor: tx.actor };
+            delete entry.xNoteApproval;
+            changed = true;
+            tx.event('x-noted', {
+              entryId: entry.id,
+              workId: entry.workId,
+              date: entry.date,
+              revision: entry.revision,
+              before,
+              after: { text, revision: current + 1 },
+            });
+          }
+        }
+        if (changes.approve) {
+          if (!entry.xNote) fail('INVALID', 'Falta la nota de X');
+          const post = composeEntryXPost(entry, song, entry.date ?? publicationStart);
+          const problems = [...xNoteIssues(entry), ...[xPostIssue(post) ?? []].flat()];
+          if (problems.length > 0) fail('INVALID', [...new Set(problems)].join('; '));
+          if (!xNoteApproved(entry, song)) {
+            const xNote = entry.xNote as NonNullable<Entry['xNote']>;
+            entry.xNoteApproval = {
+              revision: xNote.revision,
+              hash: xNoteHashOf(entry, song),
+              at: stamp(),
+              actor: tx.actor,
+            };
+            changed = true;
+            tx.event('x-approved', {
+              entryId: entry.id,
+              workId: entry.workId,
+              date: entry.date,
+              revision: entry.revision,
+              after: { revision: xNote.revision, weight: post.ok ? post.weight : undefined },
+            });
+          }
+        }
+        if (changed) await tx.uow.put('ENTRY', entry.id, entry);
+        return { data: entry };
+      });
+    },
+
+    /**
+     * Estado de la nota de X de una entrada, mirando la entrada misma (no la fecha): sin nota,
+     * nunca aprobada, aprobación vigente o aprobación vencida por un cambio posterior.
+     */
+    async xNoteState(entryId: string): Promise<'none' | 'unapproved' | 'approved' | 'stale'> {
+      const uow = new UnitOfWork(store);
+      const entry = await need<Entry>(uow, 'ENTRY', entryId, 'la entrada');
+      if (!entry.xNote) return 'none';
+      if (!entry.xNoteApproval) return 'unapproved';
+      return xNoteApproved(entry, await songOf(uow, entry)) ? 'approved' : 'stale';
+    },
+
+    /** Post de X de una fecha, también futura. Solo lee: no cambia la visibilidad pública. */
+    async xPost(date: IsoDate): Promise<XPostView> {
+      if (!isIsoDate(date)) fail('INVALID', 'Fecha no válida');
+      const { pending, entry, song } = await pendingOf(new UnitOfWork(store), date);
+      return viewXPost(date, pending, entry && song ? { entry, song } : undefined);
+    },
+
+    /** Próximas publicaciones de X, una por día desde `from` (mañana en Buenos Aires). */
+    async xNext({ from, count = X_NEXT_DEFAULT_COUNT }: { from?: IsoDate; count?: number } = {}) {
+      const start = from ?? addDays(getLocalDate(now(), X_NEXT_TIME_ZONE), 1);
+      if (!isIsoDate(start)) fail('INVALID', 'Fecha no válida');
+      if (!Number.isInteger(count) || count < 1 || count > X_NEXT_MAX_COUNT) {
+        fail('INVALID', `La cantidad va de 1 a ${X_NEXT_MAX_COUNT}`);
+      }
+      const posts: XPostView[] = [];
+      for (let i = 0; i < count; i += 1) posts.push(await service.xPost(addDays(start, i)));
+      const summary: Record<XPostStatus | 'ready', number> = {
+        approved: 0,
+        pending: 0,
+        invalid: 0,
+        incomplete: 0,
+        ready: 0,
+      };
+      for (const post of posts) {
+        summary[post.status] += 1;
+        if (post.ready) summary.ready += 1;
+      }
+      return {
+        from: start,
+        to: addDays(start, count - 1),
+        timeZone: X_NEXT_TIME_ZONE,
+        posts,
+        summary,
       };
     },
 

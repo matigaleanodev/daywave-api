@@ -42,6 +42,23 @@ export interface NotesApproval {
   actor: Actor;
 }
 
+/** Nota en inglés para X: pieza propia, no un recorte de la nota web. */
+export interface XNote {
+  text: string;
+  /** Versión de la nota de X; independiente de la revisión de la entrada. */
+  revision: number;
+  updatedAt: string;
+  actor: Actor;
+}
+
+export interface XNoteApproval {
+  revision: number;
+  /** Texto, datos del catálogo, notas web y fecha aprobados: si cambian, queda vencida. */
+  hash: string;
+  at: string;
+  actor: Actor;
+}
+
 /** Propuesta editorial. Puede existir sin aprobación y sin fecha. */
 export interface Entry {
   id: string;
@@ -56,6 +73,9 @@ export interface Entry {
   date?: IsoDate;
   selection?: SelectionApproval;
   notesApproval?: NotesApproval;
+  /** Texto para X. No interviene en la visibilidad pública ni en la proyección. */
+  xNote?: XNote;
+  xNoteApproval?: XNoteApproval;
   createdAt: string;
 }
 
@@ -104,7 +124,9 @@ export type EventAction =
   | 'veto-revoked'
   | 'linked'
   | 'published'
-  | 'withdrawn';
+  | 'withdrawn'
+  | 'x-noted'
+  | 'x-approved';
 
 export interface EditorialEvent {
   id: string;
