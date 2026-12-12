@@ -245,6 +245,22 @@ describe('modelo de entrega', () => {
     ]);
   });
 
+  it('la API pública solo lee la partición TRACK y nadie escribe particiones editoriales', () => {
+    const roles = rolePolicies() as Record<string, (Statement & { Condition?: unknown })[]>;
+    const dynamo = (name: string) =>
+      (roles[name] ?? []).filter((s) => s.Action.some((a) => a.startsWith('dynamodb:')));
+    expect(dynamo('http').flatMap((s) => s.Action)).toEqual(['dynamodb:GetItem', 'dynamodb:Query']);
+    expect(dynamo('http').map((s) => s.Condition)).toEqual([
+      {
+        'ForAllValues:StringEquals': { 'dynamodb:LeadingKeys': ['TRACK'] },
+        Null: { 'dynamodb:LeadingKeys': 'false' },
+      },
+    ]);
+    expect(dynamo('generate').flatMap((s) => s.Action)).toContain('dynamodb:ConditionCheckItem');
+    expect(JSON.stringify(roles)).not.toContain('dynamodb:DeleteItem');
+    expect(JSON.stringify(roles)).not.toContain('dynamodb:Scan');
+  });
+
   it('los documentos de administración versionados están al día (npm run admin:policies)', () => {
     for (const [name, document] of Object.entries(adminDocuments())) {
       const file = fileURLToPath(new URL(`../../deploy/admin/${name}`, import.meta.url));
