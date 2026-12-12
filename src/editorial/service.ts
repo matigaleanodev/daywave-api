@@ -362,6 +362,16 @@ export function createEditorialService({
     }
   };
 
+  /** Para órdenes sobre una fecha: falla si hoy la ocupa otra entrada que la esperada. */
+  const checkOccupant = (day: Day, expected: string | undefined) => {
+    if (expected !== undefined && day.entryId !== expected) {
+      fail(
+        'VERSION_CONFLICT',
+        `${day.date} la ocupa ${day.entryId ?? 'ninguna entrada'}, no ${expected}`,
+      );
+    }
+  };
+
   async function approveEntry(tx: Tx, entry: Entry, accept: readonly string[]) {
     onlyMati(tx.actor);
     if (entry.state === 'rejected') fail('RULE_VIOLATION', 'La propuesta fue rechazada');
@@ -721,10 +731,15 @@ export function createEditorialService({
     },
 
     /** Saca la edición de la fecha sin valoración negativa: vuelve a candidata. */
-    async postpone(date: IsoDate, options: { override?: boolean } = {}, command: Command = {}) {
+    async postpone(
+      date: IsoDate,
+      options: { override?: boolean; expectedEntryId?: string } = {},
+      command: Command = {},
+    ) {
       return execute<Entry>('postpone', { date, ...options }, command, async (tx) => {
         const day = await need<Day>(tx.uow, 'DAY', date, 'la fecha');
         const entryId = day.entryId ?? fail('NOT_FOUND', `${date} no tiene edición`);
+        checkOccupant(day, options.expectedEntryId);
         await guardOccupant(tx.uow, date);
         if (visible(date) && (await tx.uow.getRaw('TRACK', date))) {
           fail('ALREADY_VISIBLE', `${date} ya es visible`);
@@ -745,10 +760,16 @@ export function createEditorialService({
       });
     },
 
-    async setPinned(date: IsoDate, pinned: boolean, command: Command = {}) {
-      return execute<Day>(pinned ? 'pin' : 'unpin', { date }, command, async (tx) => {
+    async setPinned(
+      date: IsoDate,
+      pinned: boolean,
+      command: Command = {},
+      options: { expectedEntryId?: string } = {},
+    ) {
+      return execute<Day>(pinned ? 'pin' : 'unpin', { date, ...options }, command, async (tx) => {
         onlyMati(tx.actor);
         const day = await need<Day>(tx.uow, 'DAY', date, 'la fecha');
+        checkOccupant(day, options.expectedEntryId);
         if (pinned && !day.entryId) fail('INVALID', `${date} no tiene edición que fijar`);
         const next = { ...day, pinned };
         await tx.uow.put('DAY', date, next);

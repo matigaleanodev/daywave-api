@@ -281,6 +281,21 @@ describe('fechas, reclamos y sustituciones', () => {
     expect(moved.data.pinned).toBe(true);
   });
 
+  it('posponer y fijar con la entrada esperada no tocan otra que ocupe la fecha', async () => {
+    const w = world([work(1), work(2)]);
+    const [a, b] = [await w.approved(1), await w.approved(2)];
+    await w.service.assign(DATE, b);
+    await expect(w.service.postpone(DATE, { expectedEntryId: a })).rejects.toEqual(
+      code('VERSION_CONFLICT'),
+    );
+    await expect(w.service.setPinned(DATE, true, {}, { expectedEntryId: a })).rejects.toEqual(
+      code('VERSION_CONFLICT'),
+    );
+    expect((await w.service.calendar(DATE, DATE))[0]).toMatchObject({ entryId: b, pinned: false });
+    await w.service.setPinned(DATE, true, {}, { expectedEntryId: b });
+    await w.service.postpone(DATE, { expectedEntryId: b, override: true });
+  });
+
   it('una edición visible no cambia de canción ni se mueve (D-8), pero admite corregir notas', async () => {
     const w = world([work(1), work(2)]);
     const [a, b] = [await w.approved(1), await w.approved(2)];

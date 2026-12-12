@@ -44,17 +44,17 @@ export class InMemoryCatalogRepository implements CatalogRepository {
     return this.#referenced(workId);
   }
 
-  async commit({ works = [], artists = [], xrefs = [], retiring = [] }: CatalogCommit) {
+  async commit({ works = [], artists = [], xrefs = [], retiring = [], copy }: CatalogCommit) {
     for (const id of retiring)
       if (await this.#referenced(id)) throw new CatalogConflictError(`work ${id} is referenced`);
     const stale = (map: Map<string, { version: number }>, item: { id: string; version: number }) =>
-      (map.get(item.id)?.version ?? 0) !== item.version - 1;
+      copy ? map.has(item.id) : (map.get(item.id)?.version ?? 0) !== item.version - 1;
     for (const work of works)
       if (stale(this.#works, work)) throw new CatalogConflictError(`work ${work.id}`);
     for (const artist of artists)
       if (stale(this.#artists, artist)) throw new CatalogConflictError(`artist ${artist.id}`);
     for (const xref of xrefs)
-      if (this.#xrefs.get(xref.key) !== xref.expected)
+      if (this.#xrefs.get(xref.key) !== (copy ? undefined : xref.expected))
         throw new CatalogConflictError(`xref ${xref.key}`);
     for (const work of works) this.#works.set(work.id, structuredClone(work));
     for (const artist of artists) this.#artists.set(artist.id, structuredClone(artist));
