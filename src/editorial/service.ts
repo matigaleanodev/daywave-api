@@ -1,0 +1,977 @@
+/**
+ * Único camino de escritura editorial: cada operación valida, escribe en una transacción
+ * condicional, deja historial y recalcula la proyección pública de las fechas que toca.
+ * La CLI y la futura API protegida llaman a estas funciones.
+ */
+import { createHash, randomBytes } from 'node:crypto';
+import type { CatalogRepository } from '../catalog/repository.ts';
+import type { Work } from '../catalog/types.ts';
+import { addDays, isIsoDate, type IsoDate } from '../shared/dates.ts';
+import { isPublicSomewhere, PUBLICATION_START_DATE } from '../tracks/publication.ts';
+import { EDITORIAL_MARKER, LEGACY_WRITES } from '../tracks/legacy-guard.ts';
+import {
+  approvalsOf,
+  candidateOf,
+  fingerprintOf,
+  loadSong,
+  noteIssues,
+  notesHashOf,
+  type Song,
+} from './context.ts';
+import { evaluate, type Assigned } from './rules.ts';
+import { EditorialConflictError, type EditorialStore } from './store.ts';
+import {
+  ALBUM_WINDOW_DAYS,
+  RULES_VERSION,
+  type Actor,
+  type Claim,
+  type Day,
+  type EditorialEvent,
+  type EditorialException,
+  type Entry,
+  type Evaluation,
+  type EventAction,
+  type Link,
+  type Notes,
+  type Veto,
+} from './types.ts';
+import { UnitOfWork } from './unit-of-work.ts';
+
+export type EditorialErrorCode =
+  | 'INVALID'
+  | 'NOT_FOUND'
+  | 'RULE_VIOLATION'
+  | 'REVIEW_REQUIRED'
+  | 'DATE_TAKEN'
+  | 'PINNED'
+  | 'ALREADY_VISIBLE'
+  | 'VERSION_CONFLICT'
+  | 'REQUEST_REUSED';
+
+export class EditorialError extends Error {
+  readonly code: EditorialErrorCode;
+  readonly evaluation: Evaluation | undefined;
+
+  constructor(code: EditorialErrorCode, message: string, evaluation?: Evaluation) {
+    super(message);
+    this.name = 'EditorialError';
+    this.code = code;
+    this.evaluation = evaluation;
+  }
+}
+
+export interface Command {
+  /** Repetir la orden con el mismo identificador devuelve el resultado anterior. */
+  requestId?: string;
+  actor?: Actor;
+  reason?: string;
+  dryRun?: boolean;
+}
+
+export interface Publication {
+  date: IsoDate;
+  published: boolean;
+  /** Por qué la fecha no puede proyectarse. */
+  pending: string[];
+}
+
+export interface Outcome<T> {
+  data: T;
+  evaluation?: Evaluation;
+  publication?: Publication[];
+  warnings: string[];
+  requestId: string;
+  dryRun: boolean;
+  replayed: boolean;
+}
+
+interface Result<T> {
+  data: T;
+  evaluation?: Evaluation;
+  publication?: Publication[];
+  warnings?: string[];
+}
+
+const MAX_ATTEMPTS = 6;
+/** Más fechas que estas no caben, con sus lecturas, en una transacción de 100 ítems. */
+const MAX_ATOMIC_DATES = 8;
+const NEAR_DAYS = ALBUM_WINDOW_DAYS;
+const SPOTIFY_ID = /^[A-Za-z0-9]{22}$/;
+
+const newToken = () => randomBytes(9).toString('base64url');
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const claimKey = (date: IsoDate, workId: string) => `work#${date.slice(0, 4)}#${workId}`;
+const canonical = (value: unknown) =>
+  JSON.stringify(value, (_key, inner: unknown) =>
+    inner && typeof inner === 'object' && !Array.isArray(inner)
+      ? Object.fromEntries(Object.entries(inner).sort(([a], [b]) => a.localeCompare(b)))
+      : inner,
+  );
+
+export function createEditorialService({
+  store,
+  catalog,
+  now = () => new Date(),
+  newId = newToken,
+  publicationStart = PUBLICATION_START_DATE,
+}: {
+  store: EditorialStore;
+  catalog: CatalogRepository;
+  now?: () => Date;
+  newId?: () => string;
+  publicationStart?: IsoDate;
+}) {
+  const stamp = () => now().toISOString();
+  const visible = (date: IsoDate) => isPublicSomewhere(date, now(), publicationStart);
+  const fail = (code: EditorialErrorCode, message: string, evaluation?: Evaluation): never => {
+    throw new EditorialError(code, message, evaluation);
+  };
+
+  /** Contexto de una orden: lecturas verificadas y eventos que se guardan con ella. */
+  interface Tx {
+    uow: UnitOfWork;
+    actor: Actor;
+    reason: string | undefined;
+    requestId: string;
+    event(
+      action: EventAction,
+      extra: Partial<EditorialEvent> & { date?: IsoDate | undefined },
+    ): void;
+  }
+
+  async function execute<T>(
+    name: string,
+    payload: unknown,
+    command: Command,
+    body: (tx: Tx) => Promise<Result<T>>,
+  ): Promise<Outcome<T>> {
+    const { requestId = `req_${newId()}`, actor = 'mati', reason, dryRun = false } = command;
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(requestId)) fail('INVALID', 'requestId no válido');
+    const fingerprint = createHash('sha256')
+      .update(canonical([name, payload, actor, reason ?? null]))
+      .digest('hex');
+    let conflict: unknown;
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+      const uow = new UnitOfWork(store);
+      const previous = await uow.get<{ fingerprint: string; result: Result<T> }>('REQ', requestId);
+      if (previous) {
+        if (previous.fingerprint !== fingerprint) {
+          fail('REQUEST_REUSED', `requestId ${requestId} ya se usó con otra orden`);
+        }
+        const { warnings = [], ...result } = previous.result;
+        return { ...result, warnings, requestId, dryRun: false, replayed: true };
+      }
+      const events: EditorialEvent[] = [];
+      const at = stamp();
+      const result = await body({
+        uow,
+        actor,
+        reason,
+        requestId,
+        event: (action, { date, ...extra }) =>
+          events.push({
+            id: `evt_${newId()}`,
+            at,
+            actor,
+            action,
+            requestId,
+            ...(date !== undefined && { date }),
+            ...(reason !== undefined && { reason }),
+            ...extra,
+            rulesVersion: RULES_VERSION,
+          }),
+      });
+      const { warnings = [], ...rest } = result;
+      const outcome = { ...rest, warnings, requestId, dryRun, replayed: false };
+      if (dryRun) return outcome;
+      for (const event of events) {
+        await uow.put(`EVENT#${at.slice(0, 4)}`, `${event.at}#${event.id}`, event);
+      }
+      await uow.put('REQ', requestId, { fingerprint, result, at });
+      try {
+        await store.transact(uow.writes());
+        return outcome;
+      } catch (error) {
+        if (!(error instanceof EditorialConflictError)) throw error;
+        conflict = error;
+        await sleep(5 * (attempt + 1) + Math.random() * 10);
+      }
+    }
+    throw new EditorialError(
+      'VERSION_CONFLICT',
+      `Otra escritura se adelantó (${conflict instanceof Error ? conflict.message : 'contención'})`,
+    );
+  }
+
+  const need = async <T>(uow: UnitOfWork, pk: string, key: string, what: string): Promise<T> =>
+    (await uow.get<T>(pk, key)) ?? fail('NOT_FOUND', `No existe ${what} ${key}`);
+
+  async function songOf(uow: UnitOfWork, entry: Entry): Promise<Song> {
+    // Leer la obra por su clave la condiciona en la transacción: una fusión o corrección choca.
+    const work = await need<Work>(uow, 'WORK', entry.workId, 'la obra');
+    if (work.mergedInto) fail('INVALID', `${work.id} está fusionada en ${work.mergedInto}`);
+    const song = await loadSong(catalog, work, entry.recordingId);
+    return song ?? fail('NOT_FOUND', `La obra no tiene la grabación ${entry.recordingId}`);
+  }
+
+  const vetoesOf = (uow: UnitOfWork, song: Song) =>
+    Promise.all([
+      uow.get<Veto>('VETO', `work#${song.work.id}`),
+      uow.get<Veto>('VETO', `artist#${song.recording.artistId}`),
+    ]);
+
+  const vetoedBy = ([work, artist]: (Veto | undefined)[]) => ({
+    work: work?.active ? work.reason : undefined,
+    artist: artist?.active ? artist.reason : undefined,
+  });
+
+  /** Guardianes: cualquier otra escritura sobre el mismo artista, título u obra provoca conflicto. */
+  async function touch(uow: UnitOfWork, pk: string, key: string, data: unknown = {}) {
+    await uow.put(pk, key, (await uow.get(pk, key)) ?? data);
+  }
+
+  async function guardArtist(
+    uow: UnitOfWork,
+    artistId: string,
+    change: { add?: IsoDate; remove?: IsoDate[] } = {},
+  ) {
+    const key = `art#${artistId}`;
+    const current = (await uow.get<{ dates: IsoDate[] }>('ARTIST', key))?.dates ?? [];
+    const dates = current.filter((d) => !change.remove?.includes(d) && d !== change.add);
+    if (change.add) dates.push(change.add);
+    await uow.put('ARTIST', key, { dates: dates.sort() });
+  }
+
+  const guardRecording = (uow: UnitOfWork, recordingId: string) =>
+    touch(uow, 'GUARD', `rec#${recordingId}`);
+
+  /** Guarda la grabación que hoy ocupa la fecha, antes de leer lo que la fecha proyecta. */
+  async function guardOccupant(uow: UnitOfWork, date: IsoDate) {
+    const day = await uow.get<Day>('DAY', date);
+    const entry = day?.entryId ? await uow.get<Entry>('ENTRY', day.entryId) : undefined;
+    if (entry) await guardRecording(uow, entry.recordingId);
+  }
+
+  const entryList = async () => (await store.list('ENTRY')).map((item) => item.data as Entry);
+
+  /** Todas las fechas asignadas en el año de `date` y alrededor, con sus hechos. */
+  async function neighbours(date: IsoDate, excluded: { entryId: string; dates: IsoDate[] }) {
+    const year = date.slice(0, 4);
+    const start = addDays(`${year}-01-01`, -NEAR_DAYS);
+    const end = addDays(`${year}-12-31`, NEAR_DAYS);
+    const days = (await store.list('DAY', { from: start, to: end })).map((i) => i.data as Day);
+    const entries = new Map((await entryList()).map((e) => [e.id, e]));
+    const works = new Map((await catalog.listWorks()).map((w) => [w.id, w]));
+    const others: Assigned[] = [];
+    for (const day of days) {
+      if (!day.entryId || day.entryId === excluded.entryId || excluded.dates.includes(day.date)) {
+        continue;
+      }
+      const entry = entries.get(day.entryId);
+      const work = entry && works.get(entry.workId);
+      const song = entry && work && (await loadSong(catalog, work, entry.recordingId));
+      if (!entry || !song) {
+        fail('INVALID', `La fecha ${day.date} referencia datos que faltan en el catálogo`);
+      }
+      others.push({ ...candidateOf(song as Song), date: day.date, entryId: day.entryId });
+    }
+    const managed = new Set(days.map((d) => d.date));
+    const unadopted = (await store.list('TRACK', { from: start, to: end }))
+      .map((i) => i.date)
+      .filter((d) => !managed.has(d));
+    return { others, unadopted };
+  }
+
+  /** Aptitud para publicación y proyección `TRACK` de una fecha, según el estado ya preparado. */
+  async function project(tx: Tx, date: IsoDate): Promise<Publication> {
+    const { uow } = tx;
+    const day = await uow.get<Day>('DAY', date);
+    const current = await uow.getRaw('TRACK', date);
+    const pending: string[] = [];
+    let track: Record<string, unknown> | undefined;
+    if (!day?.entryId) pending.push('sin-edicion');
+    else {
+      const entry = await need<Entry>(uow, 'ENTRY', day.entryId, 'la entrada');
+      const song = await songOf(uow, entry);
+      const vetoes = await vetoesOf(uow, song);
+      const approvals = approvalsOf(entry, song, vetoes);
+      const link = await uow.get<Link>('LINK', `spotify#${entry.recordingId}`);
+      const candidate = candidateOf(song, entry);
+      if (approvals.status === 'vetoed') pending.push('veto');
+      if (approvals.status === 'rejected') pending.push('rechazada');
+      if (!approvals.selection) pending.push('seleccion-sin-aprobar');
+      if (!approvals.notes) pending.push('notas-sin-aprobar');
+      if (candidate.genre === 'rejected') pending.push('genero-excluido');
+      if (candidate.album === undefined || candidate.year === undefined) pending.push('datos');
+      if (!link) pending.push('sin-enlace-de-spotify');
+      if (pending.length === 0 && link) {
+        track = {
+          pk: 'TRACK',
+          date,
+          title: song.work.title.value,
+          artist: song.recording.credit,
+          album: candidate.album,
+          releaseYear: candidate.year,
+          spotifyTrackId: link.trackId,
+          spotifyUrl: link.url,
+          selectionCriterion: 'editorial',
+          description: entry.notes.es,
+          descriptionEn: entry.notes.en,
+          createdAt: (current?.createdAt as string | undefined) ?? stamp(),
+          workId: entry.workId,
+          recordingId: entry.recordingId,
+          rulesVersion: RULES_VERSION,
+        };
+      }
+    }
+    if (track) {
+      if (!current || canonical(current) !== canonical(track)) {
+        await uow.putRaw(track as never);
+        tx.event('published', { date, before: current ?? undefined, after: track });
+      }
+      return { date, published: true, pending };
+    }
+    // D-8: lo que ya se vio en alguna zona no se borra. Solo se retiran proyecciones propias.
+    if (current?.workId && !visible(date)) {
+      await uow.delete('TRACK', date);
+      tx.event('withdrawn', { date, before: current, after: { pending } });
+      return { date, published: false, pending };
+    }
+    return { date, published: current !== null, pending };
+  }
+
+  const checkRevision = (entry: Entry, expected: number | undefined) => {
+    if (expected !== undefined && expected !== entry.revision) {
+      fail('VERSION_CONFLICT', `La propuesta está en la versión ${entry.revision}, no ${expected}`);
+    }
+  };
+
+  const onlyMati = (actor: Actor) => {
+    if (actor !== 'mati')
+      fail('RULE_VIOLATION', 'La operación requiere a Mati (autonomía apagada)');
+  };
+
+  const enforce = (evaluation: Evaluation) => {
+    const list = (rules: Evaluation['blocking']) =>
+      rules.map((r) => `${r.rule} [${r.code}] ${r.message}`).join('; ');
+    if (evaluation.blocking.length > 0) {
+      fail('RULE_VIOLATION', list(evaluation.blocking), evaluation);
+    }
+    if (evaluation.review.length > 0) {
+      fail('REVIEW_REQUIRED', `Requiere revisión: ${list(evaluation.review)}`, evaluation);
+    }
+  };
+
+  async function approveEntry(tx: Tx, entry: Entry, accept: readonly string[]) {
+    onlyMati(tx.actor);
+    if (entry.state === 'rejected') fail('RULE_VIOLATION', 'La propuesta fue rechazada');
+    const song = await songOf(tx.uow, entry);
+    const vetoes = await vetoesOf(tx.uow, song);
+    const before = approvalsOf(entry, song, vetoes);
+    // Lo aceptado antes solo vale si los datos revisados siguen siendo los mismos.
+    const inherited = before.selection ? (entry.selection?.acceptedReviews ?? []) : [];
+    const accepted = [...new Set([...inherited, ...accept])].sort();
+    const evaluation = evaluate({
+      candidate: candidateOf(song, entry),
+      vetoed: vetoedBy(vetoes),
+      actor: tx.actor,
+      accepted,
+    });
+    enforce(evaluation);
+    if (entry.date && entry.dateBound && entry.dateBound !== entry.date) {
+      fail('RULE_VIOLATION', `Las notas son para ${entry.dateBound}, no para ${entry.date}`);
+    }
+    const issues = noteIssues(entry);
+    const present = issues.filter((issue) => !issue.startsWith('falta'));
+    if (present.length > 0) fail('INVALID', present.join('; '));
+    const at = stamp();
+    if (!before.selection) {
+      entry.selection = {
+        revision: entry.revision,
+        fingerprint: fingerprintOf(song),
+        at,
+        actor: tx.actor,
+        reason: tx.reason ?? 'aprobación editorial',
+        acceptedReviews: accepted,
+        rulesVersion: evaluation.rulesVersion,
+        evaluated: evaluation.evaluated,
+      };
+    }
+    if (issues.length === 0 && !before.notes) {
+      entry.notesApproval = {
+        revision: entry.revision,
+        hash: notesHashOf(entry),
+        at,
+        actor: tx.actor,
+      };
+    }
+    entry.state = issues.length === 0 ? 'approved' : 'candidate';
+    await tx.uow.put('ENTRY', entry.id, entry);
+    tx.event('approved', {
+      entryId: entry.id,
+      workId: entry.workId,
+      date: entry.date,
+      revision: entry.revision,
+      after: { selection: true, notes: issues.length === 0, accepted },
+    });
+    return { evaluation, warnings: issues };
+  }
+
+  /** Saca la entrada de su fecha: reclamo y guardianes. No toca la proyección. */
+  async function release(tx: Tx, entry: Entry, date: IsoDate, { keepClaim = false } = {}) {
+    const song = await songOf(tx.uow, entry);
+    if (!keepClaim) await tx.uow.delete('CLAIM', claimKey(date, entry.workId));
+    await guardArtist(tx.uow, song.recording.artistId, { remove: [date] });
+    await touch(tx.uow, 'GUARD', `title#${candidateOf(song).titleKey}`);
+    await touch(tx.uow, 'WORKREF', entry.workId);
+    await guardRecording(tx.uow, entry.recordingId);
+    delete entry.date;
+  }
+
+  async function syncAll(tx: Tx, dates: IsoDate[]) {
+    const publication: Publication[] = [];
+    for (const date of dates) publication.push(await project(tx, date));
+    return publication;
+  }
+
+  const service = {
+    async propose(
+      input: {
+        workId: string;
+        recordingId?: string;
+        notes?: Notes;
+        rationale?: string;
+        dateBound?: IsoDate;
+      },
+      command: Command = {},
+    ) {
+      // El identificador sale de la orden para que repetirla dé la misma entrada.
+      const requestId = command.requestId ?? `req_${newId()}`;
+      return execute<Entry>('propose', input, { ...command, requestId }, async (tx) => {
+        const work = await need<Work>(tx.uow, 'WORK', input.workId, 'la obra');
+        if (work.mergedInto) fail('INVALID', `${work.id} está fusionada en ${work.mergedInto}`);
+        if (input.dateBound !== undefined && !isIsoDate(input.dateBound)) {
+          fail('INVALID', 'dateBound no es una fecha');
+        }
+        const entry: Entry = {
+          id: `ent_${newId()}`,
+          workId: work.id,
+          recordingId: input.recordingId ?? work.preferredRecordingId,
+          state: 'candidate',
+          revision: 1,
+          notes: input.notes ?? {},
+          ...(input.rationale !== undefined && { rationale: input.rationale }),
+          ...(input.dateBound !== undefined && { dateBound: input.dateBound }),
+          createdAt: stamp(),
+        };
+        const song = await songOf(tx.uow, entry);
+        const evaluation = evaluate({
+          candidate: candidateOf(song, entry),
+          vetoed: vetoedBy(await vetoesOf(tx.uow, song)),
+        });
+        if (evaluation.review.length > 0) entry.state = 'review';
+        await tx.uow.put('ENTRY', entry.id, entry);
+        await touch(tx.uow, 'WORKREF', work.id);
+        tx.event('proposed', { entryId: entry.id, workId: work.id, revision: 1, after: entry });
+        return { data: entry, evaluation };
+      });
+    },
+
+    async revise(
+      entryId: string,
+      changes: {
+        recordingId?: string;
+        notes?: Notes;
+        rationale?: string;
+        dateBound?: IsoDate;
+        expectedRevision?: number;
+        approve?: boolean;
+      },
+      command: Command = {},
+    ) {
+      return execute<Entry>('revise', { entryId, ...changes }, command, async (tx) => {
+        const entry = await need<Entry>(tx.uow, 'ENTRY', entryId, 'la entrada');
+        checkRevision(entry, changes.expectedRevision);
+        if (entry.state === 'rejected') fail('RULE_VIOLATION', 'La propuesta fue rechazada');
+        const before = structuredClone(entry);
+        const newRecording =
+          changes.recordingId !== undefined && changes.recordingId !== entry.recordingId;
+        if (newRecording && entry.date) {
+          fail('RULE_VIOLATION', 'Cambiar de grabación exige posponer la fecha y volver a asignar');
+        }
+        if (entry.date && visible(entry.date) && !changes.approve) {
+          fail(
+            'ALREADY_VISIBLE',
+            'Una edición visible solo admite correcciones aprobadas en el acto',
+          );
+        }
+        if (changes.dateBound !== undefined && !isIsoDate(changes.dateBound)) {
+          fail('INVALID', 'dateBound no es una fecha');
+        }
+        if (newRecording) {
+          entry.recordingId = changes.recordingId as string;
+          delete entry.selection;
+          delete entry.notesApproval;
+        }
+        if (changes.notes) {
+          entry.notes = { ...entry.notes, ...changes.notes };
+          // Notas nuevas: la atadura a una fecha es la que se declare ahora.
+          if (changes.dateBound === undefined) delete entry.dateBound;
+        }
+        if (changes.dateBound !== undefined) entry.dateBound = changes.dateBound;
+        if (changes.rationale !== undefined) entry.rationale = changes.rationale;
+        entry.revision += 1;
+        entry.state = 'candidate';
+        await songOf(tx.uow, entry);
+        await tx.uow.put('ENTRY', entry.id, entry);
+        await touch(tx.uow, 'WORKREF', entry.workId);
+        tx.event('revised', {
+          entryId,
+          workId: entry.workId,
+          date: entry.date,
+          revision: entry.revision,
+          before,
+          after: structuredClone(entry),
+        });
+        const approval = changes.approve ? await approveEntry(tx, entry, []) : undefined;
+        if (entry.date && visible(entry.date) && (entry.state as string) !== 'approved') {
+          fail('ALREADY_VISIBLE', 'La corrección deja la edición visible sin aprobación');
+        }
+        const publication = entry.date ? await syncAll(tx, [entry.date]) : [];
+        return { data: entry, publication, ...approval };
+      });
+    },
+
+    async approve(
+      entryId: string,
+      options: { accept?: string[]; expectedRevision?: number } = {},
+      command: Command = {},
+    ) {
+      return execute<Entry>('approve', { entryId, ...options }, command, async (tx) => {
+        const entry = await need<Entry>(tx.uow, 'ENTRY', entryId, 'la entrada');
+        checkRevision(entry, options.expectedRevision);
+        const approval = await approveEntry(tx, entry, options.accept ?? []);
+        const publication = entry.date ? await syncAll(tx, [entry.date]) : [];
+        return { data: entry, publication, ...approval };
+      });
+    },
+
+    /** Rechazo puntual de esta propuesta: no veta la obra ni al artista. */
+    async reject(entryId: string, command: Command = {}) {
+      return execute<Entry>('reject', { entryId }, command, async (tx) => {
+        onlyMati(tx.actor);
+        if (!command.reason?.trim()) fail('INVALID', 'Un rechazo necesita motivo');
+        const entry = await need<Entry>(tx.uow, 'ENTRY', entryId, 'la entrada');
+        if (entry.date) fail('RULE_VIOLATION', `Posponer o reemplazar antes ${entry.date}`);
+        const before = entry.state;
+        entry.state = 'rejected';
+        delete entry.selection;
+        delete entry.notesApproval;
+        await tx.uow.put('ENTRY', entry.id, entry);
+        tx.event('rejected', {
+          entryId,
+          workId: entry.workId,
+          revision: entry.revision,
+          before,
+          after: 'rejected',
+        });
+        return { data: entry };
+      });
+    },
+
+    /** Asigna, mueve o (con `replace`) sustituye la edición de una fecha. */
+    async assign(
+      date: IsoDate,
+      entryId: string,
+      options: {
+        replace?: boolean;
+        override?: boolean;
+        exception?: EditorialException;
+        accept?: string[];
+      } = {},
+      command: Command = {},
+    ): Promise<Outcome<Day>> {
+      if (!isIsoDate(date) || date < publicationStart) {
+        fail('INVALID', `La fecha debe ser igual o posterior a ${publicationStart}`);
+      }
+      return execute<Day>('assign', { date, entryId, ...options }, command, async (tx) => {
+        const { uow, actor } = tx;
+        const entry = await need<Entry>(uow, 'ENTRY', entryId, 'la entrada');
+        const day = (await uow.get<Day>('DAY', date)) ?? {
+          date,
+          pinned: false,
+          acceptedReviews: [],
+        };
+        await guardRecording(uow, entry.recordingId);
+        await guardOccupant(uow, date);
+        if (entry.date) await guardOccupant(uow, entry.date);
+        const current = await uow.getRaw('TRACK', date);
+        const source = entry.date !== date ? entry.date : undefined;
+        const replacedId = day.entryId !== entryId ? day.entryId : undefined;
+        if (day.entryId !== entryId) {
+          if (visible(date) && current) {
+            fail('ALREADY_VISIBLE', `${date} ya es visible: no cambia de canción`);
+          }
+          if (day.pinned && (!options.override || actor !== 'mati')) {
+            fail('PINNED', `${date} está fijada`);
+          }
+          if (replacedId && !options.replace) fail('DATE_TAKEN', `${date} ya tiene edición`);
+        }
+        let sourceDay: Day | undefined;
+        if (source) {
+          if (visible(source) && (await uow.getRaw('TRACK', source)))
+            fail('ALREADY_VISIBLE', `${source} ya es visible: no se mueve`);
+          sourceDay = await need<Day>(uow, 'DAY', source, 'la fecha');
+          if (sourceDay.pinned && (!options.override || actor !== 'mati')) {
+            fail('PINNED', `${source} está fijada`);
+          }
+        }
+
+        const song = await songOf(uow, entry);
+        const vetoes = await vetoesOf(uow, song);
+        const approvals = approvalsOf(entry, song, vetoes);
+        if (approvals.status !== 'approved' && approvals.status !== 'vetoed') {
+          fail(
+            'RULE_VIOLATION',
+            `D-5 la propuesta no está aprobada (${approvals.status}; selección ${approvals.selection ? 'sí' : 'no'}, notas ${approvals.notes ? 'sí' : 'no'})`,
+          );
+        }
+        const candidate = candidateOf(song, entry);
+        // Guardianes antes de listar: si algo cambia entre la lectura y la escritura, choca.
+        await guardArtist(uow, candidate.artistId, {
+          add: date,
+          remove: source ? [source] : [],
+        });
+        await touch(uow, 'GUARD', `title#${candidate.titleKey}`);
+        await touch(uow, 'WORKREF', entry.workId);
+
+        // La primera asignación activa el modelo en su misma transacción: si falla, las cargas
+        // antiguas siguen habilitadas. Se lee antes de listar para chocar con un alta simultánea.
+        if (!(await uow.get('CONFIG', EDITORIAL_MARKER.date))) {
+          await uow.get('CONFIG', LEGACY_WRITES.date);
+          await uow.put('CONFIG', EDITORIAL_MARKER.date, { activatedAt: stamp() });
+        }
+
+        const excluded = { entryId, dates: replacedId ? [date] : [] };
+        const { others, unadopted } = await neighbours(date, excluded);
+        const exception =
+          options.exception ?? (day.entryId === entryId ? day.exception : undefined);
+        const accepted = [
+          ...new Set([
+            ...(entry.selection?.acceptedReviews ?? []),
+            ...(day.entryId === entryId ? day.acceptedReviews : []),
+            ...(options.accept ?? []),
+          ]),
+        ].sort();
+        const evaluation = evaluate({
+          candidate,
+          date,
+          others,
+          unadopted,
+          vetoed: vetoedBy(vetoes),
+          exception,
+          actor,
+          accepted,
+        });
+        enforce(evaluation);
+
+        let replaced: Entry | undefined;
+        if (replacedId) {
+          replaced = await need<Entry>(uow, 'ENTRY', replacedId, 'la entrada');
+          const sameClaim = replaced.workId === entry.workId;
+          await release(tx, replaced, date, { keepClaim: sameClaim });
+          await uow.put('ENTRY', replaced.id, replaced);
+          // El guardián del artista puede ser el mismo: la fecha vuelve a quedar ocupada.
+          await guardArtist(uow, candidate.artistId, { add: date });
+        }
+        const claim = await uow.get<Claim>('CLAIM', claimKey(date, entry.workId));
+        if (claim && claim.entryId !== entryId && claim.entryId !== replacedId) {
+          fail('RULE_VIOLATION', `D-1 la obra ya ocupa ${claim.date}`);
+        }
+        if (source && claimKey(source, entry.workId) !== claimKey(date, entry.workId)) {
+          await uow.delete('CLAIM', claimKey(source, entry.workId));
+        }
+        await uow.put('CLAIM', claimKey(date, entry.workId), { date, entryId });
+        if (source && sourceDay) {
+          await uow.put('DAY', source, { date: source, pinned: false, acceptedReviews: [] });
+        }
+        const next: Day = {
+          date,
+          entryId,
+          pinned: day.pinned || (sourceDay?.pinned ?? false),
+          ...(evaluation.exceptionsUsed[0] && { exception: evaluation.exceptionsUsed[0] }),
+          acceptedReviews: accepted,
+        };
+        await uow.put('DAY', date, next);
+        entry.date = date;
+        await uow.put('ENTRY', entry.id, entry);
+        tx.event(replaced ? 'replaced' : source ? 'moved' : 'assigned', {
+          date,
+          entryId,
+          workId: entry.workId,
+          artistId: candidate.artistId,
+          revision: entry.revision,
+          ...(evaluation.exceptionsUsed[0] && { exception: evaluation.exceptionsUsed[0] }),
+          before: { entryId: replacedId, date: source },
+          after: { entryId, date },
+        });
+        const publication = await syncAll(tx, source ? [source, date] : [date]);
+        return { data: next, evaluation, publication };
+      });
+    },
+
+    /** Saca la edición de la fecha sin valoración negativa: vuelve a candidata. */
+    async postpone(date: IsoDate, options: { override?: boolean } = {}, command: Command = {}) {
+      return execute<Entry>('postpone', { date, ...options }, command, async (tx) => {
+        const day = await need<Day>(tx.uow, 'DAY', date, 'la fecha');
+        const entryId = day.entryId ?? fail('NOT_FOUND', `${date} no tiene edición`);
+        await guardOccupant(tx.uow, date);
+        if (visible(date) && (await tx.uow.getRaw('TRACK', date))) {
+          fail('ALREADY_VISIBLE', `${date} ya es visible`);
+        }
+        if (day.pinned && (!options.override || tx.actor !== 'mati')) {
+          fail('PINNED', `${date} está fijada`);
+        }
+        const entry = await need<Entry>(tx.uow, 'ENTRY', entryId, 'la entrada');
+        await release(tx, entry, date);
+        entry.state = 'candidate';
+        delete entry.selection;
+        delete entry.notesApproval;
+        await tx.uow.put('ENTRY', entry.id, entry);
+        await tx.uow.put('DAY', date, { date, pinned: day.pinned, acceptedReviews: [] });
+        tx.event('postponed', { date, entryId, workId: entry.workId, before: { date } });
+        const publication = await syncAll(tx, [date]);
+        return { data: entry, publication };
+      });
+    },
+
+    async setPinned(date: IsoDate, pinned: boolean, command: Command = {}) {
+      return execute<Day>(pinned ? 'pin' : 'unpin', { date }, command, async (tx) => {
+        onlyMati(tx.actor);
+        const day = await need<Day>(tx.uow, 'DAY', date, 'la fecha');
+        if (pinned && !day.entryId) fail('INVALID', `${date} no tiene edición que fijar`);
+        const next = { ...day, pinned };
+        await tx.uow.put('DAY', date, next);
+        tx.event(pinned ? 'pinned' : 'unpinned', {
+          date,
+          entryId: day.entryId,
+          before: day.pinned,
+          after: pinned,
+        });
+        return { data: next };
+      });
+    },
+
+    async setVeto(scope: Veto['scope'], targetId: string, active: boolean, command: Command = {}) {
+      const name = active ? 'veto' : 'unveto';
+      const outcome = await execute<Veto>(name, { scope, targetId }, command, async (tx) => {
+        onlyMati(tx.actor);
+        const reason = command.reason?.trim();
+        if (!reason) fail('INVALID', 'Un veto o su revocación necesita motivo');
+        if (scope === 'work') {
+          const work = await need<Work>(tx.uow, 'WORK', targetId, 'la obra');
+          if (work.mergedInto) fail('INVALID', `Vetar la obra vigente ${work.mergedInto}`);
+        } else if (!(await catalog.getArtist(targetId))) {
+          fail('NOT_FOUND', `No existe el artista ${targetId}`);
+        }
+        const key = `${scope}#${targetId}`;
+        const current = await tx.uow.get<Veto>('VETO', key);
+        if (!active && !current?.active) fail('NOT_FOUND', 'No hay un veto vigente');
+        const veto: Veto = active
+          ? { scope, targetId, active, reason: reason as string, createdAt: stamp() }
+          : { ...(current as Veto), active, revokedAt: stamp() };
+        // Una revocación anterior sigue invalidando las aprobaciones previas a ella.
+        if (active && current?.revokedAt) veto.revokedAt = current.revokedAt;
+        await tx.uow.put('VETO', key, veto);
+        if (scope === 'work') await touch(tx.uow, 'WORKREF', targetId);
+        else await guardArtist(tx.uow, targetId);
+        tx.event(active ? 'vetoed' : 'veto-revoked', {
+          ...(scope === 'work' ? { workId: targetId } : { artistId: targetId }),
+          before: current?.active ?? false,
+          after: active,
+        });
+
+        const warnings: string[] = [];
+        const dates: IsoDate[] = [];
+        for (const entry of await entryList()) {
+          if (!entry.date) continue;
+          if (scope === 'work' && entry.workId !== targetId) continue;
+          if (scope === 'artist') {
+            const work = await catalog.getWork(entry.workId);
+            const recording = work?.recordings.find((r) => r.id === entry.recordingId);
+            if (recording?.artistId !== targetId) continue;
+          }
+          if (visible(entry.date)) warnings.push(`${entry.date} ya es visible: no se retira`);
+          else {
+            dates.push(entry.date);
+            if (active) warnings.push(`${entry.date} queda comprometida`);
+            else warnings.push(`${entry.date} necesita una nueva aprobación`);
+          }
+        }
+        const deferred = dates.length > MAX_ATOMIC_DATES;
+        const publication = deferred ? [] : await syncAll(tx, dates.sort());
+        return { data: veto, publication, warnings };
+      });
+      if (!command.dryRun && outcome.warnings.length > MAX_ATOMIC_DATES) {
+        const synced = await service
+          .revalidate(command)
+          .catch((error: unknown) =>
+            fail(
+              'INVALID',
+              `El veto quedó guardado, pero falta retirar fechas: ejecutar revalidate. ${error instanceof Error ? error.message : String(error)}`,
+            ),
+          );
+        return { ...outcome, publication: synced.publication ?? [] };
+      }
+      return outcome;
+    },
+
+    /** Referencia de reproducción: no cambia la identidad ni las aprobaciones. No llama a Spotify. */
+    async link(
+      recordingId: string,
+      trackId: string,
+      command: Command = {},
+      options: { override?: boolean } = {},
+    ) {
+      return execute<Link>('link', { recordingId, trackId, ...options }, command, async (tx) => {
+        onlyMati(tx.actor);
+        if (!SPOTIFY_ID.test(trackId)) fail('INVALID', 'El ID de pista tiene 22 caracteres');
+        const known = (await catalog.listWorks()).some(
+          (w) => !w.mergedInto && w.recordings.some((r) => r.id === recordingId),
+        );
+        if (!known) fail('NOT_FOUND', `No existe la grabación ${recordingId}`);
+        await guardRecording(tx.uow, recordingId);
+        const key = `spotify#${recordingId}`;
+        const before = await tx.uow.get<Link>('LINK', key);
+        const link: Link = {
+          trackId,
+          url: `https://open.spotify.com/track/${trackId}`,
+          linkedAt: stamp(),
+        };
+        await tx.uow.put('LINK', key, link);
+        tx.event('linked', { before: before?.trackId, after: trackId });
+        const dates = (await entryList())
+          .flatMap((e) => (e.recordingId === recordingId && e.date ? [e.date] : []))
+          .sort();
+        for (const date of dates.filter(visible)) {
+          const shown = await tx.uow.getRaw('TRACK', date);
+          if (!shown || shown.spotifyTrackId === trackId) continue;
+          if (!options.override || !command.reason?.trim()) {
+            fail(
+              'ALREADY_VISIBLE',
+              `${date} ya es visible: cambiar su enlace exige --override y --reason`,
+            );
+          }
+        }
+        return { data: link, publication: await syncAll(tx, dates) };
+      });
+    },
+
+    /**
+     * Reproyecta las fechas asignadas que todavía no se ven, con los datos actuales del catálogo:
+     * una corrección que vence una aprobación retira la publicación programada. Va una
+     * transacción por fecha (cabe cualquier calendario) y un fallo no detiene a las demás.
+     */
+    async revalidate({ dryRun = false, actor, reason }: Command = {}): Promise<Outcome<IsoDate[]>> {
+      const dates = (await entryList())
+        .flatMap((e) => (e.date && !visible(e.date) ? [e.date] : []))
+        .sort();
+      const order: Command = { dryRun, ...(actor && { actor }), ...(reason && { reason }) };
+      const publication: Publication[] = [];
+      const warnings: string[] = [];
+      const failed: string[] = [];
+      for (const date of dates) {
+        try {
+          const outcome = await execute<null>('revalidate', { date }, order, async (tx) => {
+            await guardOccupant(tx.uow, date);
+            return { data: null, publication: [await project(tx, date)] };
+          });
+          for (const result of outcome.publication ?? []) {
+            publication.push(result);
+            if (!result.published) {
+              warnings.push(`${date} fuera de la proyección: ${result.pending.join(', ')}`);
+            }
+          }
+        } catch (error) {
+          failed.push(`${date}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      if (failed.length > 0) fail('INVALID', `No se pudo revalidar ${failed.join('; ')}`);
+      return {
+        data: dates,
+        publication,
+        warnings,
+        requestId: `req_${newId()}`,
+        dryRun,
+        replayed: false,
+      };
+    },
+
+    async show(entryId: string) {
+      const uow = new UnitOfWork(store);
+      const entry = await need<Entry>(uow, 'ENTRY', entryId, 'la entrada');
+      const song = await songOf(uow, entry);
+      return { entry, ...approvalsOf(entry, song, await vetoesOf(uow, song)) };
+    },
+
+    async entries() {
+      const list = await entryList();
+      return Promise.all(list.map((e) => service.show(e.id)));
+    },
+
+    async calendar(from: IsoDate, to: IsoDate) {
+      if (!isIsoDate(from) || !isIsoDate(to) || from > to) fail('INVALID', 'Rango no válido');
+      const days = (await store.list('DAY', { from, to })).map((i) => i.data as Day);
+      const tracks = new Set((await store.list('TRACK', { from, to })).map((i) => i.date));
+      return Promise.all(
+        days.map(async (day) => ({
+          ...day,
+          visible: visible(day.date),
+          projected: tracks.has(day.date),
+          ...(day.entryId && { approvals: (await service.show(day.entryId)).status }),
+        })),
+      );
+    },
+
+    /** Reglas evaluadas al aprobar y el resultado de evaluar la fecha con los datos de hoy. */
+    async why(date: IsoDate) {
+      const uow = new UnitOfWork(store);
+      const day = await need<Day>(uow, 'DAY', date, 'la fecha');
+      if (!day.entryId) return { day };
+      const entry = await need<Entry>(uow, 'ENTRY', day.entryId, 'la entrada');
+      const song = await songOf(uow, entry);
+      const vetoes = await vetoesOf(uow, song);
+      const { others, unadopted } = await neighbours(date, { entryId: entry.id, dates: [date] });
+      return {
+        day,
+        approval: entry.selection,
+        ...approvalsOf(entry, song, vetoes),
+        evaluation: evaluate({
+          candidate: candidateOf(song, entry),
+          date,
+          others,
+          unadopted,
+          vetoed: vetoedBy(vetoes),
+          exception: day.exception,
+          accepted: day.acceptedReviews,
+        }),
+      };
+    },
+
+    async history(filter: { date?: IsoDate; workId?: string; entryId?: string } = {}) {
+      const events: EditorialEvent[] = [];
+      const last = Number(stamp().slice(0, 4));
+      for (let year = 2026; year <= last; year += 1) {
+        events.push(...(await store.list(`EVENT#${year}`)).map((i) => i.data as EditorialEvent));
+      }
+      return events.filter((event) =>
+        Object.entries(filter).every(
+          ([key, value]) => value === undefined || event[key as keyof typeof filter] === value,
+        ),
+      );
+    },
+  };
+  return service;
+}
+
+export type EditorialService = ReturnType<typeof createEditorialService>;

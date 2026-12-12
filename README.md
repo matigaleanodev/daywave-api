@@ -79,7 +79,7 @@ Errors returned by the handler always use this shape:
 
 API Gateway only declares the three `GET` routes, with no catch-all. Any other path or method never reaches the Lambda: API Gateway itself answers `404` with `{"message":"Not Found"}`, without the shape above. The exception is a CORS preflight (`OPTIONS` with `Origin` and `Access-Control-Request-Method`) when `CORS_ALLOWED_ORIGINS` is set: API Gateway answers it with the configured CORS headers. `ROUTE_NOT_FOUND` is only returned when the handler is invoked directly (for example with `npm run invoke`).
 
-Contract types live in `src/api/contracts.ts`.
+Contract types live in `src/api/contracts.ts`. Editions are managed with the [editorial model](docs/editorial.md).
 
 ## Configuration
 

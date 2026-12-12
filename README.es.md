@@ -79,7 +79,7 @@ Errores del handler, siempre con este formato:
 
 API Gateway declara solo las tres rutas `GET`, sin comodines. Cualquier otra ruta o método no llega a la Lambda: responde el propio API Gateway con `404` y `{"message":"Not Found"}`, sin el formato anterior. La excepción es un preflight de CORS (`OPTIONS` con `Origin` y `Access-Control-Request-Method`) cuando `CORS_ALLOWED_ORIGINS` tiene orígenes: API Gateway lo responde con los encabezados CORS configurados. `ROUTE_NOT_FOUND` solo aparece al invocar el handler directamente (por ejemplo, con `npm run invoke`).
 
-Los tipos de los contratos están en `src/api/contracts.ts`.
+Los tipos de los contratos están en `src/api/contracts.ts`. Las ediciones se administran con el [modelo editorial](docs/editorial.es.md).
 
 ## Configuración
 

@@ -96,18 +96,52 @@ async function execute(argv: string[], dependencies: CliDependencies): Promise<n
   // Sin --write se trabaja sobre una copia en memoria; DynamoDB Local es siempre escritura real.
   let memory: InMemoryCatalogRepository | undefined;
   let repository = dependencies.repository;
+  let dynamo: [Awaited<ReturnType<typeof localDynamoTable>>['client'], string] | undefined;
   if (!repository && values['dynamodb-endpoint']) {
     if (!values.write) throw new CatalogInputError('--dynamodb-endpoint exige --write');
-    repository = await localDynamoRepository(values['dynamodb-endpoint']);
+    const { client, tableName } = await localDynamoTable(values['dynamodb-endpoint']);
+    const { DynamoCatalogRepository } = await import('./dynamo-repository.ts');
+    repository = new DynamoCatalogRepository(client, tableName);
+    dynamo = [client, tableName];
   }
   if (!repository) {
+    // Las referencias editoriales del mismo directorio impiden fusiones que las romperían.
+    const editorial = await readJson<{ pk: string; date: string }[]>(
+      path.join(dir, 'editorial.json'),
+      [],
+    );
     memory = new InMemoryCatalogRepository(
       await readJson<CatalogSnapshot>(storeFile, { works: [], artists: [], xrefs: {} }),
+      (workId) => Promise.resolve(editorial.some((i) => i.pk === 'WORKREF' && i.date === workId)),
     );
     repository = memory;
   }
   const persist = async () => {
-    if (values.write && memory) await writeJson(storeFile, memory.snapshot());
+    if (!values.write) return;
+    if (memory) await writeJson(storeFile, memory.snapshot());
+    await revalidateEditorial();
+  };
+  // Una corrección puede vencer aprobaciones: lo programado se reproyecta enseguida.
+  const revalidateEditorial = async () => {
+    const { createEditorialService } = await import('../editorial/service.ts');
+    let backend;
+    let save = async () => {};
+    if (memory) {
+      const { localBackend } = await import('../editorial/cli.ts');
+      ({ persist: save, ...backend } = await localBackend(dir));
+    } else if (dynamo) {
+      const { DynamoEditorialStore } = await import('../editorial/dynamo-store.ts');
+      backend = { catalog: repository, store: new DynamoEditorialStore(...dynamo) };
+    } else return;
+    let changed = true;
+    try {
+      const { data, warnings } = await createEditorialService(backend).revalidate();
+      changed = data.length > 0;
+      for (const warning of warnings) log(`editorial: ${warning}`);
+    } finally {
+      // Un fallo parcial no descarta las fechas que sí se retiraron.
+      if (changed) await save();
+    }
   };
   const service = createCatalogService(repository);
 
@@ -302,7 +336,8 @@ async function spotifyLinks(env: NodeJS.ProcessEnv): Promise<LinkProvider> {
 }
 
 /** Solo DynamoDB Local (loopback), con credenciales ficticias; crea la tabla si falta. */
-async function localDynamoRepository(endpoint: string): Promise<CatalogRepository> {
+/** Tabla en DynamoDB Local (solo loopback) compartida por las CLI de catálogo y editorial. */
+export async function localDynamoTable(endpoint: string) {
   const url = new URL(endpoint);
   if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
     throw new CatalogInputError('--dynamodb-endpoint solo admite un DynamoDB Local en loopback');
@@ -310,7 +345,6 @@ async function localDynamoRepository(endpoint: string): Promise<CatalogRepositor
   const { CreateTableCommand, DynamoDBClient, ResourceInUseException } =
     await import('@aws-sdk/client-dynamodb');
   const { DynamoDBDocumentClient } = await import('@aws-sdk/lib-dynamodb');
-  const { DynamoCatalogRepository } = await import('./dynamo-repository.ts');
   const client = new DynamoDBClient({
     endpoint: url.origin,
     region: 'local',
@@ -335,5 +369,5 @@ async function localDynamoRepository(endpoint: string): Promise<CatalogRepositor
   } catch (error) {
     if (!(error instanceof ResourceInUseException)) throw error;
   }
-  return new DynamoCatalogRepository(DynamoDBDocumentClient.from(client), tableName);
+  return { client: DynamoDBDocumentClient.from(client), tableName };
 }
