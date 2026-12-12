@@ -23,6 +23,7 @@ EventBridge Scheduler ──► Lambda sync-playlist ──► playlist de Spoti
 - `src/api`: handler HTTP, contratos, errores y paginación.
 - `src/tracks`: entidad `DailyTrack`, repositorio y preparación de canciones.
 - `src/music-selection`, `src/spotify`, `src/playlist`: selección de canciones, integración con Spotify y playlist anual.
+- `src/catalog`, `src/links`: [catálogo musical canónico](docs/catalog.es.md) y referencias de reproducción (CLI local).
 - `src/config`: acceso a Parameter Store. `src/jobs`: handlers programados.
 - `infra`: stack CDK `Tracks365ApiStack`.
 

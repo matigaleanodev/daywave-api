@@ -1,4 +1,5 @@
-// Consulta, estado y reposición manual del catálogo. Uso:
+// Consulta, estado y reposición manual del catálogo de ediciones, y catálogo musical canónico
+// (show, add, enrich, correct, import; solo local, ver `node scripts/catalog.ts help`). Uso:
 //   AWS_PROFILE=<perfil> node scripts/catalog.ts list      (todo el catálogo, solo lee)
 //   AWS_PROFILE=<perfil> node scripts/catalog.ts list --json   (con la nota completa)
 //   node scripts/catalog.ts status --local                 (repositorio en memoria vacío)
@@ -13,6 +14,7 @@ import { parseArgs } from 'node:util';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { REGION, SSM_PREFIX, TABLE_NAME } from '../infra/delivery.ts';
+import { CATALOG_COMMANDS, CATALOG_USAGE, runCatalogCli } from '../src/catalog/cli.ts';
 import { createCatalogDependencies } from '../src/jobs/dependencies.ts';
 import { notImplementedMusicSelector } from '../src/music-selection/index.ts';
 import { notImplementedSpotifyClient } from '../src/spotify/index.ts';
@@ -21,6 +23,21 @@ import { listCatalog } from '../src/tracks/catalog-list.ts';
 import { DynamoTrackRepository } from '../src/tracks/dynamo-repository.ts';
 import { X_POST_MAX_WEIGHT } from '../src/x-posts/post-text.ts';
 import { InMemoryTrackRepository } from '../src/tracks/in-memory-repository.ts';
+
+const argv = process.argv.slice(2);
+const subcommand = argv.find((argument) => !argument.startsWith('-'));
+if (subcommand === 'help') {
+  console.log(CATALOG_USAGE);
+  process.exit(0);
+}
+if (subcommand !== undefined && CATALOG_COMMANDS.includes(subcommand)) {
+  try {
+    process.exit(await runCatalogCli(argv, { env: process.env, log: (l) => console.log(l) }));
+  } catch (error) {
+    console.error(error instanceof Error ? `${error.name}: ${error.message}` : String(error));
+    process.exit(1);
+  }
+}
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,

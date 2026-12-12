@@ -1,0 +1,169 @@
+import { coreTitle, normalizeArtist, versionKindOfTitle } from '../shared/text.ts';
+import {
+  DEFAULT_HTTP_POLICY,
+  requestJson,
+  HttpError,
+  type HttpDependencies,
+  type HttpPolicy,
+} from '../shared/resilient-fetch.ts';
+import type { AccessTokenProvider } from '../spotify/auth.ts';
+import { SPOTIFY_API_URL, SPOTIFY_ID_PATTERN } from '../spotify/client.ts';
+import type { LinkProvider, LinkQuery, LinkReason, LinkResult } from './link-provider.ts';
+
+const DURATION_TOLERANCE_MS = 5_000;
+const LIVE_ALBUM = /\b(?:live|en vivo|ao vivo|unplugged|karaoke|tribute)\b/i;
+
+interface RawTrack {
+  id?: string;
+  name?: string;
+  duration_ms?: number;
+  is_playable?: boolean;
+  external_ids?: { isrc?: string };
+  artists?: { name?: string }[];
+  album?: { name?: string; album_type?: string; release_date?: string };
+}
+
+export interface SpotifyLinkOptions {
+  tokens: AccessTokenProvider;
+  market?: string;
+  policy?: HttpPolicy;
+  http?: HttpDependencies;
+  now?: () => Date;
+  baseUrl?: string;
+}
+
+/** Qué le falta a una pista para ser, sin dudas, la grabación buscada. */
+function objections(track: RawTrack, query: LinkQuery): LinkReason[] {
+  const reasons: LinkReason[] = [];
+  const artist = normalizeArtist(track.artists?.[0]?.name ?? '');
+  // "A y B" en el catálogo puede ser "A" más invitado en el proveedor.
+  const known = [query.artist, ...(query.altArtists ?? [])].map(normalizeArtist);
+  if (
+    artist === '' ||
+    !known.some(
+      (w) => artist === w || new RegExp(`^${artist} (?:and|y|e|feat|ft|con|with) `, 'u').test(w),
+    )
+  ) {
+    reasons.push('artist-mismatch');
+  }
+  const name = track.name ?? '';
+  const bare = (value: string) => coreTitle(value.replace(/\s*\([^)]*\)/g, ''));
+  const titles = [query.title, ...(query.altTitles ?? [])];
+  if (!titles.some((t) => coreTitle(name) === coreTitle(t) || bare(name) === bare(t))) {
+    reasons.push('title-mismatch');
+  }
+  if (
+    versionKindOfTitle(name) !== versionKindOfTitle(query.title) ||
+    (LIVE_ALBUM.test(track.album?.name ?? '') && !LIVE_ALBUM.test(query.album ?? ''))
+  ) {
+    reasons.push('other-version');
+  }
+  if (query.durationMs === undefined || track.duration_ms === undefined) {
+    reasons.push('duration-unknown');
+  } else if (Math.abs(query.durationMs - track.duration_ms) > DURATION_TOLERANCE_MS) {
+    reasons.push('duration-mismatch');
+  }
+  if (track.is_playable === false) reasons.push('not-playable');
+  return reasons;
+}
+
+export function createSpotifyLinkProvider({
+  tokens,
+  market = 'AR',
+  policy = DEFAULT_HTTP_POLICY,
+  http = {},
+  now = () => new Date(),
+  baseUrl = SPOTIFY_API_URL,
+}: SpotifyLinkOptions): LinkProvider {
+  const support = { seen: 0, withIsrc: 0 };
+  /** Las credenciales son las de producción: tras un límite de cuota no se insiste. */
+  let limited = false;
+
+  async function search(q: string): Promise<RawTrack[]> {
+    const params = new URLSearchParams({ q, type: 'track', limit: '10', market });
+    const { json } = await requestJson(
+      'Spotify search',
+      `${baseUrl}/search?${params.toString()}`,
+      { headers: { authorization: `Bearer ${await tokens.getAccessToken()}` } },
+      policy,
+      http,
+    );
+    const items = (json as { tracks?: { items?: (RawTrack | null)[] } } | undefined)?.tracks?.items;
+    const found = (items ?? []).filter(
+      (item): item is RawTrack => item !== null && SPOTIFY_ID_PATTERN.test(item.id ?? ''),
+    );
+    support.seen += found.length;
+    support.withIsrc += found.filter((track) => track.external_ids?.isrc).length;
+    return found;
+  }
+
+  const clean = (value: string) => value.replace(/["\\]/g, ' ').replace(/\s+/g, ' ').trim();
+
+  return {
+    isrcSupport: () => ({ ...support }),
+
+    async resolve(query): Promise<LinkResult> {
+      const checkedAt = now().toISOString();
+      if (limited) return { verdict: 'error', reasons: ['provider-error'], checkedAt };
+      try {
+        const byIsrc: RawTrack[] = [];
+        for (const isrc of query.isrcs.slice(0, 5)) byIsrc.push(...(await search(`isrc:${isrc}`)));
+        const isrcMatch = pick(byIsrc, query);
+        const found =
+          isrcMatch ??
+          pick(
+            await search(`track:"${clean(query.title)}" artist:"${clean(query.artist)}"`),
+            query,
+          ) ??
+          pick(await search(`${clean(query.title)} ${clean(query.artist)}`), query);
+        if (found) {
+          return {
+            verdict: 'verified',
+            ...reference(found),
+            method: isrcMatch ? 'isrc' : 'search',
+            reasons: [],
+            checkedAt,
+          };
+        }
+        // Sin coincidencia limpia: la más cercana queda para que Mati la mire.
+        const all = [...byIsrc, ...(await search(`${clean(query.title)} ${clean(query.artist)}`))];
+        const closest = all
+          .map((track) => ({ track, reasons: objections(track, query) }))
+          .filter(({ reasons }) => !reasons.includes('artist-mismatch'))
+          .sort((a, b) => a.reasons.length - b.reasons.length)[0];
+        return closest
+          ? {
+              verdict: 'review',
+              ...reference(closest.track),
+              reasons: closest.reasons,
+              checkedAt,
+            }
+          : { verdict: 'not-found', reasons: ['no-results'], checkedAt };
+      } catch (error) {
+        if (!(error instanceof HttpError)) throw error;
+        limited ||= error.status === 429;
+        return { verdict: 'error', reasons: ['provider-error'], checkedAt };
+      }
+    },
+  };
+}
+
+const reference = (track: RawTrack) => ({
+  trackId: track.id as string,
+  url: `https://open.spotify.com/track/${track.id}`,
+});
+
+/** La mejor de las pistas sin objeciones: la del álbum buscado, no recopilatorio, la más antigua. */
+function pick(tracks: readonly RawTrack[], query: LinkQuery): RawTrack | undefined {
+  const album = query.album === undefined ? undefined : coreTitle(query.album);
+  const rank = (track: RawTrack) =>
+    [
+      coreTitle(track.album?.name ?? '') === album ? 0 : 1,
+      track.album?.album_type === 'compilation' ? 1 : 0,
+      track.album?.release_date ?? '9999',
+      track.id,
+    ].join('|');
+  return tracks
+    .filter((track) => objections(track, query).length === 0)
+    .sort((a, b) => rank(a).localeCompare(rank(b)))[0];
+}
