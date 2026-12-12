@@ -150,3 +150,91 @@ describe('órdenes editoriales', () => {
     ).rejects.toThrow('referencias editoriales');
   });
 });
+
+describe('carga de la programación desde la CLI', () => {
+  const schedule = {
+    period: { from: '2027-01-01', to: '2027-01-02' },
+    editions: [1, 2].map((n) => ({
+      date: `2027-01-0${n}`,
+      title: `Tema ${n}`,
+      artist: `Artista art_${n}`,
+      dateLink: 'libre',
+      pinned: n === 1,
+      reason: { es: 'Motivo de prueba.', en: 'Test reason.' },
+      notes: NOTES,
+    })),
+  };
+  const linkOf = (n: number, verdict = 'verified') => ({
+    recordingId: `rec_${n}`,
+    verdict,
+    trackId: spotify(n),
+    url: `https://open.spotify.com/track/${spotify(n)}`,
+    reasons: [],
+    checkedAt: '2026-12-01T00:00:00.000Z',
+  });
+  async function files(links = { rec_1: linkOf(1), rec_2: linkOf(2) }) {
+    await writeFile(path.join(dir, 'enero-2027.json'), JSON.stringify(schedule));
+    await writeFile(
+      path.join(dir, 'import-run.json'),
+      JSON.stringify({
+        runs: [],
+        rows: [1, 2].map((n) => ({
+          key: `2027-01-0${n}`,
+          title: `Tema ${n}`,
+          artist: `Artista art_${n}`,
+          workId: `wrk_${n}`,
+          recordingId: `rec_${n}`,
+          outcome: 'created',
+          failures: [],
+        })),
+      }),
+    );
+    await writeFile(path.join(dir, 'spotify-links.json'), JSON.stringify(links));
+  }
+  const file = () => `--file=${path.join(dir, 'enero-2027.json')}`;
+
+  it('ensaya sin escribir, carga con --write y revierte', async () => {
+    await files();
+    expect(await run('load', file())).toBe(0);
+    expect(output()).toContain('dry-run');
+    expect(await saved()).toBe('');
+    expect(await run('load', file(), '--write')).toBe(0);
+    expect(output()).toContain('Carga completa');
+    expect(await projected()).toBe(2);
+    expect(await run('rollback', file(), '--reason=ensayo', '--write')).toBe(0);
+    expect(output()).toContain('revertida');
+    expect(await projected()).toBe(0);
+  });
+
+  it('una carga incompleta termina con error y lo dice', async () => {
+    await files({ rec_1: linkOf(1), rec_2: linkOf(2, 'review') });
+    expect(await run('load', file(), '--write')).toBe(2);
+    expect(output()).toContain('incompleta');
+    expect(output()).toContain('sin enlace (review)');
+  });
+
+  it('rechaza un archivo de aceptaciones mal formado y opciones que la carga no usa', async () => {
+    await files();
+    const accept = path.join(dir, 'aceptaciones.json');
+    await writeFile(accept, JSON.stringify({ '2027-01-02': 'confidence' }));
+    expect(await run('load', file(), `--accept-file=${accept}`)).toBe(1);
+    expect(output()).toMatch(/aceptaciones/);
+    expect(await run('load', file(), '--accept=confidence')).toBe(1);
+    expect(await run('load', file(), '--request-id=otro')).toBe(1);
+    expect(await saved()).toBe('');
+  });
+
+  it('una reversión que conserva fechas termina con error y lo dice', async () => {
+    await files();
+    expect(await run('load', file(), '--write')).toBe(0);
+    expect(await run('postpone', '2027-01-02', '--reason=la muevo', '--write')).toBe(0);
+    expect(await run('rollback', file(), '--reason=ensayo', '--write')).toBe(2);
+    expect(output()).toContain('se conserva');
+  });
+
+  it('pide el archivo de la programación y el motivo de la reversión', async () => {
+    await files();
+    expect(await run('load')).toBe(1);
+    expect(await run('rollback', file())).toBe(1);
+  });
+});

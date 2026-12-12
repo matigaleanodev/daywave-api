@@ -1,10 +1,12 @@
 /** Órdenes editoriales. Solo traducen argumentos: las reglas viven en los casos de uso. */
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import {
   InMemoryCatalogRepository,
   type CatalogSnapshot,
 } from '../catalog/in-memory-repository.ts';
+import type { ImportRow, LinkFile } from '../catalog/import.ts';
 import { lock, readJson, writeJson } from '../catalog/local-store.ts';
 import type { CatalogRepository } from '../catalog/repository.ts';
 import { createEditorialService, EditorialError, type Command, type Outcome } from './service.ts';
@@ -25,6 +27,9 @@ export const EDITORIAL_USAGE = `Uso: node scripts/editorial.ts <orden>
   revalidate   (reproyecta lo programado con el catálogo actual)
   entries | show <entrada> | calendar --from=F --to=F | why <fecha>
   history [--date=F] [--work=W] [--entry=E]
+  load --file=programacion.json [--run=R] [--accept-file=revisiones.json]
+      (catálogo, importación y enlaces de la sesión 05 en --dir; no llama a Spotify)
+  rollback --file=programacion.json [--run=R] --reason=M
 Opciones: --write  --reason=M  --request-id=ID  --expected-revision=N  --json
 Destino: --local [--dir=.tmp/catalog] | --dynamodb-endpoint=http://127.0.0.1:8000 | AWS_PROFILE
 Sin --write no se guarda nada (dry-run).`;
@@ -68,6 +73,9 @@ const options = {
   local: { type: 'boolean', default: false },
   dir: { type: 'string', default: '.tmp/catalog' },
   'dynamodb-endpoint': { type: 'string' },
+  file: { type: 'string' },
+  run: { type: 'string' },
+  'accept-file': { type: 'string' },
 } as const;
 
 class UsageError extends Error {}
@@ -90,6 +98,23 @@ export async function localBackend(dir: string) {
     return work && { pk, date: id, version: work.version, data: work };
   });
   return { store, catalog, persist: () => writeJson(file, store.snapshot()) };
+}
+
+/** Revisiones aceptadas por escrito: por fecha o `reserva-N`, una lista de códigos. */
+function acceptedReviews(json: unknown): Record<string, string[]> {
+  const valid =
+    typeof json === 'object' &&
+    json !== null &&
+    !Array.isArray(json) &&
+    Object.values(json).every(
+      (codes) => Array.isArray(codes) && codes.every((c) => typeof c === 'string' && c.trim()),
+    );
+  if (!valid) {
+    throw new UsageError(
+      'El archivo de aceptaciones debe tener, por fecha o reserva, una lista de códigos',
+    );
+  }
+  return json as Record<string, string[]>;
 }
 
 export async function runEditorialCli(
@@ -203,6 +228,57 @@ export async function runEditorialCli(
     function veto(active: boolean) {
       if (first !== 'work' && first !== 'artist') throw new UsageError('Indicar work o artist');
       return service.setVeto(first, need(second, 'el identificador'), active, command);
+    }
+
+    if (name === 'load' || name === 'rollback') {
+      const file = need(values.file, '--file');
+      if (name === 'rollback') need(values.reason, '--reason');
+      // Los identificadores de cada paso salen de --run y las revisiones, de --accept-file.
+      if (values['request-id'] !== undefined || values.accept !== undefined) {
+        throw new UsageError(`${name} no usa --request-id ni --accept: ver --run y --accept-file`);
+      }
+      const {
+        loadSchedule,
+        parseSchedule,
+        renderLoadReport,
+        renderRollbackReport,
+        rollbackSchedule,
+      } = await import('./load.ts');
+      const input = {
+        run: values.run ?? path.basename(file, path.extname(file)),
+        schedule: parseSchedule(JSON.parse(await readFile(file, 'utf8'))),
+        rows: (
+          await readJson<{ rows: ImportRow[] }>(path.join(values.dir, 'import-run.json'), {
+            rows: [],
+          })
+        ).rows,
+        links: await readJson<LinkFile>(path.join(values.dir, 'spotify-links.json'), {}),
+        source: await readJson<CatalogSnapshot>(path.join(values.dir, 'catalog.json'), {
+          works: [],
+          artists: [],
+          xrefs: {},
+        }),
+        ...(values['accept-file'] && {
+          accepted: acceptedReviews(JSON.parse(await readFile(values['accept-file'], 'utf8'))),
+        }),
+      };
+      const target = { ...backend, ...(now && { now }) };
+      const report =
+        name === 'load'
+          ? await loadSchedule(target, input, { write: values.write })
+          : await rollbackSchedule(target, input, { write: values.write, reason: values.reason! });
+      if (values.write) await persist();
+      if (values.json) log(JSON.stringify(report, null, 2));
+      else if ('complete' in report) log(renderLoadReport(report));
+      else log(renderRollbackReport(report));
+      const failed =
+        'complete' in report
+          ? !report.complete
+          : // Todo lo que no quedó revertido o sin cambios queda para revisar a mano.
+            [...report.dates, ...report.reserves].some(
+              (i) => i.status !== 'reverted' && i.status !== 'absent',
+            );
+      return failed ? 2 : 0;
     }
 
     const operation = Object.hasOwn(operations, name) ? operations[name] : undefined;

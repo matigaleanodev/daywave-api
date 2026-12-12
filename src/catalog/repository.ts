@@ -14,6 +14,11 @@ export interface CatalogCommit {
   xrefs?: XrefWrite[];
   /** Obras que dejan de estar vigentes: no pueden tener referencias editoriales. */
   retiring?: string[];
+  /**
+   * Copia desde otro catálogo: cada entidad y referencia se guarda tal cual y solo si falta aquí,
+   * sin exigir la versión anterior.
+   */
+  copy?: boolean;
 }
 
 export class CatalogConflictError extends Error {

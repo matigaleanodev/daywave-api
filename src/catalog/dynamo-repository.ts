@@ -74,12 +74,12 @@ export class DynamoCatalogRepository implements CatalogRepository {
     return works;
   }
 
-  async commit({ works = [], artists = [], xrefs = [], retiring = [] }: CatalogCommit) {
+  async commit({ works = [], artists = [], xrefs = [], retiring = [], copy }: CatalogCommit) {
     const versioned = (pk: string, item: Work | Artist) => ({
       Put: {
         TableName: this.#tableName,
         Item: { pk, date: item.id, version: item.version, data: item },
-        ...(item.version === 1
+        ...(copy || item.version === 1
           ? { ConditionExpression: 'attribute_not_exists(pk)' }
           : {
               ConditionExpression: '#version = :previous',
@@ -95,7 +95,7 @@ export class DynamoCatalogRepository implements CatalogRepository {
         Put: {
           TableName: this.#tableName,
           Item: { pk: XREF_PARTITION, date: key, target },
-          ...(expected === undefined
+          ...(copy || expected === undefined
             ? { ConditionExpression: 'attribute_not_exists(pk)' }
             : {
                 ConditionExpression: '#target = :expected',
