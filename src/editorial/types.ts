@@ -139,7 +139,8 @@ export type EventAction =
   | 'availability-checked'
   | 'work-created'
   | 'work-corrected'
-  | 'work-enriched';
+  | 'work-enriched'
+  | 'extra-created';
 
 export interface EditorialEvent {
   id: string;

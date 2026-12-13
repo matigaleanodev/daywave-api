@@ -58,6 +58,8 @@ export interface RuleInput {
   actor?: Actor;
   /** Revisiones que Mati ya resolvió para esta propuesta o fecha. */
   accepted?: readonly string[];
+  /** Evalúa una extraordinaria: D-12 exige que la pida Mati con un motivo registrado. */
+  extra?: { reason: string | undefined };
 }
 
 const DAY_MS = 86_400_000;
@@ -82,6 +84,7 @@ export function evaluate({
   exception,
   actor = 'mati',
   accepted = [],
+  extra,
 }: RuleInput): Evaluation {
   const evaluated: RuleResult[] = [];
   const exceptionsUsed: EditorialException[] = [];
@@ -95,6 +98,13 @@ export function evaluate({
     accepted.includes(code)
       ? add(rule, 'pass', `${message} (resuelto por Mati)`, code)
       : add(rule, 'review', message, code);
+
+  if (extra) {
+    if (actor !== 'mati') add('D-12', 'block', 'solo Mati pide extraordinarias', 'request');
+    else if (!extra.reason?.trim())
+      add('D-12', 'block', 'falta el motivo de la solicitud', 'request');
+    else add('D-12', 'pass', 'solicitud explícita de Mati registrada');
+  }
 
   if (vetoed.work) add('D-10', 'block', `obra vetada: ${vetoed.work}`, 'veto-work');
   if (vetoed.artist) add('D-10', 'block', `artista vetado: ${vetoed.artist}`, 'veto-artist');
