@@ -3,24 +3,14 @@
  * de la orden: quedan condicionadas por versión, así una decisión nunca se guarda sobre un
  * registro que cambió (verificación, rechazo o reverificación simultáneas).
  */
-import {
-  EPHEMERIS_ID_PARTITION,
-  EPHEMERIS_PARTITION,
-  exceptionSupport,
-  type Ephemeris,
-  type ExceptionProblem,
-} from '../ephemeris/model.ts';
+import { exceptionSupport, type Ephemeris, type ExceptionProblem } from '../ephemeris/model.ts';
+import { stageGet } from '../ephemeris/repository.ts';
 import type { IsoDate } from '../shared/dates.ts';
 import type { UnitOfWork } from './unit-of-work.ts';
 
-/** Sigue el puntero `EPHID/<id>` (y un alias tras una fusión) hasta `EPH/<clave>`. */
-export async function readEphemeris(uow: UnitOfWork, id: string): Promise<Ephemeris | undefined> {
-  let pointer = await uow.get<{ key?: string; aliasOf?: string }>(EPHEMERIS_ID_PARTITION, id);
-  if (pointer?.aliasOf) {
-    pointer = await uow.get<{ key?: string }>(EPHEMERIS_ID_PARTITION, pointer.aliasOf);
-  }
-  return pointer?.key ? uow.get<Ephemeris>(EPHEMERIS_PARTITION, pointer.key) : undefined;
-}
+/** Lectura por id (sigue alias) condicionada por versión en la transacción de quien llama. */
+export const readEphemeris = async (uow: UnitOfWork, id: string): Promise<Ephemeris | undefined> =>
+  (await stageGet(uow, id))?.ephemeris;
 
 const PROBLEMS: Record<ExceptionProblem, string> = {
   'not-verified': 'no está verificada',
