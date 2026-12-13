@@ -47,7 +47,14 @@ export interface Tracks365ApiStackProps extends StackProps {
   code?: LambdaCode;
 }
 
-const API_ROUTES = ['/api/tracks/today', '/api/tracks/{date}', '/api/tracks'] as const;
+/** Deben coincidir con src/api/routes.ts. Las extraordinarias tienen rutas propias (07). */
+const API_ROUTES = [
+  '/api/tracks/today',
+  '/api/tracks/{date}',
+  '/api/tracks',
+  '/api/extras',
+  '/api/extras/{date}/{id}',
+] as const;
 const THROTTLE = { rateLimit: 50, burstLimit: 100 };
 /** La API protegida la usa una sola persona desde la CLI: un tope bajo limita abuso y errores. */
 const ADMIN_THROTTLE = { rateLimit: 2, burstLimit: 5 };

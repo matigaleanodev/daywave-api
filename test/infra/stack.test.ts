@@ -4,6 +4,7 @@ import { Code } from 'aws-cdk-lib/aws-lambda';
 import { describe, expect, it } from 'vitest';
 import type { StackConfig } from '../../infra/config.ts';
 import { ADMIN_ROUTE_KEYS } from '../../src/admin/route-table.ts';
+import { createRoutes, type ApiDependencies } from '../../src/api/routes.ts';
 import {
   ADMIN_API_NAME,
   ALARM_PREFIX,
@@ -99,13 +100,30 @@ describe('Tracks365ApiStack', () => {
     });
   });
 
-  it('expone en la API pública solo las tres rutas GET, sin comodines', () => {
+  it('expone en la API pública solo sus rutas GET (ordinarias y extraordinarias), sin comodines', () => {
     const routes = routesOf(synth(), 'HttpApi');
     const keys = routes.map((route) => route.RouteKey).sort();
-    expect(keys).toEqual(['GET /api/tracks', 'GET /api/tracks/today', 'GET /api/tracks/{date}']);
+    expect(keys).toEqual([
+      'GET /api/extras',
+      'GET /api/extras/{date}/{id}',
+      'GET /api/tracks',
+      'GET /api/tracks/today',
+      'GET /api/tracks/{date}',
+    ]);
     for (const route of routes) {
       expect(route.AuthorizationType).toBe('NONE');
     }
+  });
+
+  it('las rutas de API Gateway son exactamente las del router de la Lambda pública', () => {
+    // El router solo arma closures: las dependencias se usan al atender un pedido.
+    const handled = createRoutes({} as ApiDependencies)
+      .map((route) => `${route.method} ${route.path}`)
+      .sort();
+    const declared = routesOf(synth(), 'HttpApi')
+      .map((route) => route.RouteKey)
+      .sort();
+    expect(declared).toEqual(handled);
   });
 
   it('la API protegida declara exactamente sus rutas, todas con IAM, sin CORS ni comodines', () => {

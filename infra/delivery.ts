@@ -233,6 +233,8 @@ const ADMIN_WRITE_PARTITIONS = [
   'WORKREF',
   'BANK',
   'EVENT#*',
+  // Extraordinarias (07): solo existen por pedido explícito de Mati (D-12); ningún job las crea.
+  'EXTRA',
   // Catálogo canónico: alta, corrección y enriquecimiento pedidos por Mati (sin borrar).
   'WORK',
   'CATART',
@@ -252,10 +254,11 @@ const adminData = () => [
 /** Permisos de cada rol precreado. Cada uno es la unión mínima de lo que su función necesita. */
 export function rolePolicies(): Record<RoleName, Json[]> {
   return {
-    // La API pública solo lee la proyección: propuestas, vetos e historial quedan fuera de su alcance.
+    // La API pública solo lee las proyecciones (ordinaria y extraordinaria): propuestas, vetos,
+    // motivos e historial quedan fuera de su alcance.
     http: [
       lambdaLogs(FUNCTIONS.http),
-      allow(['dynamodb:GetItem', 'dynamodb:Query'], [tableArn], leadingKeys('TRACK')),
+      allow(['dynamodb:GetItem', 'dynamodb:Query'], [tableArn], leadingKeys('TRACK', 'EXTRA')),
     ],
     // Reposición del catálogo: lee todo el catálogo (Query) para no repetir canciones ni artistas,
     // escribe una fecha por vez (PutItem condicional) y lee las credenciales de OpenAI y Spotify.

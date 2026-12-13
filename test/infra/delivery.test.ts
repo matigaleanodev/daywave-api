@@ -285,14 +285,14 @@ describe('modelo de entrega', () => {
     ]);
   });
 
-  it('la API pública solo lee la partición TRACK y nadie escribe particiones editoriales', () => {
+  it('la API pública solo lee las proyecciones TRACK y EXTRA y nadie escribe particiones editoriales', () => {
     const roles = rolePolicies() as Record<string, (Statement & { Condition?: unknown })[]>;
     const dynamo = (name: string) =>
       (roles[name] ?? []).filter((s) => s.Action.some((a) => a.startsWith('dynamodb:')));
     expect(dynamo('http').flatMap((s) => s.Action)).toEqual(['dynamodb:GetItem', 'dynamodb:Query']);
     expect(dynamo('http').map((s) => s.Condition)).toEqual([
       {
-        'ForAllValues:StringEquals': { 'dynamodb:LeadingKeys': ['TRACK'] },
+        'ForAllValues:StringEquals': { 'dynamodb:LeadingKeys': ['TRACK', 'EXTRA'] },
         Null: { 'dynamodb:LeadingKeys': 'false' },
       },
     ]);
@@ -326,8 +326,33 @@ describe('modelo de entrega', () => {
     expect(JSON.stringify(admin)).not.toContain('ssm:');
     expect(JSON.stringify(editorial)).not.toMatch(/refresh-token|openai|\/x\//);
     expect(EDITORIAL_WRITE_PARTITIONS).not.toContain('WORK');
-    // La API pública no ve particiones editoriales: sigue con GetItem/Query sobre TRACK.
+    // La API pública no ve particiones editoriales: sigue con GetItem/Query sobre TRACK y EXTRA.
     expect(JSON.stringify(roles.http)).not.toContain('PutItem');
+  });
+
+  it('extraordinarias: la API pública las lee, solo la API protegida las crea y ningún job las escribe', () => {
+    const roles = rolePolicies() as Record<string, (Statement & { Condition?: unknown })[]>;
+    const dynamo = (name: string) =>
+      (roles[name] ?? []).filter((s) => s.Action.some((a) => a.startsWith('dynamodb:')));
+    const writesTo = (name: string, partition: string) =>
+      dynamo(name)
+        .filter((s) =>
+          s.Action.some((a) =>
+            ['dynamodb:PutItem', 'dynamodb:DeleteItem', 'dynamodb:UpdateItem'].includes(a),
+          ),
+        )
+        .some((s) => JSON.stringify(s.Condition ?? null).includes(`"${partition}"`));
+    // La Lambda pública lee la proyección extraordinaria, sin escribir nada.
+    expect(JSON.stringify(dynamo('http'))).toContain('"EXTRA"');
+    expect(writesTo('http', 'EXTRA')).toBe(false);
+    // Solo la API protegida (pedido explícito de Mati, D-12) crea extraordinarias, sin borrarlas.
+    expect(writesTo('admin', 'EXTRA')).toBe(true);
+    const adminDeletes = dynamo('admin').filter((s) => s.Action.includes('dynamodb:DeleteItem'));
+    expect(JSON.stringify(adminDeletes)).not.toContain('"EXTRA"');
+    // El tick editorial nunca crea extraordinarias.
+    expect(EDITORIAL_WRITE_PARTITIONS).not.toContain('EXTRA');
+    expect(writesTo('editorial', 'EXTRA')).toBe(false);
+    expect(JSON.stringify(roles.xpost)).not.toContain('EXTRA');
   });
 
   it('los documentos de administración versionados están al día (npm run admin:policies)', () => {

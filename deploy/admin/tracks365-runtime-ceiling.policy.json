@@ -28,7 +28,8 @@
       "Condition": {
         "ForAllValues:StringEquals": {
           "dynamodb:LeadingKeys": [
-            "TRACK"
+            "TRACK",
+            "EXTRA"
           ]
         },
         "Null": {
@@ -151,6 +152,7 @@
             "WORKREF",
             "BANK",
             "EVENT#*",
+            "EXTRA",
             "WORK",
             "CATART",
             "XREF",
@@ -187,6 +189,7 @@
             "WORKREF",
             "BANK",
             "EVENT#*",
+            "EXTRA",
             "WORK",
             "CATART",
             "XREF"
