@@ -206,6 +206,9 @@ export const CATALOG_READ_PARTITIONS = ['WORK', 'CATART', 'XREF'] as const;
  * Extraordinarias: el tick las lee para D-1 y D-2 al asignar ordinarias, pero nunca las crea
  * (solo existen por pedido explícito de Mati en la API protegida, D-12).
  */
+/** Estado anual de la playlist (`PLAYLIST`, `PLAYLIST#<año>`) y su candado. */
+export const PLAYLIST_WRITE_PARTITIONS = ['PLAYLIST', 'PLAYLIST#*', 'PLAYLIST_LOCK'] as const;
+
 export const EXTRA_READ_PARTITIONS = ['EXTRA'] as const;
 
 /**
@@ -293,7 +296,9 @@ export function rolePolicies(): Record<RoleName, Json[]> {
     // refresh token de Spotify, porque Spotify puede rotarlo al renovar el acceso.
     playlist: [
       lambdaLogs(FUNCTIONS.playlist),
-      allow(['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:Query'], [tableArn]),
+      allow(['dynamodb:GetItem', 'dynamodb:Query'], [tableArn]),
+      // Escribe solo su estado y su candado: nunca ediciones, extraordinarias ni el catálogo.
+      allow(['dynamodb:PutItem'], [tableArn], leadingKeysLike(PLAYLIST_WRITE_PARTITIONS)),
       allow(
         ['ssm:GetParameters'],
         [

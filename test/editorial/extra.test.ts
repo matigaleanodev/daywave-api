@@ -299,11 +299,14 @@ describe('extraordinarias: reglas editoriales', () => {
       { kind: 'E-3', reason: 'aniversario elegido por Mati' },
     ]);
     expect(ok.data.request.exception?.kind).toBe('E-3');
-    // E-1/E-2 sin evidencia no valen.
+    // E-1 y E-2 no valen para una extra, ni con evidencia (política §4: solo E-3).
     await w.linked(3);
-    expect(
-      await rules(w.extra({ workId: 'wrk_3', exception: { kind: 'E-1', reason: 'efeméride' } })),
-    ).toContain('exception-invalid');
+    for (const kind of ['E-1', 'E-2'] as const) {
+      await expect(
+        w.extra({ workId: 'wrk_3', exception: { kind, reason: 'efeméride', evidence: 'eph_123' } }),
+      ).rejects.toEqual(code('INVALID'));
+    }
+    expect(await w.store.list('EXTRA')).toHaveLength(1);
   });
 
   it('las ordinarias asignadas después cuentan la extra para D-2; las ya programadas no se comprometen', async () => {
@@ -326,6 +329,35 @@ describe('extraordinarias: reglas editoriales', () => {
     const third = await w.approved(3);
     expect(await rules(w.service.assign('2027-02-25', third))).toEqual(['artist-window']);
     await w.service.assign('2027-04-15', third);
+    // Revisar o reconfirmar la ordinaria ya programada tampoco la compromete.
+    const why = await w.service.why('2027-03-25');
+    expect('evaluation' in why ? why.evaluation.blocking : []).toEqual([]);
+    expect('evaluation' in why).toBe(true);
+    const day = await w.store.get('DAY', '2027-03-25');
+    const entryId = (day?.data as { entryId: string }).entryId;
+    await expect(w.service.assign('2027-03-25', entryId)).resolves.toBeDefined();
+  });
+
+  it('una ordinaria no toma el reclamo de una extraordinaria aunque el listado no la vea', async () => {
+    const w = await setup();
+    await w.store.transact([
+      {
+        type: 'put',
+        item: {
+          pk: 'CLAIM',
+          date: 'work#2027#wrk_2',
+          version: 1,
+          data: { date: '2027-06-01', extraId: 'ext_AAAAAAAAAAAA' },
+        },
+      },
+    ]);
+    await expect(w.service.assign('2027-11-01', await w.approved(2))).rejects.toEqual(
+      code('RULE_VIOLATION'),
+    );
+    expect((await w.store.get('CLAIM', 'work#2027#wrk_2'))?.data).toEqual({
+      date: '2027-06-01',
+      extraId: 'ext_AAAAAAAAAAAA',
+    });
   });
 
   it('vetos, género, datos y revisiones', async () => {

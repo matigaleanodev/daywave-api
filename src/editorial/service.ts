@@ -455,13 +455,21 @@ export function createEditorialService({
     return facts;
   }
 
-  /** Todas las fechas asignadas y extraordinarias del año de `date` y alrededor, con sus hechos. */
-  async function neighbours(date: IsoDate, excluded: { entryId: string; dates: IsoDate[] }) {
+  /**
+   * Todas las fechas asignadas del año de `date` y alrededor, con sus hechos. Las extraordinarias
+   * se suman solo para una asignación nueva: una ordinaria que ya ocupa su fecha no se reevalúa
+   * contra extras posteriores (política §4), y su obra ya está reclamada para D-1.
+   */
+  async function neighbours(
+    date: IsoDate,
+    excluded: { entryId: string; dates: IsoDate[] },
+    { extras = true } = {},
+  ) {
     const { start, end } = yearSpan(date, date);
     const { others, unadopted } = await assignedFacts(start, end, {
       skip: (day) => day.entryId === excluded.entryId || excluded.dates.includes(day.date),
     });
-    return { others: [...others, ...(await extraFacts(start, end))], unadopted };
+    return { others: extras ? [...others, ...(await extraFacts(start, end))] : others, unadopted };
   }
 
   /**
@@ -1227,7 +1235,9 @@ export function createEditorialService({
           }
 
           const excluded = { entryId, dates: replacedId ? [date] : [] };
-          const { others, unadopted } = await neighbours(date, excluded);
+          const { others, unadopted } = await neighbours(date, excluded, {
+            extras: day.entryId !== entryId,
+          });
           const exception =
             options.exception ?? (day.entryId === entryId ? day.exception : undefined);
           const accepted = [
@@ -1259,7 +1269,13 @@ export function createEditorialService({
             await guardArtist(uow, candidate.artistId, { add: date });
           }
           const claim = await uow.get<Claim>('CLAIM', claimKey(date, entry.workId));
-          if (claim && claim.entryId !== entryId && claim.entryId !== replacedId) {
+          // El reclamo de una extraordinaria no tiene entrada: nunca es de esta asignación.
+          const extraClaim =
+            (claim as (Claim & { extraId?: string }) | null)?.extraId !== undefined;
+          if (
+            claim &&
+            (extraClaim || (claim.entryId !== entryId && claim.entryId !== replacedId))
+          ) {
             fail('RULE_VIOLATION', `D-1 la obra ya ocupa ${claim.date}`);
           }
           if (source && claimKey(source, entry.workId) !== claimKey(date, entry.workId)) {
@@ -1370,6 +1386,11 @@ export function createEditorialService({
         (typeof input.exception.kind !== 'string' || typeof input.exception.reason !== 'string')
       ) {
         fail('INVALID', 'La excepción necesita tipo y motivo');
+      }
+      // Política §4: la extra solo se saltea la ventana de 20 días por decisión de Mati, y las
+      // efemérides y noticias (E-1, E-2) nunca generan una extraordinaria.
+      if (input.exception !== undefined && input.exception.kind !== 'E-3') {
+        fail('INVALID', 'Una extraordinaria solo admite la excepción E-3 (decisión de Mati)');
       }
       const noteProblems = (['es', 'en'] as const).flatMap((language) => {
         const note: unknown = notes?.[language];
@@ -1965,7 +1986,11 @@ export function createEditorialService({
       const entry = await need<Entry>(uow, 'ENTRY', day.entryId, 'la entrada');
       const song = await songOf(uow, entry);
       const vetoes = await vetoesOf(uow, song);
-      const { others, unadopted } = await neighbours(date, { entryId: entry.id, dates: [date] });
+      const { others, unadopted } = await neighbours(
+        date,
+        { entryId: entry.id, dates: [date] },
+        { extras: false },
+      );
       return {
         day: { ...day, version },
         approval: entry.selection,

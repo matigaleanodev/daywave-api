@@ -9,6 +9,7 @@ import {
   BOUNDARY_NAMES,
   ceilingPolicy,
   EDITORIAL_WRITE_PARTITIONS,
+  PLAYLIST_WRITE_PARTITIONS,
   foundationCloudformationPolicy,
   foundationPipelinePolicy,
   GITHUB_SUBJECT_PREFIX,
@@ -355,6 +356,20 @@ describe('modelo de entrega', () => {
     const editorialReads = dynamo('editorial').filter((s) => s.Action.includes('dynamodb:Query'));
     expect(JSON.stringify(editorialReads)).toContain('"EXTRA"');
     expect(JSON.stringify(roles.xpost)).not.toContain('EXTRA');
+    // La playlist lee la tabla pero escribe solo su estado y su candado, siempre acotado.
+    const playlistWrites = dynamo('playlist').filter((s) =>
+      s.Action.some((a) =>
+        ['dynamodb:PutItem', 'dynamodb:DeleteItem', 'dynamodb:UpdateItem'].includes(a),
+      ),
+    );
+    expect(playlistWrites.length).toBeGreaterThan(0);
+    for (const statement of playlistWrites) {
+      expect(statement.Condition).toEqual({
+        'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': [...PLAYLIST_WRITE_PARTITIONS] },
+        Null: { 'dynamodb:LeadingKeys': 'false' },
+      });
+    }
+    expect(PLAYLIST_WRITE_PARTITIONS).not.toContain('EXTRA');
   });
 
   it('los documentos de administración versionados están al día (npm run admin:policies)', () => {
