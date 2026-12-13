@@ -2,6 +2,7 @@ import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { createAdminHandler, type AdminAppOptions } from '../admin/app.ts';
 import { DynamoCatalogRepository } from '../catalog/dynamo-repository.ts';
+import { createAlertService } from '../editorial/alerts.ts';
 import { DynamoEditorialStore } from '../editorial/dynamo-store.ts';
 import { createEditorialService } from '../editorial/service.ts';
 
@@ -24,6 +25,7 @@ export function createAdminDependencies(env: NodeJS.ProcessEnv): AdminAppOptions
   return {
     accountId,
     service: createEditorialService({ store, catalog }),
+    alerts: createAlertService({ store }),
   };
 }
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ADMIN_ROUTE_KEYS } from '../../src/admin/route-table.ts';
+import { createAlertService } from '../../src/editorial/alerts.ts';
 import { NOTES, work, world } from '../support/editorial.ts';
 import { adminClient } from './support.ts';
 
@@ -297,7 +298,7 @@ describe('API admin: casos de uso', () => {
           };
         },
       },
-      alerts: { list: async (filter) => [{ filter }] },
+      alerts: { list: async (filter) => [{ filter }] as never },
     });
     expect((await wired.call('GET', '/api/admin/bank')).body.data).toEqual({ entryIds: [] });
     const set = await wired.call('PUT', '/api/admin/bank', {
@@ -316,5 +317,23 @@ describe('API admin: casos de uso', () => {
     expect(dup.body.error.message).toBe('entryIds has duplicates');
     const alerts = await wired.call('GET', '/api/admin/alerts', { query: { level: 'critical' } });
     expect(alerts.body.data).toEqual([{ filter: { level: 'critical' } }]);
+  });
+
+  it('lista los avisos abiertos del servicio real, por nivel', async () => {
+    const w = world([work(1)]);
+    const alerts = createAlertService({ store: w.store, now: () => w.clock.now });
+    await alerts.raise({
+      kind: 'schedule-gap',
+      key: 'schedule-gap#2027-02-03',
+      level: 'critical',
+      summary: '2027-02-03 sin edición',
+      date: '2027-02-03',
+    });
+    const { call } = adminClient({ service: w.service, alerts });
+    const critical = await call('GET', '/api/admin/alerts', { query: { level: 'critical' } });
+    expect(critical.body.data).toMatchObject([{ key: 'schedule-gap#2027-02-03', status: 'open' }]);
+    const decision = await call('GET', '/api/admin/alerts', { query: { level: 'decision' } });
+    expect(decision.body.data).toEqual([]);
+    expect((await call('GET', '/api/admin/alerts', { query: { level: 'x' } })).status).toBe(400);
   });
 });

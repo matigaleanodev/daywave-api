@@ -1,5 +1,6 @@
 import type { Route } from '@middy/http-router';
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
+import { ALERT_LEVELS, type AlertService } from '../editorial/alerts.ts';
 import type { Command, EditorialService, Outcome } from '../editorial/service.ts';
 import type { Veto } from '../editorial/types.ts';
 import { addDays } from '../shared/dates.ts';
@@ -28,10 +29,8 @@ export interface AdminBank {
   setBank(entryIds: string[], command: Command): Promise<Outcome<unknown>>;
 }
 
-/** Avisos (hilo 4, src/editorial/alerts.ts). */
-export interface AdminAlerts {
-  list(filter: { level?: string; status?: string }): Promise<unknown[]>;
-}
+/** Avisos (src/editorial/alerts.ts): solo lectura desde la API. */
+export type AdminAlerts = Pick<AlertService, 'list'>;
 
 export interface AdminDependencies {
   service: EditorialService;
@@ -216,7 +215,7 @@ export function createAdminRoutes({
     },
     'GET /alerts': async (event) => {
       const query = readQuery(event, ['level', 'status']);
-      const level = queryChoice(query, 'level', ['operational', 'decision', 'critical'] as const);
+      const level = queryChoice(query, 'level', ALERT_LEVELS);
       const status = queryChoice(query, 'status', ['open', 'resolved', 'all'] as const);
       if (!alerts) throw notImplemented('Alerts');
       return data(
