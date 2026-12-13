@@ -1,6 +1,7 @@
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
 import type { Command } from '../editorial/service.ts';
 import type { EditorialException, Notes } from '../editorial/types.ts';
+import { EPHEMERIS_ID_PATTERN } from '../ephemeris/model.ts';
 import { isIsoDate, type IsoDate } from '../shared/dates.ts';
 import { AdminError, forbidden, invalidBody, invalidPath, invalidQuery } from './errors.ts';
 
@@ -19,7 +20,17 @@ type Spec =
   | { kind: 'exception'; required?: boolean }
   | { kind: 'notes'; required?: boolean }
   | { kind: 'source'; required?: boolean }
-  | { kind: 'nullableId'; required?: boolean };
+  | { kind: 'nullableId'; required?: boolean }
+  | { kind: 'object'; fields: Record<string, Spec>; required?: boolean }
+  | {
+      kind: 'objects';
+      fields: Record<string, Spec>;
+      minItems: number;
+      maxItems: number;
+      /** Campo que no puede repetirse entre elementos. */
+      unique?: string;
+      required?: boolean;
+    };
 
 type ValueOf<S extends Spec> = S extends { kind: 'string' }
   ? string
@@ -37,7 +48,11 @@ type ValueOf<S extends Spec> = S extends { kind: 'string' }
               ? Notes
               : S extends { kind: 'source' }
                 ? { date: IsoDate; version: number }
-                : never;
+                : S extends { kind: 'objects'; fields: infer F extends Record<string, Spec> }
+                  ? Parsed<F>[]
+                  : S extends { kind: 'object'; fields: infer F extends Record<string, Spec> }
+                    ? Parsed<F>
+                    : never;
 
 export type Parsed<T extends Record<string, Spec>> = {
   [K in keyof T]: T[K] extends { required: true } ? ValueOf<T[K]> : ValueOf<T[K]> | undefined;
@@ -62,6 +77,14 @@ export const VERSION_FIELD = {
 } as const satisfies Spec;
 
 export const ID_FIELD = { kind: 'string', max: 100, pattern: ID } as const satisfies Spec;
+/** Identidad de una efeméride (`eph_…`): segura en una ruta, sin `#` ni `/`. */
+export const EPHEMERIS_ID_FIELD = {
+  kind: 'string',
+  max: 20,
+  pattern: EPHEMERIS_ID_PATTERN,
+} as const satisfies Spec;
+/** E-1 y E-2 se contrastan con un registro de efemérides: una etiqueta sola no alcanza. */
+const EXCEPTIONS_WITH_EPHEMERIS = new Set(['E-1', 'E-2']);
 
 const EXCEPTION_KINDS = new Set(['E-1', 'E-2', 'E-3']);
 
@@ -115,10 +138,28 @@ function check(name: string, spec: Spec, value: unknown): unknown {
         kind: { kind: 'string', max: 3, required: true },
         reason: { kind: 'string', max: 500, required: true },
         evidence: { kind: 'string', max: 500 },
+        ephemerisId: EPHEMERIS_ID_FIELD,
       });
       if (!EXCEPTION_KINDS.has(fields.kind))
         throw invalidBody(`${name}.kind must be E-1, E-2 or E-3`);
+      if (EXCEPTIONS_WITH_EPHEMERIS.has(fields.kind) && fields.ephemerisId === undefined) {
+        throw invalidBody(`${name}.ephemerisId is required for ${fields.kind}`);
+      }
       return fields;
+    }
+    case 'object':
+      return readObject(name, value, spec.fields);
+    case 'objects': {
+      if (!Array.isArray(value)) throw invalidBody(`${name} must be an array`);
+      if (value.length < spec.minItems || value.length > spec.maxItems) {
+        throw invalidBody(`${name} must have between ${spec.minItems} and ${spec.maxItems} items`);
+      }
+      const items = value.map((item) => readObject(`${name}[]`, item, spec.fields));
+      if (spec.unique !== undefined) {
+        const keys = items.map((item) => item[spec.unique!]);
+        if (new Set(keys).size !== keys.length) throw invalidBody(`${name} has duplicates`);
+      }
+      return items;
     }
   }
 }

@@ -10,7 +10,8 @@ import type { EditorialException, Veto } from '../editorial/types.ts';
 import { EXTRA_ID, instantOf, UTC_INSTANT } from '../api/extras.ts';
 import { addDays, isIsoDate, type IsoDate } from '../shared/dates.ts';
 import { AdminError, invalidBody, invalidPath, invalidQuery, notImplemented } from './errors.ts';
-import { adminEvaluation, adminResponse } from './http.ts';
+import { ephemerisHandlers, type AdminEphemerides } from './events-routes.ts';
+import { adminData, adminOutcome } from './http.ts';
 import { ADMIN_ROUTES, adminPath, type AdminMethod } from './route-table.ts';
 import {
   COMMAND_FIELDS,
@@ -82,6 +83,8 @@ export interface AdminDependencies {
    */
   resolve?: Resolver;
   extras?: AdminExtras;
+  /** Efemérides y reservas de fecha (sesión 08). */
+  ephemerides?: AdminEphemerides;
   /** Reloj para informar si una extraordinaria ya está publicada. */
   now?: () => Date;
 }
@@ -116,16 +119,8 @@ const MBID = {
   pattern: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
 } as const;
 
-const ok = (event: APIGatewayProxyEventV2, body: unknown) =>
-  adminResponse(200, body, event.requestContext?.requestId);
-const data = (event: APIGatewayProxyEventV2, value: unknown, metadata: object = {}) =>
-  ok(event, { data: value, evaluation: null, eventId: null, ...metadata });
-const outcome = (event: APIGatewayProxyEventV2, result: Outcome<unknown>) =>
-  ok(event, {
-    ...result,
-    evaluation: result.evaluation ? adminEvaluation(result.evaluation) : null,
-    eventId: result.eventId ?? null,
-  });
+const data = adminData;
+const outcome = adminOutcome;
 
 export function createAdminRoutes({
   service,
@@ -135,6 +130,7 @@ export function createAdminRoutes({
   alerts,
   resolve,
   extras,
+  ephemerides,
   now = () => new Date(),
 }: AdminDependencies): AdminRoute[] {
   /** `published`: si ya pasó su instante de publicación (la API pública la muestra). */
@@ -144,6 +140,7 @@ export function createAdminRoutes({
   });
 
   const handlers: Record<string, Handler> = {
+    ...ephemerisHandlers(ephemerides),
     'GET /works': async (event) => {
       const query = readQuery(event, ['q', 'status', 'artistId']);
       const status = queryChoice(query, 'status', ['unverified', 'verified', 'review'] as const);
