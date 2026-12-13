@@ -9,6 +9,9 @@ import { DynamoEditorialStore } from '../editorial/dynamo-store.ts';
 import { createExtraReader } from '../editorial/extra-reader.ts';
 import { createEditorialService } from '../editorial/service.ts';
 import { createProtectionReader } from '../editorial/weekly-close.ts';
+import { createAdminEphemerides } from '../admin/ephemeris-admin.ts';
+import { recheckEphemeris } from '../ephemeris/collect/recheck.ts';
+import { createCollectorSources } from '../ephemeris/collect/sources.ts';
 import { EDITORIAL_MARKER } from '../tracks/legacy-guard.ts';
 
 function requiredEnv(env: NodeJS.ProcessEnv, name: string): string {
@@ -40,6 +43,14 @@ export function createAdminDependencies(env: NodeJS.ProcessEnv): AdminAppOptions
       list: (range) => reader.listExtras(range),
       get: (date, id) => reader.getExtra(date, id),
     },
+    ephemerides: createAdminEphemerides({
+      store,
+      catalog,
+      service,
+      // Reverificación acotada de una efeméride: mismos clientes y plazo corto que en el tick.
+      recheck: (eph, { deadline }) =>
+        recheckEphemeris(eph, { catalog, sources: createCollectorSources(contact, deadline) }),
+    }),
     catalog,
     alerts: createAlertService({ store }),
     protection: createProtectionReader({ store }),

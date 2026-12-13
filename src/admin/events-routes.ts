@@ -117,9 +117,10 @@ export interface AdminEphemerides {
     expectedVersion: number,
     command: Command,
   ): Promise<Outcome<unknown>>;
+  /** Decisión de Mati; el dominio exige que las fuentes registradas alcancen. */
   verify(
     id: string,
-    input: { expectedVersion: number; evidence?: string },
+    input: { expectedVersion: number },
     command: Command,
   ): Promise<Outcome<unknown>>;
   reject(
@@ -360,7 +361,7 @@ export function ephemerisHandlers(
     return ephemerides;
   };
   const decision =
-    (action: 'reject' | 'reopen' | 'reverify'): Handler =>
+    (action: 'verify' | 'reject' | 'reopen' | 'reverify'): Handler =>
     async (event) => {
       const id = ephemerisPath(event);
       const body = readBody(event, DECISION);
@@ -450,26 +451,16 @@ export function ephemerisHandlers(
         ...(added !== undefined && { addSources: added }),
       };
       if (Object.keys(patch).length === 0) throw invalidBody('Nothing to change');
+      // La prioridad es otra orden del dominio (por año editorial): no se mezcla con correcciones.
+      if (patch.priority && Object.keys(patch).length > 1) {
+        throw invalidBody('priority must be changed on its own');
+      }
       return adminOutcome(
         event,
         await use().update(id, patch, expectedVersion, commandOf(event, body)),
       );
     },
-    'POST /events/{id}/verify': async (event) => {
-      const id = ephemerisPath(event);
-      const body = readBody(event, { ...DECISION, evidence: { kind: 'string', max: 1000 } });
-      return adminOutcome(
-        event,
-        await use().verify(
-          id,
-          {
-            expectedVersion: body.expectedVersion,
-            ...(body.evidence !== undefined && { evidence: body.evidence }),
-          },
-          commandOf(event, body),
-        ),
-      );
-    },
+    'POST /events/{id}/verify': decision('verify'),
     'POST /events/{id}/reject': decision('reject'),
     'POST /events/{id}/reopen': decision('reopen'),
     'POST /events/{id}/reverify': decision('reverify'),

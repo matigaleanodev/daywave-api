@@ -170,8 +170,6 @@ describe('CLI de efemérides: pedidos firmados', () => {
           month: '3',
           day: '11',
           year: '1997',
-          priority: 'P2',
-          'priority-year': '2027',
           source: ['wikidata:Q123'],
           mourning: 'no',
         }),
@@ -186,7 +184,6 @@ describe('CLI de efemérides: pedidos firmados', () => {
         expectedVersion: 4,
         label: 'Nuevo nombre',
         date: { month: 3, day: 11, year: 1997, precision: 'day' },
-        priority: { level: 'P2', year: 2027 },
         addSources: [{ provider: 'wikidata', reference: 'Q123' }],
         mourning: false,
       },
@@ -195,10 +192,22 @@ describe('CLI de efemérides: pedidos firmados', () => {
     expect(() => eventsRequest(['edit', ID], values({ 'expected-version': '4' }))).toThrow(
       /nada que cambiar/,
     );
+    expect(
+      eventsRequest(
+        ['edit', ID],
+        values({ 'expected-version': '4', priority: 'P1', 'priority-year': '2027' }),
+      ).body,
+    ).toMatchObject({ priority: { level: 'P1', year: 2027 } });
+    expect(() =>
+      eventsRequest(
+        ['edit', ID],
+        values({ 'expected-version': '4', priority: 'P1', 'priority-year': '2027', label: 'x' }),
+      ),
+    ).toThrow(/sola/);
   });
 
   it('verify, reject, reopen y reverify exigen motivo y versión', () => {
-    const decided = values({ 'expected-version': '2', evidence: 'Dos fuentes' });
+    const decided = values({ 'expected-version': '2' });
     expect(eventsRequest(['verify', ID], decided)).toEqual({
       method: 'POST',
       path: `/events/${ID}/verify`,
@@ -207,16 +216,14 @@ describe('CLI de efemérides: pedidos firmados', () => {
         dryRun: false,
         reason: 'Comunicado oficial',
         expectedVersion: 2,
-        evidence: 'Dos fuentes',
       },
     });
-    for (const action of ['reject', 'reopen', 'reverify']) {
+    for (const action of ['verify', 'reject', 'reopen', 'reverify']) {
       expect(eventsRequest([action, ID], decided)).toMatchObject({
         method: 'POST',
         path: `/events/${ID}/${action}`,
         body: { expectedVersion: 2, reason: 'Comunicado oficial' },
       });
-      expect(eventsRequest([action, ID], decided).body).not.toHaveProperty('evidence');
       expect(() => eventsRequest([action, ID], { ...decided, reason: undefined })).toThrow(
         /--reason/,
       );

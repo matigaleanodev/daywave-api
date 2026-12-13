@@ -14,8 +14,7 @@ export const EVENTS_USAGE = `Uso: node scripts/events.ts <orden>   (API protegid
       [--artists=A,B] [--works=W,X] --source=proveedor:referencia[;medio] (repetible) [--mourning=yes|no]
   edit <efeméride> --expected-version=N [--label=T] [--month --day --year] [--priority --priority-year]
       [--artists] [--works] [--source=... (se agrega)] [--mourning=yes|no]
-  verify <efeméride> --expected-version=N [--evidence=T]
-  reject | reopen | reverify <efeméride> --expected-version=N
+  verify | reject | reopen | reverify <efeméride> --expected-version=N
   reservations --from=F --to=F
   reserve <fecha> --ephemeris=EF --expected-version=N   (versión del día)
   release <fecha> --expected-version=N [--ephemeris=EF]
@@ -44,7 +43,6 @@ const options = {
   works: { type: 'string' },
   source: { type: 'string', multiple: true },
   mourning: { type: 'string' },
-  evidence: { type: 'string' },
   ephemeris: { type: 'string' },
   reason: { type: 'string' },
   'request-id': { type: 'string' },
@@ -223,13 +221,12 @@ export function eventsRequest(
         mourning: mourning(values),
       });
       if (Object.keys(patch).length === 0) throw new UsageError('No hay nada que cambiar');
+      if (patch.priority && Object.keys(patch).length > 1) {
+        throw new UsageError('--priority se corrige sola, sin otros cambios');
+      }
       return write('PATCH', path, { expectedVersion, ...patch });
     }
     case 'verify':
-      return write('POST', `${ephemerisPath(first)}/verify`, {
-        expectedVersion: version(),
-        evidence: values.evidence,
-      });
     case 'reject':
     case 'reopen':
     case 'reverify':

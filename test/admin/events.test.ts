@@ -426,31 +426,47 @@ describe('POST /api/admin/events (registro manual)', () => {
 });
 
 describe('PATCH /api/admin/events/{id}', () => {
-  it('corrige con versión esperada y motivo', async () => {
+  it('corrige con versión esperada y motivo; la prioridad se corrige sola', async () => {
     const { call, calls } = setup();
-    const response = await call('PATCH', `/api/admin/events/${ID}`, {
+    const correct = await call('PATCH', `/api/admin/events/${ID}`, {
       body: {
         requestId: 'req-eph-0003',
-        reason: 'Corrijo la prioridad',
+        reason: 'Corrijo la fecha',
         expectedVersion: 2,
-        priority: { level: 'P2', year: 2027 },
         date: { month: 3, day: 11, year: 1997, precision: 'day' },
         addSources: ADD.sources,
       },
     });
-    expect(response.status).toBe(200);
+    expect(correct.status).toBe(200);
+    const prioritize = await call('PATCH', `/api/admin/events/${ID}`, {
+      body: {
+        requestId: 'req-eph-0013',
+        reason: 'Es del núcleo',
+        expectedVersion: 3,
+        priority: { level: 'P1', year: 2027 },
+      },
+    });
+    expect(prioritize.status).toBe(200);
     expect(calls).toEqual([
       {
         method: 'update',
         args: [
           ID,
           {
-            priority: { level: 'P2', year: 2027 },
             date: { month: 3, day: 11, year: 1997, precision: 'day' },
             addSources: ADD.sources,
           },
           2,
-          COMMAND('req-eph-0003', 'Corrijo la prioridad'),
+          COMMAND('req-eph-0003', 'Corrijo la fecha'),
+        ],
+      },
+      {
+        method: 'update',
+        args: [
+          ID,
+          { priority: { level: 'P1', year: 2027 } },
+          3,
+          COMMAND('req-eph-0013', 'Es del núcleo'),
         ],
       },
     ]);
@@ -470,6 +486,7 @@ describe('PATCH /api/admin/events/{id}', () => {
       { ...base, priority: { level: 'P9', year: 2027 } },
       { ...base, date: { month: 2, day: 30, precision: 'day' } },
       { ...base, date: { month: 3, precision: 'week' } },
+      { ...base, label: 'Otro', priority: { level: 'P1', year: 2027 } },
     ]) {
       const response = await call('PATCH', `/api/admin/events/${ID}`, { body });
       expect(response.status, JSON.stringify(body)).toBe(400);
@@ -485,15 +502,13 @@ describe('Decisiones: verify, reject y reverify', () => {
     expectedVersion: 2,
   };
 
-  it('verify pasa la evidencia y el principal; reject y reverify, solo versión y motivo', async () => {
+  it('las decisiones pasan versión, motivo y principal; la evidencia sale de las fuentes', async () => {
     const { call, calls } = setup();
-    expect(
-      (
-        await call('POST', `/api/admin/events/${ID}/verify`, {
-          body: { ...body, evidence: 'Comunicado oficial y nota de agencia' },
-        })
-      ).status,
-    ).toBe(200);
+    expect((await call('POST', `/api/admin/events/${ID}/verify`, { body })).status).toBe(200);
+    const free = await call('POST', `/api/admin/events/${ID}/verify`, {
+      body: { ...body, evidence: 'texto libre' },
+    });
+    expect(free.status).toBe(400);
     expect((await call('POST', `/api/admin/events/${ID}/reject`, { body })).status).toBe(200);
     expect((await call('POST', `/api/admin/events/${ID}/reopen`, { body })).status).toBe(200);
     expect(
@@ -502,14 +517,7 @@ describe('Decisiones: verify, reject y reverify', () => {
     ).toBe(200);
     const command = COMMAND('req-eph-0005', body.reason);
     expect(calls).toEqual([
-      {
-        method: 'verify',
-        args: [
-          ID,
-          { expectedVersion: 2, evidence: 'Comunicado oficial y nota de agencia' },
-          command,
-        ],
-      },
+      { method: 'verify', args: [ID, { expectedVersion: 2 }, command] },
       { method: 'reject', args: [ID, { expectedVersion: 2 }, command] },
       { method: 'reopen', args: [ID, { expectedVersion: 2 }, command] },
       { method: 'reverify', args: [ID, { expectedVersion: 2 }, { ...command, dryRun: true }] },
