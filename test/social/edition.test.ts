@@ -81,17 +81,23 @@ describe('dueEditions', () => {
     });
   });
 
-  it('la ordinaria anterior sigue pendiente hasta que la fecha terminó en todas las zonas', async () => {
+  it('la ordinaria se publica desde que su fecha empezó en todas las zonas hasta que terminó', async () => {
     const src = sources([day('2027-01-01'), day('2027-01-02')]);
     const early = await dueEditions(src, new Date('2027-01-02T11:59:59Z'));
-    expect(early.map((d) => d.key)).toEqual(['2027-01-01', '2027-01-02']);
+    expect(early.map((d) => d.key)).toEqual(['2027-01-01']);
     const late = await dueEditions(src, new Date('2027-01-02T12:00:00Z'));
     expect(late.map((d) => d.key)).toEqual(['2027-01-02']);
   });
 
+  it('no publica la primera edición antes de que empiece en todas las zonas', async () => {
+    const src = sources([day('2027-01-01')]);
+    await expect(dueEditions(src, new Date('2027-01-01T11:59:59Z'))).resolves.toEqual([]);
+    expect(src.repository.getByDate).not.toHaveBeenCalled();
+  });
+
   it('nunca lee una fecha futura', async () => {
     const src = sources([day('2027-01-02'), day('2027-01-03')]);
-    await dueEditions(src, new Date('2027-01-02T23:59:59Z'));
+    await dueEditions(src, new Date('2027-01-03T11:59:59Z'));
     expect(src.repository.getByDate.mock.calls.map(([d]) => d)).not.toContain('2027-01-03');
   });
 
@@ -100,9 +106,10 @@ describe('dueEditions', () => {
       { ...day('2027-01-01'), description: '' },
       { ...day('2027-01-02'), descriptionEn: 'short' },
     ]);
-    const due = await dueEditions(src, new Date('2027-01-02T05:00:00Z'));
-    expect(due).toEqual([
+    await expect(dueEditions(src, new Date('2027-01-02T05:00:00Z'))).resolves.toEqual([
       { ok: false, key: '2027-01-01', reason: 'EDITION_TRACK_NOT_PUBLISHABLE' },
+    ]);
+    await expect(dueEditions(src, new Date('2027-01-02T13:00:00Z'))).resolves.toEqual([
       { ok: false, key: '2027-01-02', reason: 'EDITION_INVALID_ENGLISH_NOTE' },
     ]);
   });
@@ -120,11 +127,7 @@ describe('dueEditions', () => {
     const before = await dueEditions(src, new Date('2027-01-02T14:59:59Z'));
     expect(before.map((d) => d.key)).toEqual(['2027-01-02']);
     const during = await dueEditions(src, new Date('2027-01-03T11:00:00Z'));
-    expect(during.map((d) => d.key)).toEqual([
-      '2027-01-02',
-      `2027-01-02#${EXTRA_ID}`,
-      '2027-01-03',
-    ]);
+    expect(during.map((d) => d.key)).toEqual(['2027-01-02', `2027-01-02#${EXTRA_ID}`]);
     const extraDue = during[1];
     expect(extraDue).toMatchObject({
       ok: true,
@@ -145,5 +148,6 @@ describe('dueEditions', () => {
     const src = sources([day('2027-01-02')], [e]);
     const due = await dueEditions(src, new Date('2027-01-02T12:30:00Z'));
     expect(due.map((d) => d.key)).toEqual(['2027-01-02', `2027-01-03#${EXTRA_ID}`]);
+    expect(src.repository.getByDate.mock.calls.map(([d]) => d)).toEqual(['2027-01-02']);
   });
 });

@@ -1,7 +1,9 @@
 /**
- * Qué ediciones toca distribuir ahora. Una ordinaria desde que empieza su fecha UTC y una
- * extraordinaria desde su `publishAt`; ambas hasta que su fecha terminó en todas las zonas (el
- * mismo corte que la playlist, D+1 a las 12:00 UTC). Nunca se lee una fecha que todavía no empezó.
+ * Qué ediciones toca distribuir ahora. Una publicación en redes la ve todo el mundo a la vez, así
+ * que la ordinaria D sale recién cuando D empezó en todas las zonas (D a las 12:00 UTC, como X) y
+ * la extraordinaria desde su `publishAt`, que ya es un instante global. Ambas hasta que su fecha
+ * terminó en todas las zonas (el corte de la playlist, D+1 a las 12:00 UTC); después no se publican.
+ * Nunca se lee una ordinaria cuya fecha no empezó en todas las zonas.
  */
 import {
   extraKey,
@@ -35,6 +37,8 @@ export interface EditionSources {
 }
 
 const dailyCutoff = (date: IsoDate) => Date.parse(extraPlaylistCutoff(date));
+/** UTC−12 es la última zona en empezar una fecha: 12 horas después que UTC. */
+const DAILY_START_OFFSET_MS = 12 * 3_600_000;
 
 function noteIssue(note: string | undefined) {
   return findDescriptionIssues(note).length > 0 ? 'EDITION_INVALID_ENGLISH_NOTE' : undefined;
@@ -91,13 +95,14 @@ export async function dueEditions(sources: EditionSources, now: Date): Promise<D
   const today = getEditorialDate(now);
   const due: { order: string; item: DueEdition }[] = [];
 
-  for (const date of [addDays(today, -1), today]) {
-    if (!isPublishedDate(date, today) || now.getTime() >= dailyCutoff(date)) continue;
-    const track = await sources.repository.getByDate(date);
+  // La única fecha que ya empezó en todas las zonas y todavía no terminó en ninguna de ellas.
+  const daily = getEditorialDate(new Date(now.getTime() - DAILY_START_OFFSET_MS));
+  if (isPublishedDate(daily, today)) {
+    const track = await sources.repository.getByDate(daily);
     const item: DueEdition = track
       ? fromTrack(track)
-      : { ok: false, key: date, reason: 'EDITION_TRACK_NOT_FOUND' };
-    due.push({ order: `${date}#0`, item });
+      : { ok: false, key: daily, reason: 'EDITION_TRACK_NOT_FOUND' };
+    due.push({ order: `${daily}#0`, item });
   }
 
   const extras = await sources.extras.listExtras({

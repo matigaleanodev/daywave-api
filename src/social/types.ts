@@ -58,6 +58,15 @@ export interface SocialComposer {
   compose(edition: SocialEdition, channel: SocialChannel): Promise<SocialComposeResult>;
 }
 
+/** Resultado de comprobar credenciales y cuenta, sin escribir nada. */
+export interface SocialAccountCheck {
+  accountId: string;
+  username?: string;
+  /** Instante ISO de vencimiento del token, si el proveedor lo informa. */
+  tokenExpiresAt?: string;
+  permissions?: string[];
+}
+
 export interface PublishedSocialPost {
   postId: string;
   permalink?: string;
@@ -69,6 +78,8 @@ export interface PublishedSocialPost {
  */
 export interface SocialChannelClient {
   readonly channel: SocialChannel;
+  /** Solo lectura: identidad de la cuenta oficial, permisos y vencimiento del token. */
+  check(): Promise<SocialAccountCheck>;
   /**
    * Publica una sola vez. `deadline` (epoch ms) es el último instante para iniciar el paso que
    * hace visible la publicación; pasado ese punto lanza `RESERVATION_EXPIRED` con `beforeWrite`.

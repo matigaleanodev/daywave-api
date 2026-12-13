@@ -61,6 +61,10 @@ export class FakeSocialClient implements SocialChannelClient {
     this.channel = channel;
   }
 
+  check() {
+    return Promise.resolve({ accountId: `${this.channel}-account`, username: 'daywave365' });
+  }
+
   /** Próximas respuestas de `publish`, en orden; sin pasos pendientes publica bien. */
   next(...steps: Step[]): this {
     this.#queue.push(...steps);
