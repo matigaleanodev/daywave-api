@@ -123,6 +123,6 @@ describe('Lambda del tick editorial', () => {
     expect(built.lockTtlMs).toBeGreaterThan(300_000);
     expect(built.budget.remainingMs()).toBeGreaterThan(190_000);
     expect(built.budget.remainingMs()).toBeLessThanOrEqual(200_000);
-    expect(built.steps).toEqual([]);
+    expect(built.steps.map((s) => s.name)).toEqual(['close', 'revalidate', 'contingency']);
   });
 });

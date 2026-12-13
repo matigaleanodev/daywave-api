@@ -1,9 +1,17 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { SNSClient } from '@aws-sdk/client-sns';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { DynamoCatalogRepository } from '../catalog/dynamo-repository.ts';
 import { createAlertService } from '../editorial/alerts.ts';
+import { createContingency } from '../editorial/contingency.ts';
+import {
+  createCloseStep,
+  createContingencyStep,
+  createRevalidateStep,
+} from '../editorial/editorial-steps.ts';
 import { DynamoEditorialStore } from '../editorial/dynamo-store.ts';
 import { createSnsNotifier } from '../editorial/sns-notifier.ts';
+import { createEditorialService } from '../editorial/service.ts';
 import type { EditorialStore } from '../editorial/store.ts';
 import type { EditorialTickStep, TickDependencies } from '../editorial/tick.ts';
 import { createTimeBudget } from '../shared/time-budget.ts';
@@ -24,9 +32,19 @@ export interface EditorialStepsInput {
  * Pasos del tick. Los aportan los casos de uso del cierre, la revalidación, la contingencia
  * (hilo 2), la disponibilidad y el banco (hilo 3); sin pasos, el tick solo envía los avisos.
  */
-export function editorialSteps(input: EditorialStepsInput): EditorialTickStep[] {
-  void input;
-  return [];
+export function editorialSteps({
+  store,
+  dynamo,
+  tableName,
+}: EditorialStepsInput): EditorialTickStep[] {
+  const catalog = new DynamoCatalogRepository(dynamo, tableName);
+  const service = createEditorialService({ store, catalog });
+  const contingency = createContingency({ store, service, catalog, now: () => new Date() });
+  return [
+    createCloseStep({ store, contingency }),
+    createRevalidateStep({ store, service }),
+    createContingencyStep({ store, contingency }),
+  ];
 }
 
 export function createEditorialTickDependencies(
