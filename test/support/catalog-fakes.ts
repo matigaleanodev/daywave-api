@@ -99,6 +99,10 @@ export function fakeSources(songs: FakeSong[], fault: Fault = {}): Sources {
   });
   return {
     musicbrainz: {
+      // El resolvedor del catálogo no usa las fechas de efemérides.
+      artistLifeSpan: () => Promise.resolve(missing()),
+      releaseGroupDate: () => Promise.resolve(missing()),
+      recordingFirstRelease: () => Promise.resolve(missing()),
       async searchArtists(name) {
         if (fault.artist) return broken();
         const found = [...new Map(songs.map((s) => [s.artistMbid, s])).values()].filter(
@@ -173,6 +177,8 @@ export function fakeSources(songs: FakeSong[], fault: Fault = {}): Sources {
       },
     },
     wikidata: {
+      // El resolvedor del catálogo no usa las fechas de efemérides.
+      datedStatements: () => Promise.resolve(missing()),
       async song({ work }) {
         if (fault.wikidata) return broken();
         const song = songs.find((s) => s.workMbid === work);

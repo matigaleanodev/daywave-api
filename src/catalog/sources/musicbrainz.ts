@@ -34,6 +34,24 @@ export interface MbRecordingDetail {
   workMbid?: string;
 }
 
+/** Fechas de vida tal como las da MusicBrainz (`YYYY`, `YYYY-MM` o `YYYY-MM-DD`). */
+export interface MbLifeSpan {
+  mbid: string;
+  /** `Person`, `Group`, ...: solo una persona tiene nacimiento y muerte. */
+  type?: string;
+  begin?: string;
+  end?: string;
+}
+
+/** Primera publicación registrada (la original, no una reedición). */
+export interface MbFirstRelease {
+  mbid: string;
+  title: string;
+  firstReleaseDate?: string;
+}
+
+const MBID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
 export interface MbWork {
   mbid: string;
   title: string;
@@ -95,6 +113,25 @@ const parseWork = (raw: RawWork): MbWork => ({
   title: raw.title,
   aliases: (raw.aliases ?? []).flatMap((alias) => alias.name ?? []),
   genres: genreNames(raw),
+});
+
+interface RawFirstRelease {
+  id: string;
+  title: string;
+  'first-release-date'?: string | null;
+}
+
+const firstRelease = (raw: RawFirstRelease): MbFirstRelease => ({
+  mbid: raw.id,
+  title: raw.title,
+  ...(raw['first-release-date'] && { firstReleaseDate: raw['first-release-date'] }),
+});
+
+/** Un identificador mal formado no se consulta: no es un dato ausente en la fuente. */
+const invalid = (): { status: 'missing'; url: string; retrievedAt: string } => ({
+  status: 'missing',
+  url: MUSICBRAINZ_URL,
+  retrievedAt: '',
 });
 
 const phrase = (value: string) => `"${value.replace(/(["\\])/g, '\\$1')}"`;
@@ -279,6 +316,34 @@ export function createMusicBrainz(http: SourceHttp, { maxPages = MAX_PAGES } = {
       return mapResult(result, ({ works = [] }) =>
         works.length === 0 ? undefined : works.map(parseWork),
       );
+    },
+
+    /** Tipo y fechas de vida del artista, para efemérides de nacimiento y muerte. */
+    async artistLifeSpan(mbid: string): Promise<SourceResult<MbLifeSpan>> {
+      if (!MBID.test(mbid)) return invalid();
+      const result = await get<{
+        id: string;
+        type?: string | null;
+        'life-span'?: { begin?: string | null; end?: string | null };
+      }>(`/artist/${mbid}`, {});
+      return mapResult(result, (raw) => ({
+        mbid: raw.id,
+        ...(raw.type && { type: raw.type }),
+        ...(raw['life-span']?.begin && { begin: raw['life-span'].begin }),
+        ...(raw['life-span']?.end && { end: raw['life-span'].end }),
+      }));
+    },
+
+    /** Primera publicación de un grupo de lanzamientos (álbum): la original, no una reedición. */
+    async releaseGroupDate(mbid: string): Promise<SourceResult<MbFirstRelease>> {
+      if (!MBID.test(mbid)) return invalid();
+      return mapResult(await get<RawFirstRelease>(`/release-group/${mbid}`, {}), firstRelease);
+    },
+
+    /** Primera publicación de una grabación, en cualquier lanzamiento. */
+    async recordingFirstRelease(mbid: string): Promise<SourceResult<MbFirstRelease>> {
+      if (!MBID.test(mbid)) return invalid();
+      return mapResult(await get<RawFirstRelease>(`/recording/${mbid}`, {}), firstRelease);
     },
 
     async releaseGroupGenres(mbid: string): Promise<SourceResult<string[]>> {
