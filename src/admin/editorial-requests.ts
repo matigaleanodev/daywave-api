@@ -184,6 +184,7 @@ export function editorialRequest(
             ...(values.ephemeris && { ephemerisId: values.ephemeris }),
           },
         }),
+        ...(values.ephemeris && !values.exception && { ephemerisId: values.ephemeris }),
       });
     case 'postpone':
       return write('POST', `${date()}/postpone`, {

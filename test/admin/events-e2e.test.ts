@@ -203,6 +203,20 @@ describe('API admin de efemérides con los casos de uso reales', () => {
     expect(release.body.data).not.toHaveProperty('reservedFor');
   });
 
+  it('PUT /days/{date} acepta ephemerisId sin excepción (no es un campo desconocido)', async () => {
+    const { call } = setup();
+    const response = await call('PUT', '/api/admin/days/2027-05-22', {
+      body: {
+        requestId: 'e2e-eph-0040',
+        reason: 'Uso la efeméride reservada',
+        entryId: 'ent_inexistente',
+        expectedVersion: 0,
+        ephemerisId: 'eph_0123456789abcdef',
+      },
+    });
+    expect(response.status, JSON.stringify(response.body)).not.toBe(400);
+  });
+
   it('la reverificación consulta fuera de la orden, registra el chequeo y no repite la consulta', async () => {
     const { call, checks } = setup(async () => ({ outcome: 'unavailable', detail: 'caído' }));
     const eph = await registered(call);

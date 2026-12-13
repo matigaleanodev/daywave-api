@@ -9,6 +9,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { CatalogRepository } from '../../catalog/repository.ts';
+import { EditorialError } from '../../editorial/service.ts';
 import { WIKIDATA_BATCH } from '../../catalog/sources/wikidata.ts';
 import {
   EditorialConflictError,
@@ -408,7 +409,10 @@ export async function collectEphemerides(
           run.lostValidity += items.filter((i) => i.lostValidity).length;
         } catch (caught) {
           stop = 'conflict';
-          if (!(caught instanceof EditorialConflictError)) failure = caught;
+          const contention =
+            caught instanceof EditorialConflictError ||
+            (caught instanceof EditorialError && caught.code === 'VERSION_CONFLICT');
+          if (!contention) failure = caught;
           break;
         }
       }

@@ -14,6 +14,7 @@ import { ephemerisHandlers, type AdminEphemerides } from './events-routes.ts';
 import { adminData, adminOutcome } from './http.ts';
 import { ADMIN_ROUTES, adminPath, type AdminMethod } from './route-table.ts';
 import {
+  EPHEMERIS_ID_FIELD,
   COMMAND_FIELDS,
   commandOf,
   DECISION_FIELDS,
@@ -408,6 +409,7 @@ export function createAdminRoutes({
         override: { kind: 'boolean' },
         accept: { kind: 'ids', maxItems: 20 },
         exception: { kind: 'exception' },
+        ephemerisId: EPHEMERIS_ID_FIELD,
         expectedEntryId: { kind: 'nullableId' },
         expectedSource: { kind: 'source' },
       });
@@ -423,6 +425,7 @@ export function createAdminRoutes({
             ...(body.override !== undefined && { override: body.override }),
             ...(body.accept !== undefined && { accept: body.accept }),
             ...(body.exception !== undefined && { exception: body.exception }),
+            ...(body.ephemerisId !== undefined && { ephemerisId: body.ephemerisId }),
             ...(body.expectedEntryId !== undefined && { expectedEntryId: body.expectedEntryId }),
           },
           commandOf(event, body),

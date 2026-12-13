@@ -126,6 +126,38 @@ describe('reverificación de una efeméride contra las fuentes', () => {
     expect(calls).toContain(`mb:release-group:${MB_RELEASE_GROUP}`);
   });
 
+  it('una obra fusionada se reverifica con la obra vigente del registro', async () => {
+    const { sources } = fakeSources({
+      firstReleases: {
+        [MB_RECORDING]: { mbid: MB_RECORDING, title: 'C', firstReleaseDate: '1997-05-21' },
+      },
+      wikidata: {
+        [MB_WORK]: { items: ['Q1'], statements: [wdDate('Q1', 'P577', '+1997-05-21T00:00:00Z')] },
+      },
+    });
+    const merged = new InMemoryCatalogRepository({
+      works: [
+        catalogWork({ id: 'wrk_1' }),
+        { ...catalogWork({ id: 'wrk_old' }), mergedInto: 'wrk_1' },
+      ],
+      artists: [catalogArtist({ id: 'art_a' })],
+      xrefs: {},
+    });
+    const identity = identityOf({ kind: 'work-anniversary', workId: 'wrk_1' });
+    const work = makeEphemeris({
+      status: 'verified',
+      identity,
+      id: ephemerisId(identity),
+      entities: {
+        artistIds: ['art_a'],
+        workIds: ['wrk_old', 'wrk_1'],
+        musicbrainz: [],
+        wikidata: [],
+      },
+    });
+    expect((await recheckEphemeris(work, { catalog: merged, sources })).outcome).toBe('confirmed');
+  });
+
   it('una efeméride manual o sin entidad en el catálogo no se reconsulta', async () => {
     const { sources, calls } = fakeSources(personWorld());
     const manual = makeEphemeris({ kind: 'argentine-date', identity: 'argentine-date|x' });

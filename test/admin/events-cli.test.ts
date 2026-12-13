@@ -283,6 +283,18 @@ describe('CLI de efemérides: pedidos firmados', () => {
       ephemerisId: ID,
     });
   });
+
+  it('la asignación sin excepción envía la efeméride de la reserva', () => {
+    const request = editorialRequest(['assign', '2027-03-10', 'ent_1'], {
+      write: true,
+      reason: 'Reserva',
+      'request-id': 'cli-asg-0002',
+      'expected-version': '0',
+      ephemeris: ID,
+    } as Parameters<typeof editorialRequest>[1]);
+    expect(request.body?.ephemerisId).toBe(ID);
+    expect(request.body?.exception).toBeUndefined();
+  });
 });
 
 describe('CLI de efemérides: ejecución', () => {

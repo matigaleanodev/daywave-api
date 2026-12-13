@@ -386,14 +386,15 @@ export function evidenceProblems(eph: Ephemeris, actor: Actor): string[] {
     const usable = counted.filter((s) => s.provider !== 'social' && confirms(eph, s));
     if (!usable.some((s) => s.provider === 'official')) {
       const independent = usable.filter((s) => s.provider !== 'editorial');
-      if (independent.some((s) => !publisherOf(s))) {
-        problems.push('independence-unknown');
-      } else {
-        const publishers = new Set(independent.map(publisherOf));
-        const references = new Set(independent.map((s) => normalizeReference(s.reference)));
-        if (Math.min(publishers.size, references.size) < 2) {
-          problems.push('insufficient-independent-sources');
-        }
+      const known = independent.filter((s) => publisherOf(s));
+      const publishers = new Set(known.map(publisherOf));
+      const references = new Set(known.map((s) => normalizeReference(s.reference)));
+      if (Math.min(publishers.size, references.size) < 2) {
+        problems.push(
+          independent.some((s) => !publisherOf(s))
+            ? 'independence-unknown'
+            : 'insufficient-independent-sources',
+        );
       }
     }
   } else {

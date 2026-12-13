@@ -45,9 +45,16 @@ async function targetOf(eph: Ephemeris, catalog: RecheckDeps['catalog']) {
       } satisfies Target;
     }
     case 'work-anniversary': {
-      const workId = entities.workIds[0];
-      const work = workId ? await catalog.getWork(workId) : null;
-      if (!work || work.mergedInto) return undefined;
+      // Tras una fusión el registro conserva ambas obras: se usa la primera vigente.
+      let work: Awaited<ReturnType<typeof catalog.getWork>> = null;
+      for (const workId of entities.workIds) {
+        const candidate = await catalog.getWork(workId);
+        if (candidate && !candidate.mergedInto) {
+          work = candidate;
+          break;
+        }
+      }
+      if (!work) return undefined;
       const recordingMbid = preferredRecording(work)?.mbid?.value;
       const workMbid = work.mbWorkId?.value;
       if (!recordingMbid && !workMbid) return undefined;

@@ -915,7 +915,11 @@ export function createEphemerisService({
       const entities = normalizeEntities({
         ...input.entities,
         artistIds: [...(artistId ? [artistId] : []), ...(input.entities?.artistIds ?? [])],
-        workIds: [...(workId ? [workId] : []), ...(input.entities?.workIds ?? [])],
+        workIds: [
+          ...(workId ? [workId] : []),
+          ...(subjectWork && subjectWork !== workId ? [subjectWork] : []),
+          ...(input.entities?.workIds ?? []),
+        ],
         ...((releaseGroupMbid ?? input.entities?.releaseGroupMbid) && {
           releaseGroupMbid: releaseGroupMbid ?? input.entities?.releaseGroupMbid,
         }),

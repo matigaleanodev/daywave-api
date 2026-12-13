@@ -709,6 +709,16 @@ describe('correcciones de la revisión', () => {
     ).rejects.toThrow(code('ALREADY_EXISTS'));
   });
 
+  it('un alta manual con una obra fusionada conserva ambas obras', async () => {
+    const { service, catalog } = setup();
+    await createCatalogService(catalog).merge('wrk_1', 'wrk_2', 'misma obra');
+    const created = await service.register(
+      manual({ kind: 'work-anniversary', slug: undefined, workId: 'wrk_1' }),
+      MATI,
+    );
+    expect([...created.data.entities.workIds].sort()).toEqual(['wrk_1', 'wrk_2']);
+  });
+
   it('solo Mati verifica, rechaza o corrige', async () => {
     const { service } = setup();
     const result = await service.ingest(

@@ -222,6 +222,7 @@ describe('evidencia', () => {
     expect(evidenceProblems(makeEphemeris({ ...base, sources: [a, anon] }), 'mati')).toEqual([
       'independence-unknown',
     ]);
+    expect(evidenceProblems(makeEphemeris({ ...base, sources: [a, b, anon] }), 'mati')).toEqual([]);
   });
 
   it('dos citas del mismo artículo no son independientes aunque cambie el texto', () => {
