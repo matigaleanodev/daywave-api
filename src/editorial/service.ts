@@ -105,6 +105,38 @@ interface Result<T> {
   warnings?: string[];
 }
 
+/** Revalidación de una fecha. Solo códigos y fechas: nunca títulos ni artistas. */
+export interface DateAssessment {
+  date: IsoDate;
+  entryId?: string;
+  pinned: boolean;
+  visible: boolean;
+  /** Firme por el cierre semanal y todavía no visible. */
+  protected: boolean;
+  /**
+   * `compromised`: no puede publicarse (regla dura, veto, dato inválido, pista no disponible).
+   * `review`: necesita una decisión de Mati. `incomplete`: falta una pieza (enlace o notas)
+   * que no justifica reemplazar la canción. `gap`: fecha sin edición.
+   */
+  status: 'ok' | 'gap' | 'compromised' | 'review' | 'incomplete';
+  blocking: string[];
+  review: string[];
+  warnings: string[];
+  pending: string[];
+  availability?: 'ok' | 'unavailable' | 'unknown';
+}
+
+export interface WindowAssessment {
+  from: IsoDate;
+  to: IsoDate;
+  protectedThrough?: IsoDate;
+  dates: DateAssessment[];
+}
+
+/** Motivos de `pendingOf` que impiden publicar la canción elegida. */
+const HARD_PENDING = new Set(['veto', 'rechazada', 'genero-excluido', 'datos']);
+const MAX_WINDOW_DAYS = 62;
+
 const MAX_ATTEMPTS = 6;
 /** Más fechas que estas no caben, con sus lecturas, en una transacción de 100 ítems. */
 const MAX_ATOMIC_DATES = 8;
@@ -267,23 +299,34 @@ export function createEditorialService({
 
   const entryList = async () => (await store.list('ENTRY')).map((item) => item.data as Entry);
 
-  /** Todas las fechas asignadas en el año de `date` y alrededor, con sus hechos. */
-  async function neighbours(date: IsoDate, excluded: { entryId: string; dates: IsoDate[] }) {
-    const year = date.slice(0, 4);
-    const start = addDays(`${year}-01-01`, -NEAR_DAYS);
-    const end = addDays(`${year}-12-31`, NEAR_DAYS);
+  /**
+   * Fechas asignadas entre `start` y `end` con sus hechos, y las cargadas por la vía antigua sin
+   * adoptar. `skip` deja afuera fechas antes de leer sus datos; con `tolerant`, una fecha que
+   * referencia datos faltantes se informa en `broken` en vez de hacer fallar la lectura.
+   */
+  async function assignedFacts(
+    start: IsoDate,
+    end: IsoDate,
+    {
+      skip = () => false,
+      tolerant = false,
+    }: { skip?: (day: Day) => boolean; tolerant?: boolean } = {},
+  ) {
     const days = (await store.list('DAY', { from: start, to: end })).map((i) => i.data as Day);
     const entries = new Map((await entryList()).map((e) => [e.id, e]));
     const works = new Map((await catalog.listWorks()).map((w) => [w.id, w]));
     const others: Assigned[] = [];
+    const broken: IsoDate[] = [];
     for (const day of days) {
-      if (!day.entryId || day.entryId === excluded.entryId || excluded.dates.includes(day.date)) {
-        continue;
-      }
+      if (!day.entryId || skip(day)) continue;
       const entry = entries.get(day.entryId);
       const work = entry && works.get(entry.workId);
       const song = entry && work && (await loadSong(catalog, work, entry.recordingId));
       if (!entry || !song) {
+        if (tolerant) {
+          broken.push(day.date);
+          continue;
+        }
         fail('INVALID', `La fecha ${day.date} referencia datos que faltan en el catálogo`);
       }
       others.push({ ...candidateOf(song as Song), date: day.date, entryId: day.entryId });
@@ -296,6 +339,20 @@ export function createEditorialService({
     const unadopted = (await store.list('TRACK', { from: start, to: end }))
       .filter((i) => !managed.has(i.date) && i.workId === undefined)
       .map((i) => i.date);
+    return { days, others, unadopted, broken };
+  }
+
+  const yearSpan = (from: IsoDate, to: IsoDate) => ({
+    start: addDays(`${from.slice(0, 4)}-01-01`, -NEAR_DAYS),
+    end: addDays(`${to.slice(0, 4)}-12-31`, NEAR_DAYS),
+  });
+
+  /** Todas las fechas asignadas en el año de `date` y alrededor, con sus hechos. */
+  async function neighbours(date: IsoDate, excluded: { entryId: string; dates: IsoDate[] }) {
+    const { start, end } = yearSpan(date, date);
+    const { others, unadopted } = await assignedFacts(start, end, {
+      skip: (day) => day.entryId === excluded.entryId || excluded.dates.includes(day.date),
+    });
     return { others, unadopted };
   }
 
@@ -362,6 +419,84 @@ export function createEditorialService({
       return { date, published: false, pending };
     }
     return { date, published: current !== null, pending };
+  }
+
+  type Facts = Awaited<ReturnType<typeof assignedFacts>>;
+
+  /** Evalúa una fecha asignada con el mismo motor que la asignación y la carga. */
+  async function assessDate(
+    date: IsoDate,
+    day: Day | undefined,
+    facts: Facts,
+    through: IsoDate | undefined,
+  ): Promise<DateAssessment> {
+    const shown = visible(date);
+    const base = {
+      date,
+      pinned: day?.pinned ?? false,
+      visible: shown,
+      protected: through !== undefined && date <= through && !shown,
+      blocking: [] as string[],
+      review: [] as string[],
+      warnings: [] as string[],
+      pending: [] as string[],
+    };
+    if (!day?.entryId) return { ...base, status: 'gap', pending: ['sin-edicion'] };
+    const assigned = { ...base, entryId: day.entryId };
+    if (facts.broken.includes(date)) {
+      return { ...assigned, status: 'compromised', blocking: ['catalogo:faltan-datos'] };
+    }
+    const uow = new UnitOfWork(store);
+    let read: Awaited<ReturnType<typeof pendingOf>>;
+    try {
+      read = await pendingOf(uow, date);
+    } catch (error) {
+      if (!(error instanceof EditorialError)) throw error;
+      return { ...assigned, status: 'compromised', blocking: [`catalogo:${error.code}`] };
+    }
+    const { pending, entry, song, link, candidate } = read;
+    if (!entry || !song || !candidate) return { ...assigned, status: 'gap', pending };
+    const evaluation = evaluate({
+      candidate,
+      date,
+      others: facts.others.filter((o) => o.date !== date && o.entryId !== entry.id),
+      unadopted: facts.unadopted,
+      vetoed: vetoedBy(await vetoesOf(uow, song)),
+      exception: day.exception,
+      // La excepción guardada ya la autorizó quien asignó: se revalida tal como se registró.
+      actor: 'mati',
+      accepted: [...new Set([...day.acceptedReviews, ...(entry.selection?.acceptedReviews ?? [])])],
+    });
+    const code = (r: { rule: string; code: string }) => `${r.rule}:${r.code}`;
+    const status = (link as { availability?: { status?: string } } | undefined)?.availability
+      ?.status;
+    const availability =
+      status === 'ok' || status === 'unavailable' ? status : link ? 'unknown' : undefined;
+    const blocking = [
+      ...evaluation.blocking.map(code),
+      ...pending.filter((p) => HARD_PENDING.has(p)),
+      ...(availability === 'unavailable' ? ['spotify-no-disponible'] : []),
+    ];
+    const review = [
+      ...evaluation.review.map(code),
+      ...pending.filter((p) => p === 'seleccion-sin-aprobar'),
+    ];
+    return {
+      ...assigned,
+      status:
+        blocking.length > 0
+          ? 'compromised'
+          : review.length > 0
+            ? 'review'
+            : pending.length > 0
+              ? 'incomplete'
+              : 'ok',
+      blocking,
+      review,
+      warnings: evaluation.warnings.map(code),
+      pending,
+      ...(availability && { availability }),
+    };
   }
 
   const checkRevision = (entry: Entry, expected: number | undefined) => {
@@ -622,6 +757,10 @@ export function createEditorialService({
         override?: boolean;
         exception?: EditorialException;
         accept?: string[];
+        /** Ocupante esperado de la fecha; `null`: debe estar vacía. Si difiere, conflicto. */
+        expectedEntryId?: string | null;
+        /** La entrada sale del banco de reserva en la misma transacción. */
+        fromBank?: boolean;
       } = {},
       command: Command = {},
     ): Promise<Outcome<Day>> {
@@ -636,6 +775,26 @@ export function createEditorialService({
           pinned: false,
           acceptedReviews: [],
         };
+        if (
+          options.expectedEntryId !== undefined &&
+          (day.entryId ?? null) !== options.expectedEntryId
+        ) {
+          fail(
+            'VERSION_CONFLICT',
+            `${date} la ocupa ${day.entryId ?? 'ninguna entrada'}, no ${options.expectedEntryId ?? 'ninguna'}`,
+          );
+        }
+        if (options.fromBank) {
+          const bank = (await uow.get<{ entryIds?: string[] }>('BANK', 'current')) ?? {};
+          const ids = bank.entryIds ?? [];
+          if (!ids.includes(entryId)) {
+            fail('VERSION_CONFLICT', `${entryId} ya no está en el banco de reserva`);
+          }
+          await uow.put('BANK', 'current', {
+            ...bank,
+            entryIds: ids.filter((id) => id !== entryId),
+          });
+        }
         await guardRecording(uow, entry.recordingId);
         await guardOccupant(uow, date);
         if (entry.date) await guardOccupant(uow, entry.date);
@@ -1125,6 +1284,33 @@ export function createEditorialService({
           accepted: day.acceptedReviews,
         }),
       };
+    },
+
+    /**
+     * Revalida toda la ventana con los datos de hoy: reglas duras, vetos, datos, enlaces,
+     * revisiones pendientes, fijadas y protección. Solo lee; no reprograma nada.
+     */
+    async assessWindow({
+      from,
+      to,
+      protectedThrough,
+    }: {
+      from: IsoDate;
+      to: IsoDate;
+      protectedThrough?: IsoDate;
+    }): Promise<WindowAssessment> {
+      if (!isIsoDate(from) || !isIsoDate(to) || from > to) fail('INVALID', 'Rango no válido');
+      if (addDays(from, MAX_WINDOW_DAYS) < to) {
+        fail('INVALID', `La ventana tiene como máximo ${MAX_WINDOW_DAYS} días`);
+      }
+      const { start, end } = yearSpan(from, to);
+      const facts = await assignedFacts(start, end, { tolerant: true });
+      const days = new Map(facts.days.map((d) => [d.date, d]));
+      const dates: DateAssessment[] = [];
+      for (let date = from; date <= to; date = addDays(date, 1)) {
+        dates.push(await assessDate(date, days.get(date), facts, protectedThrough));
+      }
+      return { from, to, ...(protectedThrough !== undefined && { protectedThrough }), dates };
     },
 
     async history(filter: { date?: IsoDate; workId?: string; entryId?: string } = {}) {
