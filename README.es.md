@@ -36,11 +36,13 @@ Una fecha se vuelve pública a las 00:00 de la zona solicitada (`timezone`, IANA
 
 API pública, de solo lectura y sin autenticación. Rutas explícitas, sin comodines. La operación editorial usa una API aparte con autorización IAM ([modelo editorial](docs/editorial.es.md#api-protegida)).
 
-| Método | Ruta                | Descripción                                 |
-| ------ | ------------------- | ------------------------------------------- |
-| GET    | `/api/tracks/today` | Canción de hoy en la zona solicitada        |
-| GET    | `/api/tracks/:date` | Canción de una fecha (`YYYY-MM-DD`)         |
-| GET    | `/api/tracks`       | Historial, más reciente primero, con cursor |
+| Método | Ruta                    | Descripción                                 |
+| ------ | ----------------------- | ------------------------------------------- |
+| GET    | `/api/tracks/today`     | Canción de hoy en la zona solicitada        |
+| GET    | `/api/tracks/:date`     | Canción de una fecha (`YYYY-MM-DD`)         |
+| GET    | `/api/tracks`           | Historial, más reciente primero, con cursor |
+| GET    | `/api/extras`           | Extraordinarias publicadas, con cursor      |
+| GET    | `/api/extras/:date/:id` | Una extraordinaria publicada                |
 
 Todas las rutas aceptan `timezone` (opcional): un nombre de zona IANA como `Europe/Madrid`. Sin él rige `UTC`. Define qué fechas ya son públicas para quien consulta: `today` es su fecha local y ni la consulta directa, ni el historial, ni un cursor devuelven una fecha posterior. Se rechazan con `INVALID_QUERY_PARAMETER` los desplazamientos como `+03:00`, las zonas desconocidas y el valor vacío.
 
@@ -56,6 +58,8 @@ Respuestas exitosas:
 
 El detalle publicado (`GET /api/tracks/:date`) incluye `descriptionEn` si la edición tiene nota editorial en inglés. Comparte el motivo de selección con `description`, la nota en español. La fecha conserva las mismas reglas de visibilidad. [Publicaciones en X](docs/x-posts.es.md).
 
+Las ediciones extraordinarias son canciones adicionales de una fecha, aparte de la diaria; las rutas `/api/tracks` nunca las incluyen. Cada una se vuelve pública en su instante absoluto (`publishAt`, ISO 8601 en UTC) para todos, así que estas rutas no usan `timezone`. Devuelven `{ date, id, publishAt, title, artist, album, releaseYear, spotifyTrackId, spotifyUrl, description, descriptionEn }`, nunca el motivo de la solicitud ni otros datos administrativos. El listado se ordena por `publishAt`, más reciente primero. Una extraordinaria inexistente, futura o incompleta recibe el mismo `404 EXTRA_NOT_FOUND`.
+
 `limit` es un entero entre 1 y 100 (por defecto 30). `cursor` es un valor opaco: se pide la página siguiente con el `nextCursor` recibido.
 
 Errores del handler, siempre con este formato:
@@ -70,17 +74,19 @@ Errores del handler, siempre con este formato:
 }
 ```
 
-| Código                    | HTTP | Cuándo                                       |
-| ------------------------- | ---- | -------------------------------------------- |
-| `INVALID_DATE`            | 400  | `:date` no es una fecha de calendario válida |
-| `INVALID_QUERY_PARAMETER` | 400  | `limit`, `cursor` o `timezone` inválidos     |
-| `TRACK_NOT_FOUND`         | 404  | No hay canción para esa fecha                |
-| `ROUTE_NOT_FOUND`         | 404  | Ruta o método inexistente en el handler      |
-| `INTERNAL_ERROR`          | 500  | Error inesperado (sin detalles internos)     |
+| Código                    | HTTP | Cuándo                                             |
+| ------------------------- | ---- | -------------------------------------------------- |
+| `INVALID_DATE`            | 400  | `:date` no es una fecha de calendario válida       |
+| `INVALID_QUERY_PARAMETER` | 400  | `limit`, `cursor` o `timezone` inválidos           |
+| `INVALID_EXTRA_ID`        | 400  | `:id` no es un identificador de extraordinaria     |
+| `TRACK_NOT_FOUND`         | 404  | No hay canción para esa fecha                      |
+| `EXTRA_NOT_FOUND`         | 404  | No hay extraordinaria publicada con esa fecha e id |
+| `ROUTE_NOT_FOUND`         | 404  | Ruta o método inexistente en el handler            |
+| `INTERNAL_ERROR`          | 500  | Error inesperado (sin detalles internos)           |
 
 `TRACK_NOT_FOUND` también es la respuesta esperada para `today` antes del lanzamiento, para fechas futuras y en días cuya canción todavía no está publicada; los clientes la tratan como "todavía no hay canción", no como una falla.
 
-API Gateway declara solo las tres rutas `GET`, sin comodines. Cualquier otra ruta o método no llega a la Lambda: responde el propio API Gateway con `404` y `{"message":"Not Found"}`, sin el formato anterior. La excepción es un preflight de CORS (`OPTIONS` con `Origin` y `Access-Control-Request-Method`) cuando `CORS_ALLOWED_ORIGINS` tiene orígenes: API Gateway lo responde con los encabezados CORS configurados. `ROUTE_NOT_FOUND` solo aparece al invocar el handler directamente (por ejemplo, con `npm run invoke`).
+API Gateway declara solo estas cinco rutas `GET`, sin comodines. Cualquier otra ruta o método no llega a la Lambda: responde el propio API Gateway con `404` y `{"message":"Not Found"}`, sin el formato anterior. La excepción es un preflight de CORS (`OPTIONS` con `Origin` y `Access-Control-Request-Method`) cuando `CORS_ALLOWED_ORIGINS` tiene orígenes: API Gateway lo responde con los encabezados CORS configurados. `ROUTE_NOT_FOUND` solo aparece al invocar el handler directamente (por ejemplo, con `npm run invoke`).
 
 Los tipos de los contratos están en `src/api/contracts.ts`. Las ediciones se administran con el [modelo editorial](docs/editorial.es.md).
 
