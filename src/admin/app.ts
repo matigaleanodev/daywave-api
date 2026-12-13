@@ -9,8 +9,9 @@ import {
   fromEditorialError,
   routeNotFound,
 } from './errors.ts';
-import { adminResponse } from './http.ts';
+import { adminEvaluation, adminResponse } from './http.ts';
 import { createAdminRoutes, type AdminDependencies } from './routes.ts';
+import { iamOf, readJsonBody } from './validation.ts';
 
 type AdminMiddleware = middy.MiddlewareObj<
   APIGatewayProxyEventV2,
@@ -28,14 +29,6 @@ export interface AdminAppOptions extends AdminDependencies {
   log?: (line: string) => void;
 }
 
-interface IamContext {
-  accountId?: string;
-  userArn?: string;
-}
-
-const iamOf = (event: APIGatewayProxyEventV2): IamContext | undefined =>
-  (event.requestContext as { authorizer?: { iam?: IamContext } } | undefined)?.authorizer?.iam;
-
 /**
  * API Gateway ya exige SigV4 en cada ruta. Si el evento llega sin contexto IAM (ruta mal
  * declarada, invocación directa) o de otra cuenta, se rechaza antes de tocar datos.
@@ -44,21 +37,19 @@ function iamGuard(accountId: string): AdminMiddleware {
   return {
     before: (request) => {
       const iam = iamOf(request.event);
-      if (!iam?.accountId || iam.accountId !== accountId) throw forbidden();
+      if (
+        iam?.accountId !== accountId ||
+        !iam.userArn ||
+        ![`arn:aws:iam::${accountId}:user/`, `arn:aws:sts::${accountId}:assumed-role/`].some(
+          (prefix) => iam.userArn!.startsWith(prefix),
+        )
+      )
+        throw forbidden();
     },
   };
 }
 
-const WRITE_METHODS = new Set(['POST', 'PUT', 'DELETE']);
-
-/** Ensayo explícito: el cuerpo pide `dryRun: true` (la validación de la ruta hace el resto). */
-function isDryRun(body: string | undefined): boolean {
-  try {
-    return (JSON.parse(body ?? 'null') as { dryRun?: unknown } | null)?.dryRun === true;
-  } catch {
-    return false;
-  }
-}
+const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 /**
  * Ninguna escritura sin la carga inicial: la primera asignación escribiría la marca del modelo
@@ -68,7 +59,10 @@ function activationGuard(modelActive: () => Promise<boolean>): AdminMiddleware {
   return {
     before: async (request) => {
       const method = request.event.requestContext?.http?.method ?? '';
-      if (!WRITE_METHODS.has(method) || isDryRun(request.event.body)) return;
+      if (!WRITE_METHODS.has(method)) return;
+      const body = readJsonBody(request.event);
+      if (typeof body === 'object' && body !== null && 'dryRun' in body && body.dryRun === true)
+        return;
       if (!(await modelActive())) throw editorialModelInactive();
     },
   };
@@ -142,8 +136,8 @@ function errorMiddleware(log: (line: string) => void): AdminMiddleware {
             code: adminError.code,
             message: adminError.message,
             ...(requestId ? { requestId } : {}),
-            ...(adminError.evaluation ? { evaluation: adminError.evaluation } : {}),
           },
+          ...(adminError.evaluation ? { evaluation: adminEvaluation(adminError.evaluation) } : {}),
         },
         requestId,
       );

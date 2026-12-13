@@ -3,6 +3,7 @@ import { createAdminHandler, type AdminAppOptions } from '../../src/admin/app.ts
 import { ADMIN_ROUTES, adminPath } from '../../src/admin/route-table.ts';
 
 export const ACCOUNT = '650387442642';
+export const USER_ARN = `arn:aws:iam::${ACCOUNT}:user/editor`;
 
 // Respuestas JSON leídas en las pruebas sin repetir cada contrato.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -11,9 +12,10 @@ type Json = Record<string, any>;
 interface Call {
   body?: unknown;
   rawBody?: string;
+  base64?: boolean;
   query?: Record<string, string>;
   headers?: Record<string, string>;
-  iam?: { accountId?: string } | null;
+  iam?: { accountId?: string; userArn?: string } | null;
 }
 
 /** Simula lo que API Gateway entrega: parámetros de ruta resueltos y contexto IAM. */
@@ -60,12 +62,15 @@ export function adminClient(
       },
       ...(call.query && { queryStringParameters: call.query }),
       ...(params && { pathParameters: params }),
-      ...(hasBody && { body: call.rawBody ?? JSON.stringify(call.body), isBase64Encoded: false }),
+      ...(hasBody && {
+        body: call.rawBody ?? JSON.stringify(call.body),
+        isBase64Encoded: call.base64 ?? false,
+      }),
       requestContext: {
         requestId: 'apigw-1',
         http: { method, path },
         ...(call.iam !== null && {
-          authorizer: { iam: call.iam ?? { accountId: ACCOUNT, userArn: 'arn:aws:iam::x:user/m' } },
+          authorizer: { iam: call.iam ?? { accountId: ACCOUNT, userArn: USER_ARN } },
         }),
       },
     } as unknown as APIGatewayProxyEventV2;

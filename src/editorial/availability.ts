@@ -4,7 +4,7 @@
  * - Se comprueba 72 h y 24 h antes de que la fecha empiece a verse (00:00 en UTC+14).
  * - `unavailable` exige dos negativas (no existe o no se reproduce en el mercado) separadas al
  *   menos una hora. Un timeout, un 429 o un 5xx no concluyen nada y no cambian el estado.
- * - Un 429 bloquea a todos los procesos que comparten credenciales hasta su `Retry-After`; el
+ * - Un 429 deja un bloqueo hasta su `Retry-After` para las tandas que leen este estado. El
  *   bloqueo nunca se acorta y, dentro de una corrida, no se vuelve a llamar.
  * - Cada comprobación se reclama con versión: dos procesos no consultan la misma pista a la vez y
  *   una respuesta tardía (de un reclamo vencido o de un enlace que cambió) se descarta.
@@ -14,7 +14,9 @@
  */
 import { randomBytes } from 'node:crypto';
 import { addDays, getEditorialDate, type IsoDate } from '../shared/dates.ts';
+import { TimeBudgetExhaustedError, type TimeBudget } from '../shared/time-budget.ts';
 import type { AvailabilityProbe, ProbeResult } from '../spotify/availability-probe.ts';
+import { SpotifyRequestBudgetExhaustedError } from '../spotify/errors.ts';
 import { EditorialConflictError, type EditorialStore, type Item } from './store.ts';
 import { RULES_VERSION, type Day, type EditorialEvent, type Entry, type Link } from './types.ts';
 
@@ -324,6 +326,27 @@ export function createAvailabilityService({
     return { startedAt, token };
   }
 
+  /** Devuelve el chequeo a pendientes cuando no se pudo solicitar el veredicto. */
+  async function release(check: DueCheck, token: string): Promise<void> {
+    const item = await store.get('LINK', linkKey(check.recordingId));
+    const link = item?.data as LinkWithAvailability | undefined;
+    if (!item || !link?.availability || link.availability.inFlight?.token !== token) return;
+    const availability = { ...link.availability };
+    delete availability.inFlight;
+    try {
+      await store.transact([
+        {
+          type: 'put',
+          item: { ...item, version: (item.version ?? 0) + 1, data: { ...link, availability } },
+          expect: item.version ?? 0,
+        },
+      ]);
+    } catch (error) {
+      if (!(error instanceof EditorialConflictError)) throw error;
+      // Si otro proceso cambió el enlace, se respeta su escritura. El reclamo tiene vencimiento.
+    }
+  }
+
   /** Guarda el resultado si el reclamo sigue siendo el vigente; si no, es una respuesta tardía. */
   async function record(
     check: DueCheck,
@@ -354,6 +377,39 @@ export function createAvailabilityService({
         before?.status !== availability.status ||
         (result.kind === 'negative' && availability.negatives !== before?.negatives);
       if (changed) writes.push({ type: 'put', item: eventItem(check, before, availability) });
+      if (availability.status === 'unavailable' && now().getTime() < visibleFrom(check.date)) {
+        const guardKey = `rec#${check.recordingId}`;
+        const guard = await store.get('GUARD', guardKey);
+        const day = await store.get('DAY', check.date);
+        const entry = await store.get('ENTRY', check.entryId);
+        const projected = await store.get('TRACK', check.date);
+        if (
+          day &&
+          (day.data as Day).entryId === check.entryId &&
+          entry &&
+          (entry.data as Entry).recordingId === check.recordingId &&
+          projected?.workId &&
+          projected.recordingId === check.recordingId &&
+          projected.spotifyTrackId === link.trackId &&
+          now().getTime() < visibleFrom(check.date)
+        ) {
+          // Las operaciones que cambian una proyección comparten este guardián.
+          writes.push(
+            { type: 'check', key: { pk: 'DAY', date: check.date }, expect: day.version ?? 0 },
+            {
+              type: 'check',
+              key: { pk: 'ENTRY', date: check.entryId },
+              expect: entry.version ?? 0,
+            },
+            {
+              type: 'check',
+              key: { pk: 'GUARD', date: guardKey },
+              expect: guard ? (guard.version ?? 0) : 'absent',
+            },
+            { type: 'delete', key: { pk: 'TRACK', date: check.date } },
+          );
+        }
+      }
       try {
         await store.transact(writes);
         return availability.status;
@@ -426,21 +482,23 @@ export function createAvailabilityService({
     return incidents;
   }
 
-  /** `hasTime`: el tick corta antes de un pedido que no alcanzaría a terminar. */
-  async function run({
-    hasTime = () => true,
-  }: { hasTime?: () => boolean } = {}): Promise<AvailabilityRun> {
+  async function run({ budget }: { budget?: TimeBudget } = {}): Promise<AvailabilityRun> {
     const checks = await due();
     const checked: CheckOutcome[] = [];
     const pending: DueCheck[] = [];
     let requests = 0;
+    let stopped = false;
+    const beforeRequest = () => {
+      if (requests >= maxRequests) throw new SpotifyRequestBudgetExhaustedError();
+      requests += 1;
+    };
     let blocked = await readSpotifyBlock(store);
     for (const check of checks) {
       if (blocked && blocked.getTime() > now().getTime()) {
         pending.push(check);
         continue;
       }
-      if (requests >= maxRequests || !hasTime()) {
+      if (stopped || requests >= maxRequests) {
         pending.push(check);
         continue;
       }
@@ -449,16 +507,26 @@ export function createAvailabilityService({
         checked.push({ ...check, result: 'skipped' });
         continue;
       }
-      requests += 1;
       let result: ProbeResult;
       try {
-        result = await probe.check(check.trackId);
-      } catch {
+        result = await probe.check(check.trackId, { beforeRequest, ...(budget && { budget }) });
+      } catch (error) {
+        if (
+          error instanceof SpotifyRequestBudgetExhaustedError ||
+          error instanceof TimeBudgetExhaustedError
+        ) {
+          stopped = true;
+          await release(check, lease.token);
+          pending.push(check);
+          continue;
+        }
         result = { kind: 'inconclusive', reason: 'network' };
       }
       if (result.kind === 'rate-limited') {
-        // Primero el bloqueo compartido: aunque falle lo demás, nadie vuelve a llamar antes.
-        blocked = await extendSpotifyBlock(store, new Date(now().getTime() + result.retryAfterMs));
+        // Incluso un Retry-After cero corta la tanda. Otra tanda puede empezar al vencer la espera.
+        stopped = true;
+        const until = Math.min(8_640_000_000_000_000, now().getTime() + result.retryAfterMs);
+        blocked = await extendSpotifyBlock(store, new Date(until));
       }
       const status = await record(check, lease, result);
       checked.push(

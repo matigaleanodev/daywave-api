@@ -29,6 +29,7 @@ export function createAdminDependencies(env: NodeJS.ProcessEnv): AdminAppOptions
     accountId,
     modelActive: async () => (await store.get(EDITORIAL_MARKER.pk, EDITORIAL_MARKER.date)) !== null,
     service: createEditorialService({ store, catalog }),
+    catalog,
     alerts: createAlertService({ store }),
     protection: createProtectionReader({ store }),
     bank: createBankService({ store, catalog }),

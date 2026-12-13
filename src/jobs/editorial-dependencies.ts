@@ -22,7 +22,7 @@ import { createSnsNotifier } from '../editorial/sns-notifier.ts';
 import { createEditorialService } from '../editorial/service.ts';
 import type { EditorialStore } from '../editorial/store.ts';
 import type { EditorialTickStep, TickDependencies } from '../editorial/tick.ts';
-import { createTimeBudget } from '../shared/time-budget.ts';
+import { createTimeBudget, type TimeBudget } from '../shared/time-budget.ts';
 import { createClientCredentialsProvider, type AccessTokenProvider } from '../spotify/auth.ts';
 import { createSpotifyAvailabilityProbe } from '../spotify/availability-probe.ts';
 
@@ -30,6 +30,8 @@ import { createSpotifyAvailabilityProbe } from '../spotify/availability-probe.ts
 export const TICK_RESERVE_MS = 30_000;
 /** Mayor que el timeout de la Lambda (300 s): el candado nunca vence con el tick vivo. */
 export const TICK_LOCK_TTL_MS = 6 * 60_000;
+
+const CREDENTIALS_TIMEOUT_MS = 5_000;
 
 export interface EditorialStepsInput {
   env: NodeJS.ProcessEnv;
@@ -55,11 +57,14 @@ export function lazySpotifyTokens({
   create?: typeof createClientCredentialsProvider;
 }): AccessTokenProvider {
   let provider: Promise<AccessTokenProvider> | undefined;
-  const load = async () => {
-    const values = await readParameters(parameters, prefix, [
-      PARAMETER_KEYS.spotifyClientId,
-      PARAMETER_KEYS.spotifyClientSecret,
-    ]);
+  const load = async (budget: TimeBudget | undefined) => {
+    budget?.ensure(CREDENTIALS_TIMEOUT_MS, 'Spotify credential lookup');
+    const values = await readParameters(
+      parameters,
+      prefix,
+      [PARAMETER_KEYS.spotifyClientId, PARAMETER_KEYS.spotifyClientSecret],
+      AbortSignal.timeout(CREDENTIALS_TIMEOUT_MS),
+    );
     return create({
       clientId: values.require(PARAMETER_KEYS.spotifyClientId),
       clientSecret: values.require(PARAMETER_KEYS.spotifyClientSecret),
@@ -67,7 +72,7 @@ export function lazySpotifyTokens({
   };
   return {
     async getAccessToken(options) {
-      provider ??= load().catch((error: unknown) => {
+      provider ??= load(options?.budget).catch((error: unknown) => {
         provider = undefined;
         throw error;
       });
@@ -96,6 +101,7 @@ export function editorialSteps({
     createAvailabilityStep({
       store,
       probe: createSpotifyAvailabilityProbe({ tokens: spotifyTokens }),
+      now: () => new Date(),
     }),
     createBankStep({ store, catalog }),
   ];
@@ -110,13 +116,18 @@ export function createEditorialTickDependencies(
   const topicArn = env.ALERTS_TOPIC_ARN;
   const prefix = env.SSM_PARAMETER_PREFIX;
   if (!tableName || !topicArn || !prefix) throw new Error('Missing editorial tick configuration');
-  const dynamo = DynamoDBDocumentClient.from(new DynamoDBClient({ region: env.AWS_REGION }));
+  const dynamo = DynamoDBDocumentClient.from(
+    new DynamoDBClient({ region: env.AWS_REGION, maxAttempts: 1 }),
+  );
   const store = new DynamoEditorialStore(dynamo, tableName);
   const deadlineMs = Date.now() + remainingMs();
   return {
     store,
     alerts: createAlertService({ store }),
-    notifier: createSnsNotifier(new SNSClient({ region: env.AWS_REGION }), topicArn),
+    notifier: createSnsNotifier(
+      new SNSClient({ region: env.AWS_REGION, maxAttempts: 1 }),
+      topicArn,
+    ),
     steps: editorialSteps({
       env,
       store,

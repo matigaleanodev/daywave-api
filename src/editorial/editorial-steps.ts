@@ -11,18 +11,12 @@ import type { Contingency, ContingencyOutcome } from './contingency.ts';
 import { firstOpenDate } from './contingency.ts';
 import type { DateAssessment, EditorialService } from './service.ts';
 import type { EditorialStore } from './store.ts';
-import type { AlertDetail, AlertInput, AlertService } from './alerts.ts';
-import type { EditorialTickStep } from './tick.ts';
-import {
-  closeRecordKey,
-  lastScheduledClose,
-  protectionStatus,
-  recordClose,
-} from './weekly-close.ts';
+import type { AlertInput, AlertService } from './alerts.ts';
+import { ReportedEditorialStepError, type EditorialTickStep } from './tick.ts';
+import { closeRecordKey, protectionStatus, recordClose } from './weekly-close.ts';
 
 export type StepAlert = AlertInput;
-type Detail = AlertDetail;
-type StepAlerts = Pick<AlertService, 'raise' | 'resolve' | 'sync'>;
+type StepAlerts = Pick<AlertService, 'resolve'>;
 
 export interface EditorialStep extends EditorialTickStep {
   name: 'close' | 'revalidate' | 'contingency';
@@ -53,33 +47,10 @@ const tally = (outcomes: ContingencyOutcome[]) => {
   return counts;
 };
 
-/** Avisos de una contingencia aplicada: el cambio y su efecto en la publicación de X. */
-async function announce(alerts: StepAlerts, outcomes: ContingencyOutcome[]) {
+/** Los avisos del cambio ya están en el outbox; cerrar los huecos resueltos. */
+async function resolveGaps(alerts: StepAlerts, outcomes: ContingencyOutcome[]) {
   for (const o of outcomes) {
-    if (o.action !== 'replaced' || !o.to) continue;
-    const detail: Detail = {
-      step: o.step ?? 0,
-      to: o.to,
-      ...(o.from && { from: o.from }),
-      causes: (o.causes ?? []).join(',').slice(0, 200) || 'sin-edicion',
-    };
-    await alerts.raise({
-      kind: 'contingency-applied',
-      key: `contingency-applied#${o.date}#${o.to}`,
-      level: 'operational',
-      summary: `${o.date}: contingencia paso ${o.step ?? '?'} (${o.from ?? 'hueco'} → ${o.to})`,
-      date: o.date,
-      detail,
-    });
-    await alerts.raise({
-      kind: 'x-post-changed',
-      key: `x-post-changed#${o.date}#${o.to}`,
-      level: 'operational',
-      summary: `${o.date}: cambió la edición; revisar el texto de X de ${o.to}`,
-      date: o.date,
-      detail,
-    });
-    await alerts.resolve(`schedule-gap#${o.date}`, 'contingencia');
+    if (o.action === 'replaced') await alerts.resolve(`schedule-gap#${o.date}`, 'contingencia');
   }
 }
 
@@ -93,8 +64,8 @@ export function createCloseStep({
     name: 'close',
     async run(ctx) {
       if (!(await modelActive(store))) return { status: 'skipped' };
-      const { config } = await protectionStatus({ store, now: ctx.now });
-      const close = lastScheduledClose(ctx.now, config);
+      const { lastClose } = await protectionStatus({ store, now: ctx.now });
+      const close = { week: lastClose.week, at: new Date(lastClose.at) };
       if (close.week.to < publicationStart) return { status: 'skipped' };
       const key = `close-failed#${close.week.from}`;
       if (await store.get('JOB', closeRecordKey(close.week))) {
@@ -103,7 +74,7 @@ export function createCloseStep({
       }
       try {
         const outcomes = await contingency.resolveFirm();
-        await announce(ctx.alerts, outcomes);
+        await resolveGaps(ctx.alerts, outcomes);
         const counts = tally(outcomes);
         // Un conflicto se reintenta en el próximo tick: la semana todavía no queda cerrada.
         if (outcomes.some((o) => o.reason === 'conflicto')) {
@@ -126,7 +97,7 @@ export function createCloseStep({
           summary: `El cierre de la semana del ${close.week.from} no terminó; se reintenta`,
           detail: { week: close.week.from, error: error instanceof Error ? error.name : 'error' },
         });
-        throw error;
+        throw new ReportedEditorialStepError(error);
       }
     },
   };
@@ -184,7 +155,7 @@ export function createContingencyStep({
     async run(ctx) {
       if (!(await modelActive(store))) return { status: 'skipped' };
       const outcomes = await contingency.resolveFirm();
-      await announce(ctx.alerts, outcomes);
+      await resolveGaps(ctx.alerts, outcomes);
       // Una fecha firme comprometida que no se pudo cambiar por un conflicto también se avisa:
       // si el conflicto se repite, nadie más lo vería hasta que la fecha se vuelva visible.
       // Un hueco con conflicto ya lo avisa la revalidación (`schedule-gap`).

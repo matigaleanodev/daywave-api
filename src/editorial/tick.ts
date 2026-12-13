@@ -48,6 +48,14 @@ export interface TickStepResult {
   more?: boolean;
 }
 
+/** Un paso ya registró un incidente más específico que el aviso técnico genérico. */
+export class ReportedEditorialStepError extends Error {
+  constructor(error: unknown) {
+    super(error instanceof Error ? error.message : 'Falló el paso editorial');
+    this.name = error instanceof Error ? error.name : 'Error';
+  }
+}
+
 export interface EditorialTickStep {
   name: TickStepName;
   /** Si alguno falló o no corrió, este paso se saltea. */
@@ -75,6 +83,8 @@ export interface TickReport {
   finishedAt: string;
   steps: StepReport[];
   notifications?: FlushResult;
+  /** Un incidente técnico no quedó registrado ni avisado por la vía editorial. */
+  technicalFailure?: true;
 }
 
 export interface TickConfig {
@@ -259,6 +269,7 @@ export async function runEditorialTick({
     log: (event, fields) => emit(`step.${event}`, fields),
   };
   const reports: StepReport[] = [];
+  let technicalFailure = false;
 
   for (const step of ordered) {
     const began = Date.now();
@@ -317,6 +328,7 @@ export async function runEditorialTick({
         durationMs: Date.now() - began,
       });
       emit('step.failed', { step: step.name, error: name });
+      if (error instanceof ReportedEditorialStepError) continue;
       await alerts
         .raise({
           kind: 'job-failed',
@@ -325,9 +337,10 @@ export async function runEditorialTick({
           summary: `Falló el paso ${step.name} del tick editorial (${name})`,
           detail: { step: step.name, error: name },
         })
-        .catch((alertError: unknown) =>
-          emit('alert.error', { step: step.name, error: errorName(alertError) }),
-        );
+        .catch((alertError: unknown) => {
+          technicalFailure = true;
+          emit('alert.error', { step: step.name, error: errorName(alertError) });
+        });
     }
   }
 
@@ -347,6 +360,7 @@ export async function runEditorialTick({
     finishedAt: now().toISOString(),
     steps: reports,
     notifications,
+    ...((technicalFailure || notifications.status === 'failed') && { technicalFailure: true }),
   };
 
   // Último resultado y liberación del candado en la misma escritura, solo si sigue siendo nuestro.

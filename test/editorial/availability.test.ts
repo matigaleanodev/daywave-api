@@ -11,7 +11,12 @@ import {
   type LinkWithAvailability,
 } from '../../src/editorial/availability.ts';
 import type { EditorialEvent } from '../../src/editorial/types.ts';
-import type { AvailabilityProbe, ProbeResult } from '../../src/spotify/availability-probe.ts';
+import { createClientCredentialsProvider } from '../../src/spotify/auth.ts';
+import {
+  createSpotifyAvailabilityProbe,
+  type AvailabilityProbe,
+  type ProbeResult,
+} from '../../src/spotify/availability-probe.ts';
 import { spotify, work, world } from '../support/editorial.ts';
 
 // Sonda simulada: ninguna prueba llama a Spotify.
@@ -19,7 +24,8 @@ function fakeProbe(...results: ProbeResult[]) {
   const calls: string[] = [];
   const probe: AvailabilityProbe & { calls: string[] } = {
     calls,
-    async check(trackId) {
+    async check(trackId, scope) {
+      scope?.beforeRequest();
       calls.push(trackId);
       return results.shift() ?? { kind: 'ok', relinked: false };
     },
@@ -162,6 +168,7 @@ describe('createAvailabilityService', () => {
     w.clock.now = at('2026-12-31T10:30:00Z');
     await w.availability(probe).run();
     expect(isConfirmedUnavailable(await w.link(1))).toBe(false);
+    expect(await w.store.get('TRACK', '2027-01-04')).not.toBeNull();
 
     w.clock.now = at('2026-12-31T11:00:00Z');
     expect(await w.availability(probe).due()).toEqual([]);
@@ -170,6 +177,7 @@ describe('createAvailabilityService', () => {
     const run = await w.availability(probe).run();
     expect(run.checked[0]).toMatchObject({ reason: 'confirmation', status: 'unavailable' });
     expect(isConfirmedUnavailable(await w.link(1))).toBe(true);
+    expect(await w.store.get('TRACK', '2027-01-04')).toBeNull();
     expect(run.incidents).toEqual([
       expect.objectContaining({
         key: 'link-unavailable#2027-01-04',
@@ -182,6 +190,9 @@ describe('createAvailabilityService', () => {
       .filter((e) => e.action === 'availability-checked');
     expect(events.map((e) => e.date)).toEqual(['2027-01-04', '2027-01-04']);
     expect(JSON.stringify(events)).not.toContain(spotify(1));
+    await w.service.link('rec_1', spotify(1));
+    expect(isConfirmedUnavailable(await w.link(1))).toBe(true);
+    expect(await w.store.get('TRACK', '2027-01-04')).toBeNull();
   });
 
   it('un 429 deja un bloqueo compartido, corta la tanda y no se acorta', async () => {
@@ -210,6 +221,16 @@ describe('createAvailabilityService', () => {
     expect(await readSpotifyBlock(w.store)).toEqual(block);
   });
 
+  it('un 429 con Retry-After cero corta la tanda actual', async () => {
+    const w = await scheduled();
+    w.clock.now = at('2027-01-02T10:30:00Z');
+    const probe = fakeProbe({ kind: 'rate-limited', retryAfterMs: 0 });
+    const run = await w.availability(probe).run();
+    expect(run.requests).toBe(1);
+    expect(run.pending.map((c) => c.date)).toEqual(['2027-01-05']);
+    expect(run.blockedUntil).toBeUndefined();
+  });
+
   it('respeta el presupuesto de pedidos por tanda', async () => {
     const w = await scheduled();
     w.clock.now = at('2027-01-02T10:30:00Z');
@@ -217,6 +238,39 @@ describe('createAvailabilityService', () => {
     const run = await w.availability(probe, 1).run();
     expect(run.requests).toBe(1);
     expect(run.pending.map((c) => c.date)).toEqual(['2027-01-05']);
+  });
+
+  it('un token cuenta para la tanda y el GET pendiente se puede reanudar', async () => {
+    const w = await scheduled();
+    w.clock.now = at('2027-01-02T10:30:00Z');
+    const calls: string[] = [];
+    const tokens = createClientCredentialsProvider({
+      clientId: 'synthetic',
+      clientSecret: 'synthetic',
+      http: {
+        fetch: async () => {
+          calls.push('token');
+          return Response.json({ access_token: 'synthetic', expires_in: 3600 });
+        },
+      },
+    });
+    const probe = createSpotifyAvailabilityProbe({
+      tokens,
+      fetch: async (url) => {
+        calls.push(String(url));
+        return Response.json({ id: spotify(1), is_playable: true });
+      },
+    });
+    const service = w.availability(probe, 1);
+    const run = await service.run();
+    expect(run.requests).toBe(1);
+    expect(run.pending.map((c) => c.date)).toEqual(['2027-01-04', '2027-01-05']);
+    expect(calls).toEqual(['token']);
+    expect((await w.link(1)).availability).toMatchObject({ attempts: 0 });
+    expect((await w.link(1)).availability?.inFlight).toBeUndefined();
+
+    expect((await service.run()).checked.map((c) => c.date)).toEqual(['2027-01-04']);
+    expect(calls).toEqual(['token', expect.stringContaining(spotify(1))]);
   });
 
   it('reintenta lo no concluyente con separación y avisa si sigue sin saberse cerca de la fecha', async () => {

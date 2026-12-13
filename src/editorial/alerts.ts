@@ -7,7 +7,7 @@
  *
  * Resumen y detalle van a logs y correo: nunca títulos ni artistas, solo fechas, IDs y códigos.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { isIsoDate, type IsoDate } from '../shared/dates.ts';
 import { EditorialConflictError, type EditorialStore, type Item } from './store.ts';
 
@@ -63,8 +63,11 @@ export interface AlertNotification {
   /** Avisos enviados por esta incidencia. */
   count: number;
   lastAt?: string;
-  /** Intentos fallidos desde el último envío. */
+  /** Intentos reclamados para el aviso pendiente, incluso si el resultado es desconocido. */
   attempts: number;
+  totalAttempts?: number;
+  exhausted?: boolean;
+  inFlight?: { id: string; expiresAt: string };
   lastError?: string;
   lastAttemptAt?: string;
 }
@@ -118,7 +121,16 @@ export class AlertValidationError extends Error {
 const KEY = /^[a-z][a-z-]*(#[A-Za-z0-9_.:-]{1,80}){0,3}$/;
 const MAX_SUMMARY = 300;
 const MAX_DETAIL_FIELDS = 12;
-const MAX_ATTEMPTS = 5;
+const MAX_WRITE_ATTEMPTS = 5;
+const MAX_SEND_ATTEMPTS = 5;
+/** Mayor que la duración máxima de la Lambda, menor que el intervalo del Scheduler. */
+const SEND_LEASE_MS = 15 * 60_000;
+const PERMANENT_SEND_FAILURE = new Set([
+  'AuthorizationErrorException',
+  'InvalidParameterException',
+  'NotFoundException',
+  'AccessDeniedException',
+]);
 /** Incidencias listadas en un correo; el resto se resume con un recuento. */
 const MAX_LISTED = 40;
 const MAX_SUBJECT = 100;
@@ -173,6 +185,20 @@ function validate(input: AlertInput): AlertInput {
   };
 }
 
+/** Construye el registro inicial para guardarlo en la misma transacción que un cambio editorial. */
+export function openAlert(raw: AlertInput, at: string): Alert {
+  const input = validate(raw);
+  return {
+    ...input,
+    status: 'open',
+    fingerprint: fingerprintOf(input),
+    openedAt: at,
+    updatedAt: at,
+    reopenCount: 0,
+    notification: { pending: true, count: 0, attempts: 0 },
+  };
+}
+
 const errorName = (error: unknown) =>
   (error instanceof Error ? error.name : 'Error').replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 80) ||
   'Error';
@@ -219,7 +245,7 @@ export function createAlertService({
     decide: (current: Alert | null) => { next: Alert | null; result: T },
   ): Promise<T> {
     let lastConflict: unknown;
-    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+    for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt += 1) {
       const { alert, version } = await read(key);
       const { next, result } = decide(alert ? structuredClone(alert) : null);
       if (!next) return result;
@@ -235,21 +261,22 @@ export function createAlertService({
     throw lastConflict;
   }
 
+  function resetDelivery(current: AlertNotification): AlertNotification {
+    return {
+      pending: true,
+      count: current.count,
+      attempts: 0,
+      ...(current.totalAttempts !== undefined && { totalAttempts: current.totalAttempts }),
+    };
+  }
+
   async function raise(raw: AlertInput): Promise<{ alert: Alert; change: AlertChange }> {
     const input = validate(raw);
     const fingerprint = fingerprintOf(input);
     return update<{ alert: Alert; change: AlertChange }>(input.key, (current) => {
       const at = stamp();
       if (!current) {
-        const alert: Alert = {
-          ...input,
-          status: 'open',
-          fingerprint,
-          openedAt: at,
-          updatedAt: at,
-          reopenCount: 0,
-          notification: { pending: true, count: 0, attempts: 0 },
-        };
+        const alert = openAlert(input, at);
         return { next: alert, result: { alert, change: 'opened' as const } };
       }
       if (current.status === 'resolved') {
@@ -264,7 +291,7 @@ export function createAlertService({
           updatedAt: at,
           reopenedAt: at,
           reopenCount: current.reopenCount + 1,
-          notification: { ...current.notification, pending: true },
+          notification: resetDelivery(current.notification),
         };
         return { next: alert, result: { alert, change: 'reopened' as const } };
       }
@@ -278,10 +305,10 @@ export function createAlertService({
         ...input,
         fingerprint,
         updatedAt: at,
-        notification: {
-          ...current.notification,
-          pending: current.notification.pending || current.fingerprint !== fingerprint,
-        },
+        notification:
+          current.fingerprint === fingerprint
+            ? current.notification
+            : resetDelivery(current.notification),
       };
       return { next: alert, result: { alert, change: 'updated' as const } };
     });
@@ -368,7 +395,9 @@ export function createAlertService({
   }
 
   function due(alert: Alert, at: number): 'new' | 'reminder' | null {
-    if (alert.status !== 'open') return null;
+    if (alert.status !== 'open' || alert.notification.exhausted) return null;
+    const flight = alert.notification.inFlight;
+    if (flight && Date.parse(flight.expiresAt) > at) return null;
     if (alert.notification.pending) return 'new';
     const every = ALERT_REMINDER_MS[alert.level];
     const last = alert.notification.lastAt;
@@ -376,7 +405,9 @@ export function createAlertService({
     return at - Date.parse(last) >= every ? 'reminder' : null;
   }
 
-  function compose(items: { alert: Alert; reason: 'new' | 'reminder' }[]): AlertMessage {
+  type Delivery = { alert: Alert; reason: 'new' | 'reminder' };
+
+  function compose(items: Delivery[], remaining: number): AlertMessage {
     const top = items.reduce<AlertLevel>(
       (max, { alert }) => (SEVERITY[alert.level] > SEVERITY[max] ? alert.level : max),
       'operational',
@@ -386,7 +417,7 @@ export function createAlertService({
       const tag = reason === 'reminder' ? 'recordatorio' : alert.reopenedAt ? 'reabierta' : 'nueva';
       return `- [${LEVEL_LABEL[alert.level]}] ${alert.key}: ${alert.summary} (${tag})`;
     });
-    if (items.length > MAX_LISTED) lines.push(`- y ${items.length - MAX_LISTED} más`);
+    if (remaining > 0) lines.push(`- y ${remaining} más pendientes`);
     const body = [
       'Incidencias editoriales de Daywave:',
       '',
@@ -398,56 +429,70 @@ export function createAlertService({
     return { subject: subject.slice(0, MAX_SUBJECT), body };
   }
 
-  /** Envía en un solo mensaje lo pendiente y los recordatorios vencidos. */
+  /** Reclama por versión antes de avisar. Si el proceso cae, el reclamo vence y se reintenta. */
   async function flush(notifier: AlertNotifier): Promise<FlushResult> {
-    const at = now().getTime();
-    const items = (await list())
-      .map((alert) => ({ alert, reason: due(alert, at) }))
-      .filter((i): i is { alert: Alert; reason: 'new' | 'reminder' } => i.reason !== null);
+    const started = now();
+    const at = started.getTime();
+    const candidates = (await list()).filter((alert) => due(alert, at) !== null);
+    const items: Delivery[] = [];
+    const id = randomBytes(9).toString('base64url');
+    const expiresAt = new Date(at + SEND_LEASE_MS).toISOString();
+    for (const candidate of candidates.slice(0, MAX_LISTED)) {
+      const claimed = await update<Delivery | null>(candidate.key, (current) => {
+        if (!current) return { next: null, result: null };
+        const reason = due(current, at);
+        if (!reason) return { next: null, result: null };
+        const note = current.notification;
+        if (note.attempts >= MAX_SEND_ATTEMPTS) {
+          // Se agotó con un resultado ambiguo: no se vuelve a enviar automáticamente.
+          delete note.inFlight;
+          note.exhausted = true;
+          return { next: current, result: null };
+        }
+        current.notification = {
+          ...note,
+          inFlight: { id, expiresAt },
+          pending: true,
+          attempts: note.attempts + 1,
+          totalAttempts: (note.totalAttempts ?? note.attempts) + 1,
+          lastAttemptAt: started.toISOString(),
+        };
+        return { next: current, result: { alert: current, reason } };
+      });
+      if (claimed) items.push(claimed);
+    }
     if (items.length === 0) return { status: 'idle', alerts: 0 };
 
+    let error: string | undefined;
     try {
-      await notifier.publish(compose(items));
-    } catch (error) {
-      const name = errorName(error);
-      for (const { alert } of items) {
-        await update(alert.key, (current) => {
-          if (!current || current.status !== 'open') return { next: null, result: undefined };
-          current.notification = {
-            ...current.notification,
-            pending: current.notification.pending || due(current, at) !== null,
-            attempts: current.notification.attempts + 1,
-            lastError: name,
-            lastAttemptAt: new Date(at).toISOString(),
-          };
-          return { next: current, result: undefined };
-        });
-      }
-      return { status: 'failed', alerts: items.length, error: name };
+      await notifier.publish(compose(items, Math.max(0, candidates.length - MAX_LISTED)));
+    } catch (failure) {
+      error = errorName(failure);
     }
-
-    const sentAt = new Date(at).toISOString();
     for (const { alert } of items) {
       await update(alert.key, (current) => {
-        // Si cambió mientras se enviaba, lo nuevo sigue pendiente para el próximo tick.
-        if (!current || current.status !== 'open' || current.fingerprint !== alert.fingerprint) {
-          return { next: null, result: undefined };
+        if (current?.notification.inFlight?.id !== id) return { next: null, result: undefined };
+        const note = current.notification;
+        delete note.inFlight;
+        if (error) {
+          note.lastError = error;
+          if (note.attempts >= MAX_SEND_ATTEMPTS || PERMANENT_SEND_FAILURE.has(error)) {
+            note.exhausted = true;
+          }
+        } else {
+          delete note.lastError;
+          note.pending = false;
+          note.count += 1;
+          note.lastAt = now().toISOString();
+          note.attempts = 0;
+          delete current.reopenedAt;
         }
-        const notification = { ...current.notification };
-        delete notification.lastError;
-        delete notification.lastAttemptAt;
-        current.notification = {
-          ...notification,
-          pending: false,
-          count: notification.count + 1,
-          lastAt: sentAt,
-          attempts: 0,
-        };
-        delete current.reopenedAt;
         return { next: current, result: undefined };
       });
     }
-    return { status: 'sent', alerts: items.length };
+    return error
+      ? { status: 'failed', alerts: items.length, error }
+      : { status: 'sent', alerts: items.length };
   }
 
   return { raise, resolve, sync, list, get, flush };

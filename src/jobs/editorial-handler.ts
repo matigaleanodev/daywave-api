@@ -1,7 +1,7 @@
 /**
  * Lambda del tick editorial horario (EventBridge Scheduler, DISABLED hasta que Mati lo active).
  * Aunque el Scheduler esté activo, el tick no escribe nada sin el modelo editorial y sin
- * `editorial tick enable`. Un tick fallido lanza error para que lo vea la alarma de errores.
+ * `editorial tick enable`. La alarma técnica cubre errores sin un aviso editorial registrado.
  */
 import { runEditorialTick, type TickDependencies } from '../editorial/tick.ts';
 import { createEditorialTickDependencies } from './editorial-dependencies.ts';
@@ -39,7 +39,7 @@ export function createEditorialHandler(
       log({ event: 'tick.error', tickId: 'none', scheduledTime: scheduled, error: failure });
       throw new Error('Editorial tick failed');
     }
-    if (report.status === 'failed') throw new Error('Editorial tick failed');
+    if (report.technicalFailure) throw new Error('Editorial tick failed');
     return {
       status: report.status,
       tickId: report.tickId,

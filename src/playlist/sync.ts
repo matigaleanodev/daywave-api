@@ -53,18 +53,13 @@ export interface YearSyncReport {
   adopted: IsoDate[];
   /** Canciones de la playlist que no son del catálogo elegible: nunca se tocan, solo se cuentan. */
   external: number;
-  /** Fechas cuyo ID anterior, agregado por Daywave, se quitó (o se quitaría en dry-run). */
+  /** Fechas con un enlace nuevo y un ID anterior pendiente de revisión. */
   relinked: IsoDate[];
   /** IDs anteriores que siguen en la playlist porque no es seguro quitarlos: revisión manual. */
   keptPrevious: KeptPrevious[];
 }
 
-/**
- * Por qué un ID anterior no se quitó solo: `unknown-origin` (registro previo al campo `origin`),
- * `adopted` (ya estaba al registrarlo: pudo ponerlo una persona) o `duplicated` (aparece más de
- * una vez y la API quitaría también la copia ajena).
- */
-export type KeptReason = 'unknown-origin' | 'adopted' | 'duplicated';
+export type KeptReason = 'unknown-origin' | 'adopted' | 'duplicated' | 'unverified-occurrence';
 
 export interface KeptPrevious {
   date: IsoDate;
@@ -176,10 +171,6 @@ function planInsertions(
 }
 
 interface RelinkPlan {
-  /** IDs anteriores que agregó Daywave y se pueden quitar sin tocar nada ajeno. */
-  remove: string[];
-  /** Fecha y registro de cada ID que se quita, por si a último momento hay que conservarlo. */
-  owners: Map<string, { date: IsoDate; leftover: SyncedLeftover }>;
   relinked: IsoDate[];
   kept: KeptPrevious[];
   /** Lo que queda pendiente por fecha: se guarda para seguir informándolo. */
@@ -187,11 +178,9 @@ interface RelinkPlan {
 }
 
 /**
- * Cuando cambia el enlace de una fecha ya registrada, decide qué hacer con el ID anterior que
- * sigue en la playlist. Solo se quita si lo agregó Daywave (`origin: 'added'`), aparece una sola
- * vez y no es el enlace vigente de otra fecha. Si no se puede distinguir de una incorporación
- * manual, no se quita: queda como pendiente y se informa en cada ejecución hasta que alguien lo
- * quite a mano. Un ID que ya no está no requiere nada.
+ * Un snapshot referencia una revisión de la playlist y una posición solo vale en esa revisión.
+ * El registro por fecha guarda el URI, pero no permite identificar la incorporación original.
+ * Los enlaces anteriores que sigan presentes quedan para revisión manual.
  */
 function planRelinks(
   yearTracks: readonly DailyTrack[],
@@ -203,13 +192,10 @@ function planRelinks(
   // Enlaces vigentes de cualquier fecha del catálogo, también de las incompletas o futuras.
   const current = new Set([...linked, ...yearTracks.map((track) => track.spotifyTrackId)]);
   const plan: RelinkPlan = {
-    remove: [],
-    owners: new Map(),
     relinked: [],
     kept: [],
     leftovers: new Map(),
   };
-  const removing = new Set<string>();
 
   for (const track of yearTracks) {
     const entry = synced.get(track.date);
@@ -231,25 +217,17 @@ function planRelinks(
       const count = occurrences.get(candidate.spotifyTrackId) ?? 0;
       // Ya no está, o pasó a ser el enlace vigente de otra fecha: no hay nada que quitar.
       if (count === 0 || current.has(candidate.spotifyTrackId)) continue;
-      const reason: KeptReason | null =
+      const reason: KeptReason =
         candidate.origin === undefined
           ? 'unknown-origin'
           : candidate.origin === 'adopted'
             ? 'adopted'
             : count > 1
               ? 'duplicated'
-              : null;
-      if (reason) {
-        plan.kept.push({ date: track.date, reason });
-        plan.leftovers.set(track.date, [...(plan.leftovers.get(track.date) ?? []), candidate]);
-      } else {
-        if (!removing.has(candidate.spotifyTrackId)) {
-          removing.add(candidate.spotifyTrackId);
-          plan.remove.push(candidate.spotifyTrackId);
-          plan.owners.set(candidate.spotifyTrackId, { date: track.date, leftover: candidate });
-        }
-        if (!plan.relinked.includes(track.date)) plan.relinked.push(track.date);
-      }
+              : 'unverified-occurrence';
+      plan.kept.push({ date: track.date, reason });
+      plan.leftovers.set(track.date, [...(plan.leftovers.get(track.date) ?? []), candidate]);
+      if (candidate.spotifyTrackId === entry.spotifyTrackId) plan.relinked.push(track.date);
     }
   }
   return plan;
@@ -261,29 +239,6 @@ function countOccurrences(present: readonly (string | null)[]): Map<string, numb
     if (id !== null) occurrences.set(id, (occurrences.get(id) ?? 0) + 1);
   }
   return occurrences;
-}
-
-/**
- * Relee la playlist justo antes de quitar: si alguien agregó a mano el mismo ID mientras se
- * escribía, ese ID aparece más de una vez y no se quita (el borrado de Spotify quita todas las
- * apariciones). Queda como pendiente, igual que un duplicado detectado al principio.
- */
-function confirmRemovals(plan: RelinkPlan, fresh: readonly (string | null)[]): string[] {
-  const occurrences = countOccurrences(fresh);
-  const confirmed: string[] = [];
-  for (const id of plan.remove) {
-    const count = occurrences.get(id) ?? 0;
-    if (count === 1) {
-      confirmed.push(id);
-      continue;
-    }
-    if (count === 0) continue;
-    const owner = plan.owners.get(id);
-    if (!owner) continue;
-    plan.kept.push({ date: owner.date, reason: 'duplicated' });
-    plan.leftovers.set(owner.date, [...(plan.leftovers.get(owner.date) ?? []), owner.leftover]);
-  }
-  return confirmed;
 }
 
 function sameLeftovers(a: readonly SyncedLeftover[], b: readonly SyncedLeftover[]): boolean {
@@ -373,13 +328,6 @@ async function reconcileYear(
   for (const op of planInsertions(present, missing, dateOf)) {
     // El guard corta antes de cada bloque y de cada reintento si falta margen.
     await playlists.addTracks(record.playlistId, op.trackIds, op.position, guard);
-  }
-  // Se quita después de agregar: si algo falla en el medio, la fecha nunca queda sin canción y la
-  // próxima ejecución, con el registro todavía en el ID viejo, retoma solo el borrado.
-  if (relink.remove.length > 0) {
-    const confirmed = confirmRemovals(relink, await playlists.listItems(record.playlistId));
-    if (confirmed.length > 0) await playlists.removeTracks(record.playlistId, confirmed, guard);
-    report.keptPrevious = relink.kept;
   }
   const syncedAt = now().toISOString();
   const entries: SyncedEntry[] = [];

@@ -207,6 +207,26 @@ describe('modelo de entrega', () => {
     ).toBe(false);
   });
 
+  it('acota la configuración asíncrona de Lambda a la versión editorial del Scheduler', () => {
+    const actions = [
+      'lambda:PutFunctionEventInvokeConfig',
+      'lambda:GetFunctionEventInvokeConfig',
+      'lambda:UpdateFunctionEventInvokeConfig',
+      'lambda:DeleteFunctionEventInvokeConfig',
+    ];
+    const grants = (rolePolicies().cloudformation as Statement[]).filter((grant) =>
+      grant.Action.some((action) => actions.includes(action)),
+    );
+    expect(grants).toEqual([
+      expect.objectContaining({
+        Action: actions,
+        Resource: [
+          'arn:aws:lambda:us-east-1:650387442642:function:tracks365-api-editorial:$LATEST',
+        ],
+      }),
+    ]);
+  });
+
   it('CloudFormation tiene lo que el proveedor de AWS::SNS::Topic usa para crear y leer', () => {
     const granted = (rolePolicies().cloudformation as unknown as Statement[])
       .filter(({ Resource }) => Resource.some((r) => r.endsWith(':tracks365-editorial-alerts')))
@@ -281,14 +301,21 @@ describe('modelo de entrega', () => {
     const { admin, editorial, ...others } = roles;
     expect(JSON.stringify(others)).not.toContain('dynamodb:DeleteItem');
     expect(JSON.stringify(roles)).not.toContain('dynamodb:Scan');
-    for (const name of ['admin', 'editorial']) {
-      const deletes = dynamo(name).filter((s) => s.Action.includes('dynamodb:DeleteItem'));
-      expect(deletes, name).toHaveLength(1);
-      expect(deletes[0]?.Condition, name).toEqual({
-        'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': [...EDITORIAL_WRITE_PARTITIONS] },
-        Null: { 'dynamodb:LeadingKeys': 'false' },
-      });
-    }
+    const deleteKeys = (name: string) =>
+      dynamo(name).filter((statement) => statement.Action.includes('dynamodb:DeleteItem'));
+    expect(deleteKeys('editorial')[0]?.Condition).toEqual({
+      'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': [...EDITORIAL_WRITE_PARTITIONS] },
+      Null: { 'dynamodb:LeadingKeys': 'false' },
+    });
+    expect(deleteKeys('admin')[0]?.Condition).toEqual({
+      'ForAllValues:StringEquals': { 'dynamodb:LeadingKeys': ['TRACK', 'CLAIM'] },
+      Null: { 'dynamodb:LeadingKeys': 'false' },
+    });
+    const adminWrites = dynamo('admin').filter((statement) =>
+      statement.Action.includes('dynamodb:PutItem'),
+    );
+    expect(adminWrites).toHaveLength(1);
+    expect(JSON.stringify(adminWrites)).not.toMatch(/"CONFIG"|"JOB"|"ALERT"|"OUTBOX"|"WORK"/);
     // La API protegida no lee secretos; el tick solo lee las credenciales de la app de Spotify.
     expect(JSON.stringify(admin)).not.toContain('ssm:');
     expect(JSON.stringify(editorial)).not.toMatch(/refresh-token|openai|\/x\//);

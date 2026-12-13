@@ -131,17 +131,14 @@ export function createContingency({
     const options = {
       replace: current !== undefined,
       expectedEntryId: current ?? null,
+      expectedVersion: dayVersion,
+      contingency: { step, causes },
       ...(step === 2 && { fromBank: true }),
     };
     const reason = `contingencia: paso ${step}; causa ${causes.join(', ') || 'sin-edicion'}`;
     try {
       await service.assign(date, candidate, options, { actor: 'system', dryRun: true, reason });
-    } catch (error) {
-      if (error instanceof EditorialError) return 'rejected';
-      throw error;
-    }
-    if (dryRun) return 'ok';
-    try {
+      if (dryRun) return 'ok';
       const outcome = await service.assign(date, candidate, options, {
         actor: 'system',
         reason,
@@ -154,9 +151,11 @@ export function createContingency({
       }
       return 'ok';
     } catch (error) {
-      // Algo cambió entre la prueba y la escritura: el próximo tick vuelve a evaluar.
-      if (error instanceof EditorialError) return 'conflict';
-      throw error;
+      if (!(error instanceof EditorialError)) throw error;
+      const day = await store.get('DAY', date);
+      if ((day?.version ?? 0) !== dayVersion || error.code === 'ALREADY_VISIBLE') return 'conflict';
+      // Si se ocupó la candidata o dejó de reunir las reglas, considerar la que sigue.
+      return 'rejected';
     }
   }
 
@@ -167,6 +166,7 @@ export function createContingency({
     if (!(await modelActive())) return { date, action: 'skipped', reason: 'modelo-inactivo' };
     if (date < publicationStart) return { date, action: 'skipped', reason: 'antes-de-publicar' };
     const status = await protectionStatus({ store, now: now() });
+    const dayVersion = (await store.get('DAY', date))?.version ?? 0;
     const [assessment] = (
       await service.assessWindow({
         from: date,
@@ -175,13 +175,27 @@ export function createContingency({
       })
     ).dates as [DateAssessment];
     const base = { date, assessment };
-    if (assessment.status === 'ok') return { ...base, action: 'kept', step: 1, reason: 'valida' };
+    const reconcile = async (status: 'ok' | 'unavailable') => {
+      if (dryRun || assessment.visible || assessment.availability !== status || !assessment.entryId)
+        return;
+      try {
+        await service.reconcileAvailability(date, assessment.entryId, status);
+      } catch (error) {
+        if (!(error instanceof EditorialError) || error.code !== 'ALREADY_VISIBLE') throw error;
+      }
+    };
+    if (assessment.status === 'ok') {
+      await reconcile('ok');
+      return { ...base, action: 'kept', step: 1, reason: 'valida' };
+    }
     // Revisión o pieza faltante: decide Mati; reemplazar perdería una canción aprobada.
     if (assessment.status === 'review' || assessment.status === 'incomplete') {
       return { ...base, action: 'kept', step: 1, reason: `requiere-${assessment.status}` };
     }
     const causes = assessment.status === 'gap' ? [] : assessment.blocking;
     if (assessment.visible) return { ...base, action: 'none', reason: 'visible', causes };
+    if (assessment.pinned || (!allowFlexible && !assessment.protected))
+      await reconcile('unavailable');
     if (assessment.pinned) return { ...base, action: 'none', reason: 'fijada', causes };
     const protection = dateProtection(date, status.protectedThrough, now(), publicationStart);
     if (protection !== 'protected' && !allowFlexible) {
@@ -189,8 +203,6 @@ export function createContingency({
     }
 
     const current = assessment.entryId;
-    // La versión de la fecha distingue un incidente nuevo de la repetición del mismo.
-    const dayVersion = (await store.get('DAY', date))?.version ?? 0;
     const tried = new Set<string>(current ? [current] : []);
     for (const id of await bankIds()) {
       if (tried.has(id)) continue;
@@ -207,6 +219,7 @@ export function createContingency({
       if (result === 'conflict') return { ...base, action: 'none', reason: 'conflicto', causes };
       if (result === 'ok') return replaced(base, 3, current, entry.id, causes, dayVersion);
     }
+    await reconcile('unavailable');
     return { ...base, action: 'none', step: 4, reason: 'sin-alternativa', causes };
   }
 

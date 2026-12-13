@@ -6,6 +6,7 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { REGION, TABLE_NAME } from '../infra/delivery.ts';
+import { editorialApiTransport } from '../src/admin/cli-transport.ts';
 import { localDynamoTable } from '../src/catalog/cli.ts';
 import { DynamoCatalogRepository } from '../src/catalog/dynamo-repository.ts';
 import { runEditorialCli } from '../src/editorial/cli.ts';
@@ -15,6 +16,7 @@ process.exit(
   await runEditorialCli(process.argv.slice(2), {
     env: process.env,
     log: (line) => console.log(line),
+    remote: editorialApiTransport(process.env, REGION),
     backend: async (endpoint) => {
       const { client, tableName } = endpoint
         ? await localDynamoTable(endpoint)

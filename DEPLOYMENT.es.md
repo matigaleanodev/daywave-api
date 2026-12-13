@@ -212,7 +212,9 @@ La API protegida (salida `AdminApiUrl`) solo acepta pedidos SigV4 de principales
 }
 ```
 
-Por ejemplo: `curl --aws-sigv4 "aws:amz:us-east-1:execute-api" --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" -H "x-amz-security-token: $AWS_SESSION_TOKEN" "$ADMIN_API_URL/api/admin/alerts"`.
+Asignar ese permiso al rol de operador, acotado a los métodos y rutas que necesita. La Lambda registra el ARN autenticado en el historial. Su propio rol lee la configuración, los avisos y los registros de cierre, y escribe las particiones editoriales que usan las rutas. Las bajas se limitan a `TRACK` y `CLAIM`.
+
+Ejemplo de consulta: `AWS_PROFILE=PERFIL_OPERADOR ADMIN_API_URL=<AdminApiUrl> node scripts/editorial.ts alerts --json`.
 
 ### Herramientas del operador
 

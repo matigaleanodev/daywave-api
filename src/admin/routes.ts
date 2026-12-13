@@ -1,3 +1,4 @@
+import type { CatalogRepository } from '../catalog/repository.ts';
 import type { Route } from '@middy/http-router';
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
 import { ALERT_LEVELS, type AlertService } from '../editorial/alerts.ts';
@@ -5,13 +6,15 @@ import { BANK_SIZE } from '../editorial/bank.ts';
 import type { Command, EditorialService, Outcome } from '../editorial/service.ts';
 import type { Veto } from '../editorial/types.ts';
 import { addDays } from '../shared/dates.ts';
-import { invalidQuery, notImplemented } from './errors.ts';
-import { adminResponse } from './http.ts';
+import { AdminError, invalidPath, invalidQuery, notImplemented } from './errors.ts';
+import { adminEvaluation, adminResponse } from './http.ts';
 import { ADMIN_ROUTES, adminPath, type AdminMethod } from './route-table.ts';
 import {
   COMMAND_FIELDS,
   commandOf,
+  DECISION_FIELDS,
   ID_FIELD,
+  VERSION_FIELD,
   pathChoice,
   pathDate,
   pathId,
@@ -27,7 +30,7 @@ import { withProtection, type ProtectionReader } from '../editorial/x-schedule.t
 /** Banco de reservas (hilo 3, src/editorial/bank.ts). */
 export interface AdminBank {
   bank(): Promise<unknown>;
-  setBank(entryIds: string[], command: Command): Promise<Outcome<unknown>>;
+  setBank(entryIds: string[], command: Command, expectedVersion: number): Promise<Outcome<unknown>>;
 }
 
 /** Avisos (src/editorial/alerts.ts): solo lectura desde la API. */
@@ -35,6 +38,7 @@ export type AdminAlerts = Pick<AlertService, 'list'>;
 
 export interface AdminDependencies {
   service: EditorialService;
+  catalog?: Pick<CatalogRepository, 'getWork' | 'listWorks'>;
   /** Cierre semanal (hilo 2): sin lector, las publicaciones de X salen con `unknown`. */
   protection?: ProtectionReader;
   bank?: AdminBank;
@@ -48,18 +52,90 @@ type Handler = (event: APIGatewayProxyEventV2) => Promise<APIGatewayProxyStructu
 const MAX_CALENDAR_DAYS = 62;
 const MAX_HISTORY = 500;
 const DEFAULT_HISTORY = 100;
+const ENTRY_FIELDS = {
+  recordingId: ID_FIELD,
+  notes: { kind: 'notes' },
+  rationale: { kind: 'string', max: 500 },
+  dateBound: { kind: 'string', max: 10 },
+} as const;
 
 const ok = (event: APIGatewayProxyEventV2, body: unknown) =>
   adminResponse(200, body, event.requestContext?.requestId);
-const data = (event: APIGatewayProxyEventV2, value: unknown) => ok(event, { data: value });
+const data = (event: APIGatewayProxyEventV2, value: unknown, metadata: object = {}) =>
+  ok(event, { data: value, evaluation: null, eventId: null, ...metadata });
+const outcome = (event: APIGatewayProxyEventV2, result: Outcome<unknown>) =>
+  ok(event, {
+    ...result,
+    evaluation: result.evaluation ? adminEvaluation(result.evaluation) : null,
+    eventId: result.eventId ?? null,
+  });
 
 export function createAdminRoutes({
   service,
+  catalog,
   protection,
   bank,
   alerts,
 }: AdminDependencies): AdminRoute[] {
   const handlers: Record<string, Handler> = {
+    'GET /works': async (event) => {
+      const query = readQuery(event, ['q', 'status', 'artistId']);
+      const status = queryChoice(query, 'status', ['unverified', 'verified', 'review'] as const);
+      const artistId = queryId(query, 'artistId');
+      const text = query.q?.trim().toLowerCase();
+      if (text && text.length > 100) throw invalidQuery('q', 'must not exceed 100 characters');
+      if (!catalog) throw notImplemented('The catalog');
+      const works = await catalog.listWorks();
+      return data(
+        event,
+        works.filter(
+          (work) =>
+            (!status || work.verification === status) &&
+            (!artistId || work.artistIds.includes(artistId)) &&
+            (!text ||
+              [work.title.value, work.credit.value].some((field) =>
+                field.toLowerCase().includes(text),
+              )),
+        ),
+      );
+    },
+    'GET /works/{id}': async (event) => {
+      readQuery(event, []);
+      if (!catalog) throw notImplemented('The catalog');
+      const work = await catalog.getWork(pathId(event));
+      if (!work) throw new AdminError('NOT_FOUND', 404, 'Work not found');
+      const links = await Promise.all(
+        work.recordings.map(async (recording) => ({
+          recordingId: recording.id,
+          version: await service.linkVersion(recording.id),
+        })),
+      );
+      return data(event, { ...work, links });
+    },
+    'PUT /works/{id}/spotify': async (event) => {
+      const {
+        expectedVersion,
+        expectedLinkVersion,
+        recordingId,
+        spotifyTrackId,
+        override,
+        ...command
+      } = readBody(event, {
+        ...DECISION_FIELDS,
+        expectedVersion: VERSION_FIELD,
+        expectedLinkVersion: VERSION_FIELD,
+        recordingId: { ...ID_FIELD, required: true },
+        spotifyTrackId: { kind: 'string', max: 22, pattern: /^[a-zA-Z0-9]{22}$/, required: true },
+        override: { kind: 'boolean' },
+      });
+      return outcome(
+        event,
+        await service.link(recordingId, spotifyTrackId, commandOf(event, command), {
+          work: { id: pathId(event), expectedVersion, expectedLinkVersion },
+          ...(override !== undefined && { override }),
+        }),
+      );
+    },
     'GET /entries': async (event) => {
       const query = readQuery(event, ['state']);
       const state = queryChoice(query, 'state', [
@@ -83,50 +159,97 @@ export function createAdminRoutes({
       readQuery(event, []);
       return data(event, await service.show(pathId(event)));
     },
+    'POST /entries': async (event) => {
+      const { workId, recordingId, notes, rationale, dateBound, ...command } = readBody(event, {
+        ...COMMAND_FIELDS,
+        ...ENTRY_FIELDS,
+        workId: { ...ID_FIELD, required: true },
+      });
+      return outcome(
+        event,
+        await service.propose(
+          {
+            workId,
+            ...(recordingId !== undefined && { recordingId }),
+            ...(notes !== undefined && { notes }),
+            ...(rationale !== undefined && { rationale }),
+            ...(dateBound !== undefined && { dateBound }),
+          },
+          commandOf(event, command),
+        ),
+      );
+    },
+    'PATCH /entries/{id}': async (event) => {
+      const { recordingId, notes, rationale, dateBound, approve, expectedRevision, ...command } =
+        readBody(event, {
+          ...DECISION_FIELDS,
+          ...ENTRY_FIELDS,
+          approve: { kind: 'boolean' },
+          expectedRevision: VERSION_FIELD,
+        });
+      return outcome(
+        event,
+        await service.revise(
+          pathId(event),
+          {
+            expectedRevision,
+            ...(recordingId !== undefined && { recordingId }),
+            ...(notes !== undefined && { notes }),
+            ...(rationale !== undefined && { rationale }),
+            ...(dateBound !== undefined && { dateBound }),
+            ...(approve !== undefined && { approve }),
+          },
+          commandOf(event, command),
+        ),
+      );
+    },
     'POST /entries/{id}/approve': async (event) => {
       const body = readBody(event, {
-        ...COMMAND_FIELDS,
-        expectedRevision: { kind: 'integer', min: 0, max: 1_000_000 },
+        ...DECISION_FIELDS,
+        expectedRevision: VERSION_FIELD,
         accept: { kind: 'ids', maxItems: 20 },
       });
-      return ok(
+      return outcome(
         event,
         await service.approve(
           pathId(event),
           {
-            ...(body.expectedRevision !== undefined && { expectedRevision: body.expectedRevision }),
+            expectedRevision: body.expectedRevision,
             ...(body.accept !== undefined && { accept: body.accept }),
           },
-          commandOf(body),
+          commandOf(event, body),
         ),
       );
     },
     'POST /entries/{id}/reject': async (event) => {
       const body = readBody(event, {
-        ...COMMAND_FIELDS,
-        reason: { ...COMMAND_FIELDS.reason, required: true },
+        ...DECISION_FIELDS,
+        expectedRevision: VERSION_FIELD,
       });
-      return ok(event, await service.reject(pathId(event), commandOf(body)));
+      return outcome(
+        event,
+        await service.reject(pathId(event), commandOf(event, body), body.expectedRevision),
+      );
     },
     'PUT /entries/{id}/x-note': async (event) => {
+      const id = pathId(event);
+      if (!id.startsWith('ent_')) throw invalidPath('id', 'must identify an entry');
       const body = readBody(event, {
-        ...COMMAND_FIELDS,
+        ...DECISION_FIELDS,
         text: { kind: 'string', max: 1000 },
         approve: { kind: 'boolean' },
-        expectedXRevision: { kind: 'integer', min: 0, max: 1_000_000 },
+        expectedXRevision: VERSION_FIELD,
       });
-      return ok(
+      return outcome(
         event,
         await service.setXNote(
-          pathId(event),
+          id,
           {
             ...(body.text !== undefined && { text: body.text }),
             ...(body.approve !== undefined && { approve: body.approve }),
-            ...(body.expectedXRevision !== undefined && {
-              expectedXRevision: body.expectedXRevision,
-            }),
+            expectedXRevision: body.expectedXRevision,
           },
-          commandOf(body),
+          commandOf(event, body),
         ),
       );
     },
@@ -142,45 +265,51 @@ export function createAdminRoutes({
     },
     'PUT /days/{date}': async (event) => {
       const body = readBody(event, {
-        ...COMMAND_FIELDS,
+        ...DECISION_FIELDS,
+        expectedVersion: VERSION_FIELD,
         entryId: { ...ID_FIELD, required: true },
         replace: { kind: 'boolean' },
         override: { kind: 'boolean' },
         accept: { kind: 'ids', maxItems: 20 },
         exception: { kind: 'exception' },
         expectedEntryId: { kind: 'nullableId' },
+        expectedSource: { kind: 'source' },
       });
-      return ok(
+      return outcome(
         event,
         await service.assign(
           pathDate(event),
           body.entryId,
           {
+            expectedVersion: body.expectedVersion,
+            ...(body.expectedSource !== undefined && { expectedSource: body.expectedSource }),
             ...(body.replace !== undefined && { replace: body.replace }),
             ...(body.override !== undefined && { override: body.override }),
             ...(body.accept !== undefined && { accept: body.accept }),
             ...(body.exception !== undefined && { exception: body.exception }),
             ...(body.expectedEntryId !== undefined && { expectedEntryId: body.expectedEntryId }),
           },
-          commandOf(body),
+          commandOf(event, body),
         ),
       );
     },
     'POST /days/{date}/postpone': async (event) => {
       const body = readBody(event, {
-        ...COMMAND_FIELDS,
+        ...DECISION_FIELDS,
+        expectedVersion: VERSION_FIELD,
         override: { kind: 'boolean' },
         expectedEntryId: ID_FIELD,
       });
-      return ok(
+      return outcome(
         event,
         await service.postpone(
           pathDate(event),
           {
+            expectedVersion: body.expectedVersion,
             ...(body.override !== undefined && { override: body.override }),
             ...(body.expectedEntryId !== undefined && { expectedEntryId: body.expectedEntryId }),
           },
-          commandOf(body),
+          commandOf(event, body),
         ),
       );
     },
@@ -209,11 +338,15 @@ export function createAdminRoutes({
     },
     'PUT /bank': async (event) => {
       const body = readBody(event, {
-        ...COMMAND_FIELDS,
+        ...DECISION_FIELDS,
         entryIds: { kind: 'ids', maxItems: BANK_SIZE, required: true },
+        expectedVersion: VERSION_FIELD,
       });
       if (!bank) throw notImplemented('The reserve bank');
-      return ok(event, await bank.setBank(body.entryIds, commandOf(body)));
+      return outcome(
+        event,
+        await bank.setBank(body.entryIds, commandOf(event, body), body.expectedVersion),
+      );
     },
     'GET /alerts': async (event) => {
       const query = readQuery(event, ['level', 'status']);
@@ -229,18 +362,20 @@ export function createAdminRoutes({
       );
     },
     'GET /history': async (event) => {
-      const query = readQuery(event, ['date', 'workId', 'entryId', 'limit']);
+      const query = readQuery(event, ['date', 'workId', 'entryId', 'year', 'limit']);
       const date = queryDate(query, 'date');
       const workId = queryId(query, 'workId');
       const entryId = queryId(query, 'entryId');
+      const year = queryInteger(query, 'year', 1000, 9999);
       const limit = queryInteger(query, 'limit', 1, MAX_HISTORY) ?? DEFAULT_HISTORY;
       const events = await service.history({
+        ...(year !== undefined && { year }),
         ...(date !== undefined && { date }),
         ...(workId !== undefined && { workId }),
         ...(entryId !== undefined && { entryId }),
       });
       // Los más recientes; `total` dice cuántos hay con ese filtro.
-      return ok(event, { data: events.slice(-limit), total: events.length });
+      return data(event, events.slice(-limit), { total: events.length });
     },
     'GET /x/next': async (event) => {
       const query = readQuery(event, ['from', 'count']);
@@ -268,25 +403,27 @@ export function createAdminRoutes({
   };
 
   async function pin(event: APIGatewayProxyEventV2, pinned: boolean) {
-    const body = readBody(event, { ...COMMAND_FIELDS, expectedEntryId: ID_FIELD });
-    return ok(
+    const body = readBody(event, {
+      ...DECISION_FIELDS,
+      expectedVersion: VERSION_FIELD,
+      expectedEntryId: ID_FIELD,
+    });
+    return outcome(
       event,
-      await service.setPinned(
-        pathDate(event),
-        pinned,
-        commandOf(body),
-        body.expectedEntryId !== undefined ? { expectedEntryId: body.expectedEntryId } : {},
-      ),
+      await service.setPinned(pathDate(event), pinned, commandOf(event, body), {
+        expectedVersion: body.expectedVersion,
+        ...(body.expectedEntryId !== undefined && { expectedEntryId: body.expectedEntryId }),
+      }),
     );
   }
 
   async function veto(event: APIGatewayProxyEventV2, active: boolean) {
-    const body = readBody(event, {
-      ...COMMAND_FIELDS,
-      reason: { ...COMMAND_FIELDS.reason, required: true },
-    });
+    const body = readBody(event, DECISION_FIELDS);
     const scope = pathChoice(event, 'scope', ['work', 'artist'] as const);
-    return ok(event, await service.setVeto(scope, pathId(event), active, commandOf(body)));
+    return outcome(
+      event,
+      await service.setVeto(scope, pathId(event), active, commandOf(event, body)),
+    );
   }
 
   return ADMIN_ROUTES.map(([method, path]: readonly [AdminMethod, string]) => {

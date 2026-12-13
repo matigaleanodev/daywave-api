@@ -5,10 +5,7 @@ import type { AlertInput } from './alerts.ts';
 import { createAvailabilityService } from './availability.ts';
 import { createBankService } from './bank.ts';
 import type { EditorialStore } from './store.ts';
-import { hasTimeFor, type EditorialTickStep } from './tick.ts';
-
-/** Margen para no empezar un pedido a Spotify que no alcanzaría a terminar (timeout de la sonda). */
-const PROBE_MARGIN_MS = 20_000;
+import type { EditorialTickStep } from './tick.ts';
 
 /**
  * Comprueba los enlaces de las fechas próximas (72 h y 24 h antes de que se vean) con el
@@ -18,10 +15,12 @@ export function createAvailabilityStep({
   store,
   probe,
   maxRequests,
+  now,
 }: {
   store: EditorialStore;
   probe: AvailabilityProbe;
   maxRequests?: number;
+  now?: () => Date;
 }): EditorialTickStep {
   return {
     name: 'availability',
@@ -29,12 +28,10 @@ export function createAvailabilityStep({
       const service = createAvailabilityService({
         store,
         probe,
-        now: () => ctx.now,
+        now: now ?? (() => ctx.now),
         ...(maxRequests !== undefined && { maxRequests }),
       });
-      const run = await service.run({
-        hasTime: () => hasTimeFor(ctx.budget, PROBE_MARGIN_MS, 'availability probe'),
-      });
+      const run = await service.run({ budget: ctx.budget });
       await ctx.alerts.sync(
         'link-unavailable',
         run.incidents.map((i): AlertInput => ({

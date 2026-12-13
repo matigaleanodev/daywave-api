@@ -114,7 +114,7 @@ describe('Tracks365ApiStack', () => {
     expect(routes.map((route) => route.RouteKey).sort()).toEqual([...ADMIN_ROUTE_KEYS].sort());
     for (const route of routes) {
       expect(route.AuthorizationType).toBe('AWS_IAM');
-      expect(route.RouteKey).toMatch(/^(GET|POST|PUT|DELETE) \/api\/admin\//);
+      expect(route.RouteKey).toMatch(/^(GET|POST|PUT|PATCH|DELETE) \/api\/admin\//);
       expect(route.RouteKey).not.toMatch(/proxy|\$default|ANY/);
     }
     template.hasResourceProperties('AWS::ApiGatewayV2::Api', {
@@ -148,6 +148,27 @@ describe('Tracks365ApiStack', () => {
     });
     template.hasResourceProperties('AWS::SNS::Topic', { TopicName: ALERTS_TOPIC_NAME });
     template.resourceCountIs('AWS::SNS::Subscription', 0);
+  });
+
+  it('limita la cola asíncrona de la Lambda editorial, aparte de la entrega del Scheduler', () => {
+    const template = synth();
+    template.resourceCountIs('AWS::Lambda::EventInvokeConfig', 1);
+    template.hasResourceProperties('AWS::Lambda::EventInvokeConfig', {
+      FunctionName: {
+        Ref: template.getResourceId('AWS::Lambda::Function', {
+          Properties: { FunctionName: FUNCTIONS.editorial },
+        }),
+      },
+      Qualifier: '$LATEST',
+      MaximumRetryAttempts: 0,
+      MaximumEventAgeInSeconds: 900,
+    });
+    template.hasResourceProperties('AWS::Scheduler::Schedule', {
+      Name: EDITORIAL_SCHEDULE_NAME,
+      Target: Match.objectLike({
+        RetryPolicy: { MaximumRetryAttempts: 1, MaximumEventAgeInSeconds: 900 },
+      }),
+    });
   });
 
   it('el tick editorial es horario y queda DISABLED salvo autorización', () => {

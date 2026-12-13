@@ -28,7 +28,8 @@ async function world(count: number) {
 
 // Sonda simulada: ninguna prueba llama a Spotify.
 const probeOf = (result: ProbeResult, calls: string[] = []): AvailabilityProbe => ({
-  async check(trackId) {
+  async check(trackId, scope) {
+    scope?.beforeRequest();
     calls.push(trackId);
     await new Promise((resolve) => setTimeout(resolve, 20));
     return result;
@@ -67,6 +68,28 @@ describe('banco y disponibilidad sobre DynamoDB Local', () => {
     const { entryIds } = (await w.store.get(BANK_KEY.pk, BANK_KEY.date))!.data as BankData;
     expect(entryIds).toHaveLength(7);
     expect(new Set(entryIds).size).toBe(7);
+  });
+
+  it('confirma la indisponibilidad y retira TRACK en una sola transacción', async () => {
+    const w = await world(1);
+    const entryId = await w.approved(1);
+    const date = '2027-01-04';
+    await w.service.assign(date, entryId);
+    w.clock.now = new Date('2026-12-31T10:30:00Z');
+    const service = createAvailabilityService({
+      store: w.store,
+      probe: probeOf({ kind: 'negative', reason: 'not-playable' }),
+      now: () => w.clock.now,
+    });
+    await service.run();
+    expect(await w.store.get('TRACK', date)).not.toBeNull();
+    w.clock.now = new Date('2026-12-31T11:40:00Z');
+    await service.run();
+    expect((await w.store.get('LINK', 'spotify#rec_1'))?.data).toMatchObject({
+      availability: { status: 'unavailable' },
+    });
+    expect(await w.store.get('TRACK', date)).toBeNull();
+    expect((await w.store.get('DAY', date))?.data).toMatchObject({ entryId });
   });
 
   it('reclama cada comprobación una sola vez y comparte el bloqueo por 429', async () => {

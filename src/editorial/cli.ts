@@ -23,6 +23,12 @@ import {
 } from './x-schedule.ts';
 import { availabilityReport, BANK_CLI_USAGE, runBankCommand } from './bank-cli.ts';
 import { createProtectionReader } from './weekly-close.ts';
+import {
+  editorialRequest,
+  usesEditorialApi,
+  type AdminTransport,
+} from '../admin/editorial-requests.ts';
+import { AdminRequestError } from '../admin/signed-client.ts';
 
 export const EDITORIAL_USAGE = `Uso: node scripts/editorial.ts <orden>
   propose --work=W [--recording=R] [--notes-es=T] [--notes-en=T] [--rationale=T] [--date-bound=F]
@@ -30,14 +36,15 @@ export const EDITORIAL_USAGE = `Uso: node scripts/editorial.ts <orden>
   approve <entrada> [--accept=codigo,codigo]
   reject <entrada> --reason=M
   assign <fecha> <entrada>   | replace <fecha> <entrada>
-      [--override] [--accept=...] [--exception=E-1|E-2|E-3 --exception-reason=M --evidence=E]
+      [--source-date=F --expected-source-version=N] [--override] [--accept=...] [--exception=E-1|E-2|E-3 --exception-reason=M --evidence=E]
   postpone <fecha> --reason=M [--override]
   pin <fecha> | unpin <fecha>
   veto work|artist <id> --reason=M  | unveto work|artist <id> --reason=M
-  link <grabacion> --spotify=<url o ID> [--override]   (solo registra: no llama a Spotify)
+  works [--query=T --status=S --artist=A] | work <id>  (API protegida)
+  link <grabacion> --spotify=<url o ID> [--override]   (API: --work=W --expected-version=N --expected-link-version=L)
   revalidate   (reproyecta lo programado con el catálogo actual)
   entries | show <entrada> | calendar --from=F --to=F | why <fecha>
-  history [--date=F] [--work=W] [--entry=E]
+  history [--date=F] [--work=W] [--entry=E] [--year=N]
   load --file=programacion.json [--run=R] [--accept-file=revisiones.json] [--x-notes=notas.json]
       (catálogo, importación y enlaces de la sesión 05 en --dir; no llama a Spotify)
   x-note <entrada|fecha> [--text=T] [--approve] [--expected-x-revision=N]
@@ -48,6 +55,9 @@ ${ALERTS_USAGE}
 ${BANK_CLI_USAGE}
 Opciones: --write  --reason=M  --request-id=ID  --expected-revision=N  --json
 Destino: --local [--dir=.tmp/catalog] | --dynamodb-endpoint=http://127.0.0.1:8000 | AWS_PROFILE
+API protegida: ADMIN_API_URL (salida AdminApiUrl). Para modificar un día: --expected-version=N.
+Aprobación/rechazo/corrección: --expected-revision=N. Las decisiones requieren --reason.
+Carga, reversión y mantenimiento de infraestructura usan un perfil separado con acceso a DynamoDB.
 Sin --write no se guarda nada (dry-run).`;
 
 export interface EditorialBackend {
@@ -61,10 +71,13 @@ export interface EditorialCliDependencies {
   now?: () => Date;
   /** Para pruebas y para la tabla desplegada (la compone el script). */
   backend?: (dynamodbEndpoint: string | undefined) => Promise<EditorialBackend>;
+  remote?: AdminTransport;
 }
 
 const options = {
   work: { type: 'string' },
+  query: { type: 'string' },
+  artist: { type: 'string' },
   recording: { type: 'string' },
   'notes-es': { type: 'string' },
   'notes-en': { type: 'string' },
@@ -84,6 +97,12 @@ const options = {
   reason: { type: 'string' },
   'request-id': { type: 'string' },
   'expected-revision': { type: 'string' },
+  'expected-version': { type: 'string' },
+  'expected-link-version': { type: 'string' },
+  year: { type: 'string' },
+  'expected-entry-id': { type: 'string' },
+  'source-date': { type: 'string' },
+  'expected-source-version': { type: 'string' },
   json: { type: 'boolean', default: false },
   write: { type: 'boolean', default: false },
   local: { type: 'boolean', default: false },
@@ -99,6 +118,10 @@ const options = {
   level: { type: 'string' },
   status: { type: 'string' },
 } as const;
+
+export type EditorialCliValues = ReturnType<
+  typeof parseArgs<{ options: typeof options }>
+>['values'];
 
 class UsageError extends Error {}
 
@@ -157,6 +180,22 @@ export async function runEditorialCli(
       return value;
     };
 
+    if (
+      dependencies.remote &&
+      !values.local &&
+      !values['dynamodb-endpoint'] &&
+      usesEditorialApi(name, first)
+    ) {
+      if (!env.AWS_PROFILE) throw new UsageError('Indicar un AWS_PROFILE autorizado');
+      const request = editorialRequest([name, first, second], values);
+      const response = await dependencies.remote(request);
+      if (!values.json && name === 'x-text')
+        log(renderXPost((response as { data: XPostView }).data));
+      else if (!values.json && name === 'x-next')
+        log(renderXNext((response as { data: XSchedule }).data));
+      else log(JSON.stringify(response, null, 2));
+      return 0;
+    }
     let backend: EditorialBackend;
     let persist = async () => {};
     if (values.local) {
@@ -258,7 +297,7 @@ export async function runEditorialCli(
           command,
         );
       },
-      'x-text': () => service.xPost(need(first, 'la fecha')),
+      'x-text': () => service.xPost(need(first ?? values.date, 'la fecha')),
       'x-next': async () =>
         withProtection(
           await service.xNext({
@@ -271,6 +310,7 @@ export async function runEditorialCli(
       availability: () => availabilityReport({ ...backend, ...(now && { now }) }),
       history: () =>
         service.history({
+          ...(values.year !== undefined && { year: integer(values.year, '--year') }),
           ...(values.date !== undefined && { date: values.date }),
           ...(values.work !== undefined && { workId: values.work }),
           ...(values.entry !== undefined && { entryId: values.entry }),
@@ -358,6 +398,11 @@ export async function runEditorialCli(
     else print(result, log);
     return 0;
   } catch (error) {
+    if (error instanceof AdminRequestError) {
+      log(JSON.stringify(error.body, null, 2));
+      if (error.status === 409 && error.code === 'VERSION_CONFLICT') return 3;
+      return [409, 410, 422, 423].includes(error.status) ? 2 : 1;
+    }
     if (error instanceof EditorialError) {
       log(`${error.code}: ${error.message}`);
       if (error.evaluation) printEvaluation(error.evaluation, log);

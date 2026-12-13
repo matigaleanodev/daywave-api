@@ -1,10 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { InMemoryPlaylistState } from '../../src/playlist/state.ts';
-import { LOCK_TTL_MS, syncPlaylists, type SyncDependencies } from '../../src/playlist/sync.ts';
-import {
-  AmbiguousSpotifyWriteError,
-  type SpotifyPlaylistClient,
-} from '../../src/spotify/playlist-client.ts';
+import { syncPlaylists, type SyncDependencies } from '../../src/playlist/sync.ts';
+import type { SpotifyPlaylistClient } from '../../src/spotify/playlist-client.ts';
 import { InMemoryTrackRepository } from '../../src/tracks/in-memory-repository.ts';
 import type { DailyTrack } from '../../src/tracks/types.ts';
 import { preparedTrack, spotifyId } from '../support/music.ts';
@@ -76,6 +73,27 @@ const base = [day('2027-01-01', 1), day('2027-01-02', 2), day('2027-01-03', 3)];
 const relinked = [base[0]!, day('2027-01-02', 22), base[2]!];
 
 describe('corrección de enlaces en la playlist', () => {
+  it('conserva la copia única reinsertada manualmente y registra la incidencia', async () => {
+    const ctx = setup(base);
+    await syncPlaylists(ctx.deps);
+    const withoutOriginal = (ctx.lists.get(PL) ?? []).filter((id) => id !== spotifyId(2));
+    ctx.lists.set(PL, [...withoutOriginal, spotifyId(2)]);
+
+    const first = await syncPlaylists(ctx.withTracks(relinked));
+    expect(ctx.spies.removeTracks).not.toHaveBeenCalled();
+    expect(ctx.lists.get(PL)).toContain(spotifyId(2));
+    expect(first.years[0]?.keptPrevious).toEqual([
+      { date: '2027-01-02', reason: 'unverified-occurrence' },
+    ]);
+    expect((await ctx.entry('2027-01-02'))?.leftovers).toEqual([
+      { spotifyTrackId: spotifyId(2), origin: 'added' },
+    ]);
+
+    await syncPlaylists(ctx.withTracks(relinked));
+    expect(ctx.spies.removeTracks).not.toHaveBeenCalled();
+    expect(ctx.spies.addTracks).toHaveBeenCalledTimes(2);
+  });
+
   it('registra el origen: lo que agrega Daywave queda como added', async () => {
     const ctx = setup(base);
     await syncPlaylists(ctx.deps);
@@ -85,26 +103,33 @@ describe('corrección de enlaces en la playlist', () => {
     });
   });
 
-  it('quita el ID que Daywave agregó y pone el nuevo en su lugar, sin tocar lo manual', async () => {
+  it('agrega el enlace nuevo y conserva el ID anterior y los manuales', async () => {
     const ctx = setup(base);
     await syncPlaylists(ctx.deps);
     ctx.lists.set(PL, [...(ctx.lists.get(PL) ?? []), MANUAL, null]);
 
     const report = await syncPlaylists(ctx.withTracks(relinked));
 
-    expect(ctx.lists.get(PL)).toEqual([spotifyId(1), spotifyId(22), spotifyId(3), MANUAL, null]);
-    expect(ctx.spies.removeTracks).toHaveBeenCalledTimes(1);
-    expect(ctx.spies.removeTracks).toHaveBeenCalledWith(PL, [spotifyId(2)], expect.any(Function));
+    expect(ctx.lists.get(PL)).toEqual([
+      spotifyId(1),
+      spotifyId(22),
+      spotifyId(2),
+      spotifyId(3),
+      MANUAL,
+      null,
+    ]);
+    expect(ctx.spies.removeTracks).not.toHaveBeenCalled();
     expect(report.years[0]).toMatchObject({
       added: ['2027-01-02'],
       relinked: ['2027-01-02'],
-      keptPrevious: [],
+      keptPrevious: [{ date: '2027-01-02', reason: 'unverified-occurrence' }],
     });
     expect(await ctx.entry('2027-01-02')).toEqual({
       date: '2027-01-02',
       spotifyTrackId: spotifyId(22),
       syncedAt: expect.any(String) as string,
       origin: 'added',
+      leftovers: [{ spotifyTrackId: spotifyId(2), origin: 'added' }],
     });
   });
 
@@ -134,7 +159,7 @@ describe('corrección de enlaces en la playlist', () => {
     expect(ctx.spies.removeTracks).not.toHaveBeenCalled();
     expect(ctx.lists.get(PL)?.filter((item) => item === spotifyId(2))).toHaveLength(2);
     expect(report.years[0]).toMatchObject({
-      keptPrevious: [{ date: '2027-01-02', reason: 'duplicated' }],
+      keptPrevious: [{ date: '2027-01-02', reason: 'unverified-occurrence' }],
     });
     expect((await ctx.entry('2027-01-02'))?.leftovers).toEqual([
       { spotifyTrackId: spotifyId(2), origin: 'added' },
@@ -150,7 +175,10 @@ describe('corrección de enlaces en la playlist', () => {
 
     const again = await syncPlaylists(ctx.withTracks(relinked));
 
-    expect(again.years).toEqual([]);
+    expect(again.years[0]).toMatchObject({
+      relinked: [],
+      keptPrevious: [{ date: '2027-01-02', reason: 'unverified-occurrence' }],
+    });
     expect(ctx.spies.addTracks).not.toHaveBeenCalled();
     expect(ctx.spies.removeTracks).not.toHaveBeenCalled();
   });
@@ -221,9 +249,11 @@ describe('corrección de enlaces en la playlist', () => {
 
       const report = await syncPlaylists(ctx.withTracks(swapped));
 
-      expect(ctx.spies.removeTracks).toHaveBeenCalledWith(PL, [spotifyId(3)], expect.any(Function));
-      expect(ctx.lists.get(PL)).toEqual([spotifyId(1), spotifyId(22), spotifyId(2)]);
-      expect(report.years[0]?.keptPrevious).toEqual([]);
+      expect(ctx.spies.removeTracks).not.toHaveBeenCalled();
+      expect(ctx.lists.get(PL)).toEqual([spotifyId(1), spotifyId(22), spotifyId(2), spotifyId(3)]);
+      expect(report.years[0]?.keptPrevious).toEqual([
+        { date: '2027-01-03', reason: 'unverified-occurrence' },
+      ]);
       expect((await ctx.entry('2027-01-02'))?.leftovers).toBeUndefined();
       expect(report.years[0]?.relinked).toEqual(['2027-01-03']);
     });
@@ -245,51 +275,23 @@ describe('corrección de enlaces en la playlist', () => {
   });
 
   describe('recuperación', () => {
-    it('agregó el nuevo pero falló al quitar el viejo: el reintento solo quita, sin duplicar', async () => {
+    it('recupera una alta aplicada antes de fallar el registro sin duplicarla ni borrar el ID anterior', async () => {
       const ctx = setup(base);
       await syncPlaylists(ctx.deps);
-      ctx.spies.removeTracks.mockRejectedValueOnce(new Error('spotify down'));
+      vi.spyOn(ctx.state, 'markSynced').mockRejectedValueOnce(new Error('save failed'));
 
-      await expect(syncPlaylists(ctx.withTracks(relinked))).rejects.toThrow('spotify down');
-      expect(ctx.lists.get(PL)).toEqual([spotifyId(1), spotifyId(22), spotifyId(2), spotifyId(3)]);
+      await expect(syncPlaylists(ctx.withTracks(relinked))).rejects.toThrow('save failed');
+      expect(ctx.lists.get(PL)).toContain(spotifyId(22));
       expect(await ctx.entry('2027-01-02')).toMatchObject({ spotifyTrackId: spotifyId(2) });
 
-      ctx.spies.addTracks.mockClear();
-      const retry = await syncPlaylists(ctx.withTracks(relinked));
-
-      expect(ctx.spies.addTracks).not.toHaveBeenCalled();
-      expect(ctx.lists.get(PL)).toEqual([spotifyId(1), spotifyId(22), spotifyId(3)]);
-      expect(retry.years[0]?.relinked).toEqual(['2027-01-02']);
-      expect(await ctx.entry('2027-01-02')).toMatchObject({ spotifyTrackId: spotifyId(22) });
-    });
-
-    it('un borrado ambiguo conserva el candado; al vencer, relee y no vuelve a borrar', async () => {
-      const ctx = setup(base);
-      await syncPlaylists(ctx.deps);
-      ctx.spies.removeTracks.mockImplementationOnce((id: string, ids: readonly string[]) => {
-        // Spotify lo aplicó pero la respuesta se perdió.
-        ctx.lists.set(
-          id,
-          (ctx.lists.get(id) ?? []).filter((item) => item === null || !ids.includes(item)),
-        );
-        return Promise.reject(
-          new AmbiguousSpotifyWriteError('Spotify remove playlist items', null),
-        );
+      await syncPlaylists(ctx.withTracks(relinked));
+      expect(ctx.spies.addTracks).toHaveBeenCalledTimes(2);
+      expect(ctx.spies.removeTracks).not.toHaveBeenCalled();
+      expect(await ctx.entry('2027-01-02')).toMatchObject({
+        spotifyTrackId: spotifyId(22),
+        origin: 'adopted',
+        leftovers: [{ spotifyTrackId: spotifyId(2), origin: 'added' }],
       });
-
-      await expect(syncPlaylists(ctx.withTracks(relinked))).rejects.toBeInstanceOf(
-        AmbiguousSpotifyWriteError,
-      );
-      const locked = await syncPlaylists(ctx.withTracks(relinked));
-      expect(locked.skippedLocked).toEqual([2027]);
-
-      ctx.clock.now = new Date(Date.parse(NOW) + LOCK_TTL_MS + 1);
-      const after = await syncPlaylists(ctx.withTracks(relinked));
-
-      expect(ctx.spies.removeTracks).toHaveBeenCalledTimes(1);
-      expect(after.years).toEqual([]);
-      expect(ctx.lists.get(PL)).toEqual([spotifyId(1), spotifyId(22), spotifyId(3)]);
-      expect(await ctx.entry('2027-01-02')).toMatchObject({ spotifyTrackId: spotifyId(22) });
     });
 
     it('el dry-run informa la corrección sin escribir', async () => {

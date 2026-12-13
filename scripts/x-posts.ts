@@ -1,4 +1,6 @@
 import { parseArgs } from 'node:util';
+import { editorialApiTransport } from '../src/admin/cli-transport.ts';
+import { runEditorialCli } from '../src/editorial/cli.ts';
 import { REGION, SSM_PREFIX, TABLE_NAME } from '../infra/delivery.ts';
 import { createXPostDependencies } from '../src/jobs/x-post-dependencies.ts';
 import { getEditorialDate, isIsoDate } from '../src/shared/dates.ts';
@@ -7,12 +9,14 @@ import { previewXEdition, publishXEdition } from '../src/x-posts/publish.ts';
 import { reconcileXEdition } from '../src/x-posts/reconcile.ts';
 import { XRequestError } from '../src/x-posts/x-client.ts';
 
-const { positionals, values } = parseArgs({
-  allowPositionals: true,
-  options: { date: { type: 'string' }, write: { type: 'boolean', default: false } },
-});
+const editorialCommands = { text: 'x-text', next: 'x-next', note: 'x-note' } as const;
+const [first, ...args] = process.argv.slice(2);
 
-async function run() {
+async function runLegacy() {
+  const { positionals, values } = parseArgs({
+    allowPositionals: true,
+    options: { date: { type: 'string' }, write: { type: 'boolean', default: false } },
+  });
   const [command] = positionals;
   if (
     positionals.length !== 1 ||
@@ -20,7 +24,7 @@ async function run() {
     !['status', 'verify-identity', 'reconcile', 'publish', 'delete'].includes(command)
   ) {
     throw new Error(
-      'Usage: node scripts/x-posts.ts <status|verify-identity|reconcile|publish|delete> [--date=YYYY-MM-DD] [--write]',
+      'Usage: node scripts/x-posts.ts <text|next|note|status|verify-identity|reconcile|publish|delete> [--date=YYYY-MM-DD] [--write]',
     );
   }
   if (!process.env.AWS_PROFILE) throw new Error('Set AWS_PROFILE to an authorized profile');
@@ -68,7 +72,16 @@ async function run() {
 }
 
 try {
-  console.log(JSON.stringify(await run(), null, 2));
+  if (first && Object.hasOwn(editorialCommands, first)) {
+    const command = editorialCommands[first as keyof typeof editorialCommands];
+    process.exitCode = await runEditorialCli([command, ...args], {
+      env: process.env,
+      log: console.log,
+      remote: editorialApiTransport(process.env, REGION),
+    });
+  } else {
+    console.log(JSON.stringify(await runLegacy(), null, 2));
+  }
 } catch (error) {
   const message =
     error instanceof XRequestError

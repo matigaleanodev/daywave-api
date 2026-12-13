@@ -99,13 +99,19 @@ describe('paso de cierre semanal', () => {
     expect(first).toMatchObject({ status: 'ok', counts: expect.objectContaining({ closed: 1 }) });
     expect(await closes(w.store)).toEqual(['CLOSE#2027-02-08']);
     // 8/2 desde el banco y 10/2 desde el catálogo (una aprobada libre).
-    expect(ctx.sink.raised.filter((k) => k.startsWith('contingency-applied'))).toHaveLength(2);
-    expect(ctx.sink.raised.filter((k) => k.startsWith('x-post-changed'))).toHaveLength(2);
+    expect(
+      (await w.store.list('ALERT')).filter((a) => a.date.startsWith('contingency-applied')),
+    ).toHaveLength(2);
+    expect(
+      (await w.store.list('ALERT')).filter((a) => a.date.startsWith('x-post-changed')),
+    ).toHaveLength(2);
     // Ticks siguientes: no repite el cierre ni los avisos.
     const again = await w.steps.close.run(ctx);
     expect(again.counts?.closed).toBe(0);
     expect(await closes(w.store)).toEqual(['CLOSE#2027-02-08']);
-    expect(ctx.sink.raised.filter((k) => k.startsWith('contingency-applied'))).toHaveLength(2);
+    expect(
+      (await w.store.list('ALERT')).filter((a) => a.date.startsWith('contingency-applied')),
+    ).toHaveLength(2);
     const events = await w.service.history();
     expect(events.filter((e) => e.action === 'closed')).toHaveLength(1);
   });

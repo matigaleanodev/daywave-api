@@ -1,8 +1,8 @@
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
 import type { Command } from '../editorial/service.ts';
-import type { EditorialException } from '../editorial/types.ts';
+import type { EditorialException, Notes } from '../editorial/types.ts';
 import { isIsoDate, type IsoDate } from '../shared/dates.ts';
-import { AdminError, invalidBody, invalidPath, invalidQuery } from './errors.ts';
+import { AdminError, forbidden, invalidBody, invalidPath, invalidQuery } from './errors.ts';
 
 /** Una orden es un objeto JSON chico: nada justifica cuerpos grandes en esta API. */
 export const MAX_BODY_BYTES = 16 * 1024;
@@ -17,6 +17,8 @@ type Spec =
   | { kind: 'integer'; min: number; max: number; required?: boolean }
   | { kind: 'ids'; maxItems: number; required?: boolean }
   | { kind: 'exception'; required?: boolean }
+  | { kind: 'notes'; required?: boolean }
+  | { kind: 'source'; required?: boolean }
   | { kind: 'nullableId'; required?: boolean };
 
 type ValueOf<S extends Spec> = S extends { kind: 'string' }
@@ -31,7 +33,11 @@ type ValueOf<S extends Spec> = S extends { kind: 'string' }
           ? EditorialException
           : S extends { kind: 'nullableId' }
             ? string | null
-            : never;
+            : S extends { kind: 'notes' }
+              ? Notes
+              : S extends { kind: 'source' }
+                ? { date: IsoDate; version: number }
+                : never;
 
 export type Parsed<T extends Record<string, Spec>> = {
   [K in keyof T]: T[K] extends { required: true } ? ValueOf<T[K]> : ValueOf<T[K]> | undefined;
@@ -43,6 +49,17 @@ export const COMMAND_FIELDS = {
   reason: { kind: 'string', max: 500 },
   dryRun: { kind: 'boolean' },
 } as const satisfies Record<string, Spec>;
+
+export const DECISION_FIELDS = {
+  ...COMMAND_FIELDS,
+  reason: { ...COMMAND_FIELDS.reason, required: true },
+} as const satisfies Record<string, Spec>;
+export const VERSION_FIELD = {
+  kind: 'integer',
+  min: 0,
+  max: Number.MAX_SAFE_INTEGER,
+  required: true,
+} as const satisfies Spec;
 
 export const ID_FIELD = { kind: 'string', max: 100, pattern: ID } as const satisfies Spec;
 
@@ -79,6 +96,20 @@ function check(name: string, spec: Spec, value: unknown): unknown {
     }
     case 'nullableId':
       return value === null ? null : check(name, ID_FIELD, value);
+    case 'source': {
+      const source = readObject(name, value, {
+        date: { kind: 'string', max: 10, required: true },
+        version: VERSION_FIELD,
+      });
+      if (!isIsoDate(source.date))
+        throw invalidBody(`${name}.date must be a date in YYYY-MM-DD format`);
+      return source;
+    }
+    case 'notes':
+      return readObject(name, value, {
+        es: { kind: 'string', max: 2000 },
+        en: { kind: 'string', max: 2000 },
+      });
     case 'exception': {
       const fields = readObject(name, value, {
         kind: { kind: 'string', max: 3, required: true },
@@ -116,10 +147,7 @@ function readObject<const T extends Record<string, Spec>>(
 }
 
 /** Cuerpo JSON estricto: tipo de contenido, tamaño, objeto plano y sin campos desconocidos. */
-export function readBody<const T extends Record<string, Spec>>(
-  event: APIGatewayProxyEventV2,
-  specs: T,
-): Parsed<T> {
+export function readJsonBody(event: APIGatewayProxyEventV2): unknown {
   const type = event.headers?.['content-type'] ?? '';
   if (!/^application\/json\s*(;|$)/i.test(type)) {
     throw new AdminError('UNSUPPORTED_MEDIA_TYPE', 415, 'content-type must be application/json');
@@ -129,13 +157,18 @@ export function readBody<const T extends Record<string, Spec>>(
   if (bytes.length > MAX_BODY_BYTES) {
     throw new AdminError('PAYLOAD_TOO_LARGE', 413, `body exceeds ${MAX_BODY_BYTES} bytes`);
   }
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(bytes.toString('utf8'));
+    return JSON.parse(bytes.toString('utf8')) as unknown;
   } catch {
     throw invalidBody('body must be valid JSON');
   }
-  return readObject('body', parsed, specs);
+}
+
+export function readBody<const T extends Record<string, Spec>>(
+  event: APIGatewayProxyEventV2,
+  specs: T,
+): Parsed<T> {
+  return readObject('body', readJsonBody(event), specs);
 }
 
 /** Solo los parámetros de consulta conocidos; cualquier otro es un error, no se ignora. */
@@ -216,11 +249,24 @@ export function pathChoice<const T extends string>(
   return value as T;
 }
 
-/** Toda orden de la API la da Mati: solo su identidad puede invocarla (IAM). */
-export function commandOf(body: Parsed<typeof COMMAND_FIELDS>): Command {
+interface IamContext {
+  accountId?: string;
+  userArn?: string;
+}
+
+export const iamOf = (event: APIGatewayProxyEventV2): IamContext | undefined =>
+  (event.requestContext as { authorizer?: { iam?: IamContext } } | undefined)?.authorizer?.iam;
+
+export function commandOf(
+  event: APIGatewayProxyEventV2,
+  body: Parsed<typeof COMMAND_FIELDS>,
+): Command {
+  const principal = iamOf(event)?.userArn;
+  if (!principal) throw forbidden();
   return {
     requestId: body.requestId,
     actor: 'mati',
+    principal,
     ...(body.reason !== undefined && { reason: body.reason }),
     ...(body.dryRun !== undefined && { dryRun: body.dryRun }),
   };

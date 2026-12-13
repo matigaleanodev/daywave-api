@@ -1,4 +1,5 @@
 import type { APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
+import type { Evaluation } from '../editorial/types.ts';
 
 /** Respuestas de operación: nunca se guardan en caches ni se interpretan como otro tipo. */
 export function adminResponse(
@@ -16,4 +17,14 @@ export function adminResponse(
     },
     body: JSON.stringify(body),
   };
+}
+
+export function adminEvaluation({
+  blocking,
+  review,
+  warnings,
+  exceptionsUsed,
+  rulesVersion,
+}: Evaluation) {
+  return { blocking, review, warnings, exceptionsUsed, rulesVersion };
 }

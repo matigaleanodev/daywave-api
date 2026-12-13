@@ -202,6 +202,14 @@ export class Tracks365ApiStack extends Stack {
       logGroup: this.logGroup('EditorialLogs', FUNCTIONS.editorial),
     });
 
+    // Los fallos se recuperan con estado persistente en el próximo tick horario.
+    new lambda.CfnEventInvokeConfig(this, 'EditorialAsyncConfig', {
+      functionName: editorialFunction.functionName,
+      qualifier: '$LATEST',
+      maximumEventAgeInSeconds: 900,
+      maximumRetryAttempts: 0,
+    });
+
     // API protegida: otra API HTTP para que el CORS de la pública no la alcance (en HTTP API el
     // CORS es de toda la API) y con su propio throttle. Todas las rutas exigen SigV4: solo una
     // identidad con execute-api:Invoke sobre ellas (el perfil de Mati) puede llamarlas.

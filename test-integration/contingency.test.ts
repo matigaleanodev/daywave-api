@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DynamoCatalogRepository } from '../src/catalog/dynamo-repository.ts';
 import type { CatalogRepository } from '../src/catalog/repository.ts';
+import { createAlertService } from '../src/editorial/alerts.ts';
 import { createContingency } from '../src/editorial/contingency.ts';
 import { DynamoEditorialStore } from '../src/editorial/dynamo-store.ts';
 import type { EditorialStore } from '../src/editorial/store.ts';
@@ -62,7 +63,7 @@ describe('cierre semanal y contingencia sobre DynamoDB Local', () => {
     await setCloseConfig(store, { weekday: 0, time: '05:00' }, AFTER_CLOSE, 'prueba');
     const status = await protectionStatus({ store, now: AFTER_CLOSE });
     expect(status.config).toEqual({ ...DEFAULT_CLOSE_CONFIG, weekday: 0, time: '05:00' });
-    expect(status.protectedThrough).toBe('2027-02-07');
+    expect(status.protectedThrough).toBe('2027-02-14');
   });
 
   it('reemplaza desde el banco en la misma transacción y es idempotente', async () => {
@@ -71,11 +72,64 @@ describe('cierre semanal y contingencia sobre DynamoDB Local', () => {
     await setBank(w.store, [w.ids[1]!, w.ids[2]!]);
     await w.service.setVeto('work', 'wrk_1', true, { reason: 'prueba' });
     w.clock.now = AFTER_CLOSE;
+    const transact = w.store.transact.bind(w.store);
+    let interrupted = false;
+    w.store.transact = (writes) => {
+      const alertCount = writes.filter(
+        (write) => write.type === 'put' && write.item.pk === 'ALERT',
+      ).length;
+      const updatesDay = writes.some((write) => write.type === 'put' && write.item.pk === 'DAY');
+      if (!interrupted && updatesDay) {
+        expect(alertCount).toBe(2);
+        interrupted = true;
+        return Promise.reject(new Error('corte simulado antes del commit'));
+      }
+      return transact(writes);
+    };
+    await expect(w.contingency().resolve(FIRM)).rejects.toThrow('corte simulado');
+    expect((await w.store.get('DAY', FIRM))?.data).toMatchObject({ entryId: w.ids[0] });
+    expect(await w.store.list('ALERT')).toEqual([]);
     const outcome = await w.contingency().resolve(FIRM);
     expect(outcome).toMatchObject({ action: 'replaced', step: 2, to: w.ids[1] });
     expect((await w.store.get('BANK', 'current'))?.data).toEqual({ entryIds: [w.ids[2]] });
     expect(await w.contingency().resolve(FIRM)).toMatchObject({ action: 'kept' });
     expect((await w.store.list('CLAIM')).map((c) => c.date)).toEqual(['work#2027#wrk_2']);
+    const alerts = createAlertService({ store: w.store, now: () => w.clock.now });
+    expect((await alerts.list()).map((alert) => alert.key)).toEqual([
+      `contingency-applied#${FIRM}#${outcome.requestId}`,
+      `x-post-changed#${FIRM}#${outcome.requestId}`,
+    ]);
+    const messages: string[] = [];
+    const notifier = {
+      publish: async ({ body }: { body: string }) => {
+        messages.push(body);
+      },
+    };
+    expect(await alerts.flush(notifier)).toEqual({ status: 'sent', alerts: 2 });
+    expect(await alerts.flush(notifier)).toEqual({ status: 'idle', alerts: 0 });
+    expect(messages).toHaveLength(1);
+  });
+
+  it('rechaza una reserva ocupada después de leerla y conserva la fecha del operador', async () => {
+    const w = await world(3);
+    const [original, first, next] = w.ids as [string, string, string];
+    await w.service.assign(FIRM, original);
+    await setBank(w.store, [first, next]);
+    await w.service.setVeto('work', 'wrk_1', true, { reason: 'prueba' });
+    w.clock.now = AFTER_CLOSE;
+    const transact = w.store.transact.bind(w.store);
+    let ran = false;
+    w.store.transact = async (writes) => {
+      if (!ran && writes.some((write) => write.type === 'put' && write.item.pk === 'ALERT')) {
+        ran = true;
+        await w.service.assign('2027-02-15', first);
+      }
+      return transact(writes);
+    };
+    expect(await w.contingency().resolve(FIRM)).toMatchObject({ action: 'replaced', to: next });
+    expect((await w.store.get('DAY', '2027-02-15'))?.data).toMatchObject({ entryId: first });
+    expect((await w.store.get('DAY', FIRM))?.data).toMatchObject({ entryId: next });
+    expect(await w.store.list('ALERT')).toHaveLength(2);
   });
 
   it('dos contingencias simultáneas sobre la misma fecha no duplican ni pierden reservas', async () => {

@@ -65,7 +65,7 @@ describe('Lambda del tick editorial', () => {
     const handler = createEditorialHandler(deps(active, [failing], publish), (r) =>
       records.push(r),
     );
-    await expect(handler(undefined, context)).rejects.toThrow(/^Editorial tick failed$/);
+    await expect(handler(undefined, context)).resolves.toMatchObject({ status: 'failed' });
     expect(publish).toHaveBeenCalledOnce();
     expect(JSON.stringify(records)).not.toContain('Título');
   });
@@ -154,6 +154,30 @@ describe('Lambda del tick editorial', () => {
         () => {},
       ),
     ).toThrow('Missing editorial tick configuration');
+  });
+
+  it('reserva tiempo antes de leer las credenciales de Spotify y limita la lectura', async () => {
+    const reads: AbortSignal[] = [];
+    const parameters = {
+      async getMany(names: readonly string[], signal?: AbortSignal) {
+        if (signal) reads.push(signal);
+        return new Map(names.map((name) => [name, 'synthetic']));
+      },
+      put: () => Promise.reject(new Error('no')),
+    };
+    const tokens = lazySpotifyTokens({
+      parameters,
+      prefix: '/tracks365',
+      create: () => ({ getAccessToken: () => Promise.resolve('token') }),
+    });
+    const short = createTimeBudget({ deadlineMs: 34_000, reserveMs: 30_000, now: () => 0 });
+    await expect(tokens.getAccessToken({ budget: short })).rejects.toMatchObject({
+      name: 'TimeBudgetExhaustedError',
+    });
+    expect(reads).toHaveLength(0);
+    const enough = createTimeBudget({ deadlineMs: 45_000, reserveMs: 30_000, now: () => 0 });
+    expect(await tokens.getAccessToken({ budget: enough })).toBe('token');
+    expect(reads).toHaveLength(1);
   });
 
   it('las credenciales de Spotify se leen recién al primer token, y se reintenta si fallan', async () => {

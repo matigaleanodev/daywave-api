@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   ALERT_PARTITION,
   createAlertService,
@@ -81,7 +81,7 @@ describe('identidad y deduplicación', () => {
       await alerts.flush(notifier);
     }
     expect(sent).toHaveLength(1);
-    expect((await store.get(ALERT_PARTITION, 'schedule-gap#2027-01-09'))?.version).toBe(2);
+    expect((await store.get(ALERT_PARTITION, 'schedule-gap#2027-01-09'))?.version).toBe(3);
   });
 
   it('un cambio de detalle se guarda sin reavisar; un cambio de nivel o resumen reavisa', async () => {
@@ -306,6 +306,46 @@ describe('avisos por SNS', () => {
     expect(await alerts.get('schedule-gap#2027-01-09')).toMatchObject({
       notification: { pending: false, attempts: 0, count: 1 },
     });
+  });
+
+  it('agota un máximo de cinco intentos y conserva la incidencia para revisión', async () => {
+    const { alerts, time } = setup();
+    await alerts.raise(gap('2027-01-09'));
+    const publish = vi.fn().mockRejectedValue(new Error('transitorio'));
+    for (let i = 0; i < 5; i += 1) {
+      expect((await alerts.flush({ publish })).status).toBe('failed');
+      time.advance(HOUR);
+    }
+    expect(await alerts.flush({ publish })).toEqual({ status: 'idle', alerts: 0 });
+    expect(publish).toHaveBeenCalledTimes(5);
+    expect(await alerts.get('schedule-gap#2027-01-09')).toMatchObject({
+      status: 'open',
+      notification: { pending: true, attempts: 5, exhausted: true },
+    });
+  });
+
+  it('registra el intento antes de publicar y recupera una entrega de resultado ambiguo', async () => {
+    const { alerts, time, store } = setup();
+    await alerts.raise(gap('2027-01-09'));
+    const transact = store.transact.bind(store);
+    let failed = false;
+    const publish = vi.fn().mockImplementationOnce(async () => {
+      expect(await alerts.get('schedule-gap#2027-01-09')).toMatchObject({
+        notification: { pending: true, attempts: 1, inFlight: { id: expect.any(String) } },
+      });
+      store.transact = (writes) => {
+        if (!failed) {
+          failed = true;
+          return Promise.reject(new Error('desconexión posterior a SNS'));
+        }
+        return transact(writes);
+      };
+    });
+    await expect(alerts.flush({ publish })).rejects.toThrow('desconexión posterior a SNS');
+    expect(await alerts.flush({ publish })).toEqual({ status: 'idle', alerts: 0 });
+    time.advance(HOUR);
+    expect(await alerts.flush({ publish })).toEqual({ status: 'sent', alerts: 1 });
+    expect(publish).toHaveBeenCalledTimes(2);
   });
 
   it('si la incidencia cambia mientras se avisaba, el cambio queda pendiente', async () => {

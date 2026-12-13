@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createAlertService } from '../../src/editorial/alerts.ts';
 import { createContingency, firstOpenDate } from '../../src/editorial/contingency.ts';
 import type { EditorialStore } from '../../src/editorial/store.ts';
 import type { Entry } from '../../src/editorial/types.ts';
@@ -300,6 +301,119 @@ describe('contingencia editorial', () => {
     const used = (await dayOf(w.store, FIRM))!.entryId!;
     expect(remaining).not.toContain(used);
     expect((await entry(w.store, remaining[0] ?? used)).date ?? FIRM).toBe(FIRM);
+  });
+
+  it('reevalúa si el operador asignó una reserva inmediatamente antes de la escritura', async () => {
+    const w = await setup(3);
+    const [original, first, second] = w.ids as [string, string, string];
+    await w.service.assign(FIRM, original);
+    await w.service.setVeto('work', 'wrk_1', true, { reason: 'prueba' });
+    await setBank(w.store, [first, second]);
+    w.clock.now = AFTER_CLOSE;
+    const service = {
+      ...w.service,
+      assign: async (...args: Parameters<typeof w.service.assign>) => {
+        if (args[1] === first && !args[3]?.dryRun) await w.service.assign('2027-02-15', first);
+        return w.service.assign(...args);
+      },
+    };
+    const contingency = createContingency({ ...w, service, now: () => w.clock.now });
+    expect(await contingency.resolve(FIRM)).toMatchObject({ action: 'replaced', to: second });
+    expect((await dayOf(w.store, '2027-02-15'))?.entryId).toBe(first);
+  });
+
+  it('impide la sustitución si cruza el umbral antes de la transacción, incluso sin TRACK', async () => {
+    const w = await setup(2);
+    await w.service.assign(FIRM, w.ids[0]!);
+    await w.service.setVeto('work', 'wrk_1', true, { reason: 'prueba' });
+    expect(await w.store.get('TRACK', FIRM)).toBeNull();
+    await setBank(w.store, [w.ids[1]!]);
+    w.clock.now = new Date('2027-02-09T09:59:59Z');
+    const get = w.store.get.bind(w.store);
+    w.store.get = async (pk, key) => {
+      const item = await get(pk, key);
+      if (pk.startsWith('EVENT#') && key.startsWith('2027-02-09T09:59:59.'))
+        w.clock.now = new Date('2027-02-09T10:00:00Z');
+      return item;
+    };
+    expect(await w.contingency.resolve(FIRM)).toMatchObject({ action: 'none' });
+    expect((await dayOf(w.store, FIRM))?.entryId).toBe(w.ids[0]);
+    expect(await w.store.get('TRACK', FIRM)).toBeNull();
+  });
+
+  it('guarda ambos avisos con la sustitución y los recupera tras un nuevo tick', async () => {
+    const w = await setup(2);
+    await w.service.assign(FIRM, w.ids[0]!);
+    await w.service.setVeto('work', 'wrk_1', true, { reason: 'prueba' });
+    await setBank(w.store, [w.ids[1]!]);
+    w.clock.now = AFTER_CLOSE;
+    expect(await w.contingency.resolve(FIRM)).toMatchObject({ action: 'replaced' });
+    // Simula una caída antes del paso de avisos: la próxima evaluación ya da válida.
+    expect(await w.contingency.resolve(FIRM)).toMatchObject({ action: 'kept' });
+    const alerts = createAlertService({ store: w.store });
+    const messages: string[] = [];
+    const notifier = {
+      publish: async ({ body }: { body: string }) => {
+        messages.push(body);
+      },
+    };
+    expect(await alerts.flush(notifier)).toEqual({ status: 'sent', alerts: 2 });
+    expect(messages[0]).toContain('x-post-changed');
+    expect(messages[0]).toContain('contingency-applied');
+    expect(await alerts.flush(notifier)).toEqual({ status: 'idle', alerts: 0 });
+  });
+
+  it('retira una proyección confirmada indisponible sin alternativa antes de publicar', async () => {
+    const w = await setup(1);
+    await w.service.assign(FIRM, w.ids[0]!);
+    w.clock.now = AFTER_CLOSE;
+    await setAvailability(w.store, 'rec_1', 'unknown');
+    expect(await w.contingency.resolve(FIRM)).toMatchObject({ action: 'kept' });
+    expect(await w.store.get('TRACK', FIRM)).not.toBeNull();
+    await setAvailability(w.store, 'rec_1', 'unavailable');
+    expect(await w.contingency.resolve(FIRM)).toMatchObject({ action: 'none', step: 4 });
+    expect(await w.store.get('TRACK', FIRM)).toBeNull();
+    expect((await dayOf(w.store, FIRM))?.entryId).toBe(w.ids[0]);
+  });
+
+  it('restaura la misma edición si se confirma su recuperación antes de publicar', async () => {
+    const w = await setup(1);
+    await w.service.assign(FIRM, w.ids[0]!);
+    w.clock.now = AFTER_CLOSE;
+    await setAvailability(w.store, 'rec_1', 'unavailable');
+    await w.contingency.resolve(FIRM);
+    expect(await w.store.get('TRACK', FIRM)).toBeNull();
+    await setAvailability(w.store, 'rec_1', 'ok');
+    expect(await w.contingency.resolve(FIRM)).toMatchObject({ action: 'kept' });
+    expect(await w.store.get('TRACK', FIRM)).toMatchObject({ recordingId: 'rec_1' });
+    expect((await dayOf(w.store, FIRM))?.entryId).toBe(w.ids[0]);
+  });
+
+  it('preserva la proyección histórica si se confirma indisponibilidad tras el umbral', async () => {
+    const w = await setup(1);
+    await w.service.assign(FIRM, w.ids[0]!);
+    const track = await w.store.get('TRACK', FIRM);
+    w.clock.now = new Date('2027-02-09T10:00:00Z');
+    await setAvailability(w.store, 'rec_1', 'unavailable');
+    expect(await w.contingency.resolve(FIRM)).toMatchObject({ action: 'none', reason: 'visible' });
+    expect(await w.store.get('TRACK', FIRM)).toEqual(track);
+  });
+
+  it('revalidar no retira el TRACK que acaba de alcanzar el umbral', async () => {
+    const w = await setup(1);
+    await w.service.assign(FIRM, w.ids[0]!);
+    const track = await w.store.get('TRACK', FIRM);
+    await setAvailability(w.store, 'rec_1', 'unavailable');
+    w.clock.now = new Date('2027-02-09T09:59:59Z');
+    const get = w.store.get.bind(w.store);
+    w.store.get = async (pk, key) => {
+      const item = await get(pk, key);
+      if (pk.startsWith('EVENT#') && key.startsWith('2027-02-09T09:59:59.'))
+        w.clock.now = new Date('2027-02-09T10:00:00Z');
+      return item;
+    };
+    await w.service.revalidate({ actor: 'system' });
+    expect(await w.store.get('TRACK', FIRM)).toEqual(track);
   });
 
   it('dry-run no escribe', async () => {

@@ -32,8 +32,12 @@ const STATUSES = ['open', 'resolved', 'all'] as const;
 function line(alert: Alert): string {
   const flags = [
     alert.status === 'resolved' ? `resuelta ${alert.resolvedAt ?? ''}`.trim() : null,
-    alert.notification.pending ? 'aviso pendiente' : null,
-    alert.notification.attempts > 0 ? `${alert.notification.attempts} envío(s) fallido(s)` : null,
+    alert.notification.exhausted
+      ? 'entrega agotada: revisión manual'
+      : alert.notification.pending
+        ? 'aviso pendiente'
+        : null,
+    alert.notification.attempts > 0 ? `${alert.notification.attempts} intento(s) de envío` : null,
     alert.reopenCount > 0 ? `reabierta ${alert.reopenCount}` : null,
   ].filter(Boolean);
   return `[${LEVEL_LABEL[alert.level]}] ${alert.key}: ${alert.summary}${flags.length > 0 ? ` (${flags.join(', ')})` : ''}`;

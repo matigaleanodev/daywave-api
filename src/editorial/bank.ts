@@ -176,7 +176,10 @@ export function createBankService({
   now?: () => Date;
   newId?: () => string;
 }) {
-  const fail = (code: 'INVALID' | 'RULE_VIOLATION' | 'NOT_FOUND', message: string): never => {
+  const fail = (
+    code: 'INVALID' | 'RULE_VIOLATION' | 'NOT_FOUND' | 'VERSION_CONFLICT',
+    message: string,
+  ): never => {
     throw new EditorialError(code, message);
   };
   const direct: Reader = async <T>(pk: string, key: string) =>
@@ -185,7 +188,11 @@ export function createBankService({
   interface Tx {
     uow: UnitOfWork;
     actor: Actor;
-    event(action: 'bank-added' | 'bank-removed', change: BankChange, extra?: object): void;
+    event(
+      action: 'bank-added' | 'bank-removed' | 'bank-set',
+      change: { entryId?: string; reason: string },
+      extra?: Pick<EditorialEvent, 'before' | 'after'>,
+    ): void;
   }
 
   /** Orden idempotente: mismo `requestId` devuelve el resultado guardado; reintenta conflictos. */
@@ -195,17 +202,23 @@ export function createBankService({
     command: Command,
     body: (tx: Tx) => Promise<{ data: T; warnings?: string[] }>,
   ): Promise<Outcome<T>> {
-    const { requestId = `req_${newId()}`, actor = 'mati', reason, dryRun = false } = command;
+    const {
+      requestId = `req_${newId()}`,
+      actor = 'mati',
+      principal,
+      reason,
+      dryRun = false,
+    } = command;
     if (!REQUEST_ID_PATTERN.test(requestId)) fail('INVALID', 'requestId no válido');
     const fingerprint = createHash('sha256')
-      .update(canonical([name, payload, actor, reason ?? null]))
+      .update(canonical([name, payload, actor, reason ?? null, ...(principal ? [principal] : [])]))
       .digest('hex');
     let conflict: unknown;
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
       const uow = new UnitOfWork(store);
       const previous = await uow.get<{
         fingerprint: string;
-        result: { data: T; warnings?: string[] };
+        result: { data: T; warnings?: string[]; eventId?: string };
       }>('REQ', requestId);
       if (previous) {
         if (previous.fingerprint !== fingerprint) {
@@ -214,8 +227,8 @@ export function createBankService({
             `requestId ${requestId} ya se usó con otra orden`,
           );
         }
-        const { data, warnings = [] } = previous.result;
-        return { data, warnings, requestId, dryRun: false, replayed: true };
+        const { warnings = [], ...result } = previous.result;
+        return { ...result, warnings, requestId, dryRun: false, replayed: true };
       }
       const at = now().toISOString();
       const events: EditorialEvent[] = [];
@@ -227,16 +240,18 @@ export function createBankService({
             id: `evt_${newId()}`,
             at,
             actor,
+            ...(principal && { principal }),
             action,
             requestId,
-            entryId,
+            ...(entryId && { entryId }),
             reason: why,
             ...extra,
             rulesVersion: RULES_VERSION,
           }),
       });
+      const persisted = { ...result, ...(!dryRun && events[0] && { eventId: events[0].id }) };
       const outcome = {
-        data: result.data,
+        ...persisted,
         warnings: result.warnings ?? [],
         requestId,
         dryRun,
@@ -246,7 +261,7 @@ export function createBankService({
       for (const event of events) {
         await uow.put(`EVENT#${at.slice(0, 4)}`, `${event.at}#${event.id}`, event);
       }
-      await uow.put('REQ', requestId, { fingerprint, result, at });
+      await uow.put('REQ', requestId, { fingerprint, result: persisted, at });
       try {
         await store.transact(uow.writes());
         return outcome;
@@ -285,14 +300,10 @@ export function createBankService({
       );
   }
 
-  /** El banco guardado, o `proposed` tal como quedaría (para un ensayo de `setBank`). */
-  async function view(proposed?: string[]): Promise<BankView> {
-    const item = await store.get(BANK_KEY.pk, BANK_KEY.date);
-    const stored = (item?.data as BankData | undefined) ?? { entryIds: [] };
-    const data = proposed ? { ...stored, entryIds: proposed } : stored;
+  async function viewOf(data: BankData, version: number, read: Reader): Promise<BankView> {
     const members: BankMember[] = [];
     for (const entryId of data.entryIds) {
-      const { problem, needs, workId } = await bankEligibility(direct, catalog, entryId);
+      const { problem, needs, workId } = await bankEligibility(read, catalog, entryId);
       const meta = data.meta?.[entryId];
       members.push({
         entryId,
@@ -308,48 +319,85 @@ export function createBankService({
       members,
       size: BANK_SIZE,
       missing: Math.max(0, BANK_SIZE - data.entryIds.length),
-      version: item?.version ?? 0,
+      version,
     };
+  }
+
+  async function view(proposed?: string[]): Promise<BankView> {
+    const item = await store.get(BANK_KEY.pk, BANK_KEY.date);
+    const stored = (item?.data as BankData | undefined) ?? { entryIds: [] };
+    return viewOf(
+      proposed ? { ...stored, entryIds: proposed } : stored,
+      item?.version ?? 0,
+      direct,
+    );
   }
 
   const service = {
     bank: () => view(),
 
     /** Mati fija el banco completo y su orden. Cada entrada debe ser elegible. */
-    async setBank(entryIds: string[], command: Command = {}): Promise<Outcome<BankView>> {
+    async setBank(
+      entryIds: string[],
+      command: Command = {},
+      expectedVersion?: number,
+    ): Promise<Outcome<BankView>> {
       if (!Array.isArray(entryIds) || entryIds.some((id) => typeof id !== 'string' || !id)) {
         fail('INVALID', 'entryIds debe ser una lista de identificadores');
       }
       if (new Set(entryIds).size !== entryIds.length) fail('INVALID', 'Hay entradas repetidas');
       if (entryIds.length > BANK_SIZE) fail('INVALID', `El banco tiene ${BANK_SIZE} lugares`);
-      const outcome = await execute<null>('bank-set', { entryIds }, command, async (tx) => {
-        if (tx.actor !== 'mati') fail('RULE_VIOLATION', 'Fijar el banco requiere a Mati');
-        const read: Reader = (pk, key) => tx.uow.get(pk, key);
-        const current = await readBank(read);
-        const works = new Set<string>();
-        const problems: string[] = [];
-        for (const id of entryIds) {
-          const { problem, workId } = await bankEligibility(read, catalog, id);
-          if (problem) problems.push(`${id}: ${problem}`);
-          if (workId && works.has(workId)) problems.push(`${id}: obra repetida (${workId})`);
-          if (workId) works.add(workId);
-        }
-        if (problems.length > 0) fail('RULE_VIOLATION', `No elegibles: ${problems.join('; ')}`);
-        const at = now().toISOString();
-        const why = command.reason?.trim() || 'elegida por Mati';
-        const meta: Record<string, BankMeta> = {};
-        for (const id of entryIds) {
-          const kept = current.entryIds.includes(id) ? current.meta?.[id] : undefined;
-          meta[id] = kept ?? { addedAt: at, actor: tx.actor, reason: why };
-          if (!kept) tx.event('bank-added', { entryId: id, reason: why });
-        }
-        for (const id of current.entryIds.filter((i) => !entryIds.includes(i))) {
-          tx.event('bank-removed', { entryId: id, reason: 'retirada por Mati' });
-        }
-        await tx.uow.put(BANK_KEY.pk, BANK_KEY.date, { entryIds, meta });
-        return { data: null };
-      });
-      return { ...outcome, data: await view(outcome.dryRun ? entryIds : undefined) };
+      const outcome = await execute<BankView | null>(
+        'bank-set',
+        { entryIds, expectedVersion },
+        command,
+        async (tx) => {
+          if (tx.actor !== 'mati') fail('RULE_VIOLATION', 'Fijar el banco requiere a Mati');
+          const read: Reader = (pk, key) => tx.uow.get(pk, key);
+          const item = await tx.uow.getRaw(BANK_KEY.pk, BANK_KEY.date);
+          const version = item?.version ?? 0;
+          if (expectedVersion !== undefined && expectedVersion !== version) {
+            fail(
+              'VERSION_CONFLICT',
+              `El banco está en la versión ${version}, no ${expectedVersion}`,
+            );
+          }
+          const current = await readBank(read);
+          const works = new Set<string>();
+          const problems: string[] = [];
+          for (const id of entryIds) {
+            const { problem, workId } = await bankEligibility(read, catalog, id);
+            if (problem) problems.push(`${id}: ${problem}`);
+            if (workId && works.has(workId)) problems.push(`${id}: obra repetida (${workId})`);
+            if (workId) works.add(workId);
+          }
+          if (problems.length > 0) fail('RULE_VIOLATION', `No elegibles: ${problems.join('; ')}`);
+          const at = now().toISOString();
+          const why = command.reason?.trim() || 'elegida por Mati';
+          const meta: Record<string, BankMeta> = {};
+          tx.event(
+            'bank-set',
+            { reason: why },
+            {
+              before: { entryIds: current.entryIds },
+              after: { entryIds },
+            },
+          );
+          for (const id of entryIds) {
+            const kept = current.entryIds.includes(id) ? current.meta?.[id] : undefined;
+            meta[id] = kept ?? { addedAt: at, actor: tx.actor, reason: why };
+            if (!kept) tx.event('bank-added', { entryId: id, reason: why });
+          }
+          for (const id of current.entryIds.filter((i) => !entryIds.includes(i))) {
+            tx.event('bank-removed', { entryId: id, reason: 'retirada por Mati' });
+          }
+          const next = { entryIds, meta };
+          await tx.uow.put(BANK_KEY.pk, BANK_KEY.date, next);
+          return { data: await viewOf(next, command.dryRun ? version : version + 1, read) };
+        },
+      );
+      // Las órdenes anteriores a la vista persistida no guardaban más que el resultado vacío.
+      return { ...outcome, data: outcome.data ?? (await view(entryIds)) };
     },
 
     /**

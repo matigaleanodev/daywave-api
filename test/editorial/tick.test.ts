@@ -1,3 +1,4 @@
+import { createCloseStep } from '../../src/editorial/editorial-steps.ts';
 import { describe, expect, it } from 'vitest';
 import { createAlertService, type AlertMessage } from '../../src/editorial/alerts.ts';
 import { InMemoryEditorialStore, type Item } from '../../src/editorial/store.ts';
@@ -67,6 +68,22 @@ function step(
   };
   return s;
 }
+
+describe('incidentes del tick', () => {
+  it('avisa una sola vez si ya se registró el fallo específico del cierre', async () => {
+    const { store, deps, alerts, sent } = setup();
+    const close = createCloseStep({
+      store,
+      contingency: {
+        resolveFirm: () => Promise.reject(new Error('fallo simulado')),
+      } as unknown as Parameters<typeof createCloseStep>[0]['contingency'],
+    });
+    const report = await runEditorialTick({ ...deps, steps: [close] });
+    expect(report.status).toBe('failed');
+    expect((await alerts.list()).map((a) => a.kind)).toEqual(['close-failed']);
+    expect(sent).toHaveLength(1);
+  });
+});
 
 describe('guardas de activación', () => {
   it('sin modelo editorial no corre pasos ni escribe nada', async () => {

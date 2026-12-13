@@ -220,6 +220,37 @@ const editorialData = () => [
   ),
 ];
 
+const ADMIN_WRITE_PARTITIONS = [
+  'TRACK',
+  'DAY',
+  'ENTRY',
+  'CLAIM',
+  'ARTIST',
+  'VETO',
+  'GUARD',
+  'LINK',
+  'REQ',
+  'WORKREF',
+  'BANK',
+  'EVENT#*',
+] as const;
+
+const adminData = () => [
+  allow(
+    ['dynamodb:ConditionCheckItem', 'dynamodb:GetItem', 'dynamodb:Query'],
+    [tableArn],
+    leadingKeysLike([
+      ...ADMIN_WRITE_PARTITIONS,
+      ...CATALOG_READ_PARTITIONS,
+      'CONFIG',
+      'ALERT',
+      'JOB',
+    ]),
+  ),
+  allow(['dynamodb:PutItem'], [tableArn], leadingKeysLike(ADMIN_WRITE_PARTITIONS)),
+  allow(['dynamodb:DeleteItem'], [tableArn], leadingKeys('TRACK', 'CLAIM')),
+];
+
 /** Permisos de cada rol precreado. Cada uno es la unión mínima de lo que su función necesita. */
 export function rolePolicies(): Record<RoleName, Json[]> {
   return {
@@ -270,7 +301,7 @@ export function rolePolicies(): Record<RoleName, Json[]> {
       allow(['ssm:GetParameters'], X_SSM_PARAMETERS.map(parameterArn)),
     ],
     // API protegida: responde a Mati con los casos de uso editoriales. Sin credenciales de terceros.
-    admin: [lambdaLogs(FUNCTIONS.admin), ...editorialData()],
+    admin: [lambdaLogs(FUNCTIONS.admin), ...adminData()],
     // Tick editorial: casos de uso, avisos por SNS y lectura de disponibilidad en Spotify con la
     // app (client credentials). No ve OpenAI ni el refresh token de la playlist.
     editorial: [
@@ -372,6 +403,15 @@ export function rolePolicies(): Record<RoleName, Json[]> {
         ],
         // Mismo criterio que los grupos de logs: solo las funciones con el prefijo del stack.
         [functionArn(`${STACK}-*`)],
+      ),
+      allow(
+        [
+          'lambda:PutFunctionEventInvokeConfig',
+          'lambda:GetFunctionEventInvokeConfig',
+          'lambda:UpdateFunctionEventInvokeConfig',
+          'lambda:DeleteFunctionEventInvokeConfig',
+        ],
+        [functionArn(FUNCTIONS.editorial + ':$LATEST')],
       ),
       allow(
         ['iam:PassRole'],

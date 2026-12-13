@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createTimeBudget, TimeBudgetExhaustedError } from '../../src/shared/time-budget.ts';
+import { createClientCredentialsProvider } from '../../src/spotify/auth.ts';
 import { HttpError } from '../../src/shared/resilient-fetch.ts';
 import {
   createSpotifyAvailabilityProbe,
   DEFAULT_RETRY_AFTER_MS,
-  MAX_RETRY_AFTER_MS,
   parseRetryAfter,
 } from '../../src/spotify/availability-probe.ts';
 import { SpotifyAuthError } from '../../src/spotify/errors.ts';
@@ -25,13 +26,13 @@ const probeWith = (
 ) => createSpotifyAvailabilityProbe({ tokens, fetch, now: () => NOW, ...extra });
 
 describe('parseRetryAfter', () => {
-  it('acepta segundos y fechas, usa 60 s si falta y no pasa de siete días', () => {
+  it('acepta segundos y fechas, usa 60 s si falta y respeta esperas largas', () => {
     expect(parseRetryAfter('120', NOW)).toBe(120_000);
     expect(parseRetryAfter(new Date(NOW + 30_000).toUTCString(), NOW)).toBe(30_000);
     expect(parseRetryAfter(null, NOW)).toBe(DEFAULT_RETRY_AFTER_MS);
     expect(parseRetryAfter('basura', NOW)).toBe(DEFAULT_RETRY_AFTER_MS);
     expect(parseRetryAfter('83238', NOW)).toBe(83_238_000);
-    expect(parseRetryAfter(String(30 * 86_400), NOW)).toBe(MAX_RETRY_AFTER_MS);
+    expect(parseRetryAfter(String(30 * 86_400), NOW)).toBe(30 * 86_400_000);
   });
 });
 
@@ -72,6 +73,79 @@ describe('createSpotifyAvailabilityProbe', () => {
       retryAfterMs: 83_238_000,
     });
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['7200', new Date(NOW + 7_200_000).toUTCString()])(
+    'conserva Retry-After %s del proveedor real de tokens sin reintentar',
+    async (header) => {
+      const tokenFetch = respond(429, { reason: 'QUOTA_EXCEEDED' }, { 'retry-after': header });
+      const tokens = createClientCredentialsProvider({
+        clientId: 'synthetic',
+        clientSecret: 'synthetic',
+        http: { fetch: tokenFetch },
+        now: () => NOW,
+      });
+      const trackFetch = respond(200);
+      const beforeRequest = vi.fn();
+      expect(await probeWith(trackFetch, { tokens }).check(TRACK, { beforeRequest })).toEqual({
+        kind: 'rate-limited',
+        retryAfterMs: 7_200_000,
+      });
+      expect(tokenFetch).toHaveBeenCalledTimes(1);
+      expect(trackFetch).not.toHaveBeenCalled();
+      expect(beforeRequest).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('cuenta el token y su renovación y no reintenta un 503 dentro del sondeo', async () => {
+    let now = NOW;
+    const tokenFetch = respond(200, { access_token: 'test', expires_in: 3600 });
+    const tokens = createClientCredentialsProvider({
+      clientId: 'synthetic',
+      clientSecret: 'synthetic',
+      http: { fetch: tokenFetch, sleep: async () => {} },
+      now: () => now,
+    });
+    const trackFetch = respond(200, { id: TRACK, is_playable: true });
+    const beforeRequest = vi.fn();
+    const probe = probeWith(trackFetch, { tokens });
+    await probe.check(TRACK, { beforeRequest });
+    await probe.check(TRACK, { beforeRequest });
+    now += 3_600_000;
+    tokenFetch.mockImplementation(async () => new Response('{}', { status: 503 }));
+    expect(await probe.check(TRACK, { beforeRequest })).toEqual({
+      kind: 'inconclusive',
+      reason: 'server-error',
+    });
+    expect(tokenFetch).toHaveBeenCalledTimes(2);
+    expect(trackFetch).toHaveBeenCalledTimes(2);
+    expect(beforeRequest).toHaveBeenCalledTimes(4);
+  });
+
+  it('reserva tiempo para el resultado y no cuenta un GET que no se envió', async () => {
+    let now = NOW;
+    const tokenFetch = vi.fn(async () => {
+      now += 7000;
+      return Response.json({ access_token: 'test', expires_in: 3600 });
+    });
+    const tokens = createClientCredentialsProvider({
+      clientId: 'synthetic',
+      clientSecret: 'synthetic',
+      http: { fetch: tokenFetch },
+    });
+    const trackFetch = respond(200);
+    const beforeRequest = vi.fn();
+    const budget = createTimeBudget({
+      deadlineMs: NOW + 46_000,
+      reserveMs: 30_000,
+      now: () => now,
+    });
+    await expect(
+      probeWith(trackFetch, { tokens }).check(TRACK, { budget, beforeRequest }),
+    ).rejects.toBeInstanceOf(TimeBudgetExhaustedError);
+    expect(tokenFetch).toHaveBeenCalledTimes(1);
+    expect(trackFetch).not.toHaveBeenCalled();
+    expect(beforeRequest).toHaveBeenCalledTimes(1);
   });
 
   it('5xx, 401/403, cuerpos raros y caídas de red no concluyen', async () => {
@@ -127,7 +201,11 @@ describe('createSpotifyAvailabilityProbe', () => {
     });
     const wrapped = {
       getAccessToken: async () => {
-        throw new SpotifyAuthError('unavailable', 'Spotify token failed: rate-limited (HTTP 429)');
+        throw new SpotifyAuthError(
+          'unavailable',
+          'Spotify token failed',
+          new HttpError('rate-limited', 'token', { status: 429 }),
+        );
       },
     };
     expect(await probeWith(fetch, { tokens: wrapped }).check(TRACK)).toEqual({

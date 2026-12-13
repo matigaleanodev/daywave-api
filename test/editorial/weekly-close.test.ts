@@ -153,6 +153,23 @@ describe('protección derivada y registro CLOSE', () => {
     expect(events.map((e) => (e.data as { action: string }).action)).toEqual(['close-configured']);
   });
 
+  it('conserva el cierre efectivo aunque el tick no llegó a registrarlo', async () => {
+    const store = new InMemoryEditorialStore();
+    const now = at('2027-01-03T00:00:00Z');
+    expect((await protectionStatus({ store, now })).protectedThrough).toBe('2027-01-10');
+    await setCloseConfig(store, { weekday: 0, time: '05:00' }, now);
+    expect((await protectionStatus({ store, now })).protectedThrough).toBe('2027-01-10');
+  });
+
+  it('relee el reloj si el cierre vence mientras se prepara el nuevo horario', async () => {
+    const store = new InMemoryEditorialStore();
+    const clocks = [at('2027-01-02T22:59:59Z'), at('2027-01-02T23:00:00Z')];
+    await setCloseConfig(store, { weekday: 0, time: '05:00' }, () => clocks.shift()!);
+    expect(
+      (await protectionStatus({ store, now: at('2027-01-02T23:00:00Z') })).protectedThrough,
+    ).toBe('2027-01-10');
+  });
+
   it('registra cada cierre una sola vez, también con dos corridas a la vez', async () => {
     const store = new InMemoryEditorialStore();
     const close = lastScheduledClose(at(SAT_26_CLOSE), DEFAULT_CLOSE_CONFIG);

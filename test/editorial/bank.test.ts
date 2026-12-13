@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createAlertService } from '../../src/editorial/alerts.ts';
 import { createAvailabilityStep, createBankStep } from '../../src/editorial/bank-steps.ts';
+import type { AvailabilityProbe } from '../../src/spotify/availability-probe.ts';
 import { BANK_KEY, BANK_SIZE, createBankService, type BankData } from '../../src/editorial/bank.ts';
 import { EditorialError } from '../../src/editorial/service.ts';
 import type { EditorialStore } from '../../src/editorial/store.ts';
@@ -60,6 +61,34 @@ describe('banco de reservas', () => {
     expect(refresh).toMatchObject({ removed: [], added: [], missing: 0 });
     expect((await w.bankData()).entryIds).toEqual(ordered);
     expect(await Promise.all(ordered.map(w.entry))).toEqual(before);
+  });
+
+  it('audita reordenamientos y conserva el resultado al repetir una versión ya escrita', async () => {
+    const w = setup(2);
+    const a = await w.reserve(1);
+    const b = await w.reserve(2);
+    const initial = await w.bank.setBank([a, b], { reason: 'inicio' }, 0);
+    const principal = 'arn:aws:sts::123456789012:assumed-role/editorial/operador';
+    const command = { requestId: 'bank-reorder', reason: 'prioridad editorial', principal };
+
+    const first = await w.bank.setBank([b, a], command, initial.data.version);
+    expect(await w.events('bank-set')).toContainEqual(
+      expect.objectContaining({
+        id: first.eventId,
+        principal,
+        reason: command.reason,
+        before: { entryIds: [a, b] },
+        after: { entryIds: [b, a] },
+      }),
+    );
+    await expect(
+      w.bank.setBank([a], { reason: 'cambio atrasado' }, initial.data.version),
+    ).rejects.toMatchObject({ code: 'VERSION_CONFLICT' });
+    await w.bank.setBank([a], { reason: 'otro cambio' }, first.data.version);
+
+    const replayed = await w.bank.setBank([b, a], command, initial.data.version);
+    expect(replayed).toEqual({ ...first, replayed: true });
+    expect((await w.bank.bank()).entryIds).toEqual([a]);
   });
 
   it('repone solo con aprobadas elegibles, de la aprobada hace más a la más reciente', async () => {
@@ -260,8 +289,10 @@ describe('pasos del tick', () => {
     await w.service.assign('2027-01-04', a);
     await w.service.assign('2027-01-05', b);
     const calls: string[] = [];
-    const probe = {
-      check: async (trackId: string) => {
+    const probe: AvailabilityProbe = {
+      async check(trackId, scope) {
+        scope?.budget?.ensure(10_000, 'sonda sintética');
+        scope?.beforeRequest();
         calls.push(trackId);
         return { kind: 'rate-limited' as const, retryAfterMs: 3_600_000 };
       },

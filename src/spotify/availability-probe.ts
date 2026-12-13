@@ -4,10 +4,11 @@
  * lo llama) y lee `Retry-After` de cualquier respuesta 429, también de la del token.
  * Nada de lo que responde Spotify sale de aquí salvo el veredicto.
  */
-import { HttpError } from '../shared/resilient-fetch.ts';
+import { HttpError, readRetryAfter } from '../shared/resilient-fetch.ts';
+import { TimeBudgetExhaustedError, type TimeBudget } from '../shared/time-budget.ts';
 import type { AccessTokenProvider } from './auth.ts';
 import { SPOTIFY_API_URL, SPOTIFY_ID_PATTERN } from './client.ts';
-import { SpotifyAuthError } from './errors.ts';
+import { SpotifyAuthError, SpotifyRequestBudgetExhaustedError } from './errors.ts';
 
 export type NegativeReason = 'not-found' | 'not-playable';
 export type InconclusiveReason = 'timeout' | 'network' | 'server-error' | 'auth' | 'invalid';
@@ -18,26 +19,19 @@ export type ProbeResult =
   | { kind: 'rate-limited'; retryAfterMs: number }
   | { kind: 'inconclusive'; reason: InconclusiveReason };
 
-export interface AvailabilityProbe {
-  check(trackId: string): Promise<ProbeResult>;
+interface ProbeBudget {
+  budget?: TimeBudget;
+  beforeRequest: () => void;
 }
 
-/** Sin `Retry-After`, una pausa corta; nunca más de una semana aunque lo pida la respuesta. */
-export const DEFAULT_RETRY_AFTER_MS = 60_000;
-export const MAX_RETRY_AFTER_MS = 7 * 86_400_000;
+export interface AvailabilityProbe {
+  check(trackId: string, budget?: ProbeBudget): Promise<ProbeResult>;
+}
 
-/** `Retry-After` en segundos o como fecha HTTP. */
+export const DEFAULT_RETRY_AFTER_MS = 60_000;
+
 export function parseRetryAfter(header: string | null | undefined, now: number): number {
-  const raw = header?.trim();
-  let ms: number | undefined;
-  if (raw) {
-    if (/^\d+(\.\d+)?$/.test(raw)) ms = Math.ceil(Number(raw) * 1000);
-    else {
-      const at = Date.parse(raw);
-      if (Number.isFinite(at)) ms = Math.max(0, at - now);
-    }
-  }
-  return Math.min(MAX_RETRY_AFTER_MS, ms ?? DEFAULT_RETRY_AFTER_MS);
+  return readRetryAfter(header, now) ?? DEFAULT_RETRY_AFTER_MS;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -62,29 +56,43 @@ export function createSpotifyAvailabilityProbe({
   now = Date.now,
 }: SpotifyAvailabilityProbeOptions): AvailabilityProbe {
   return {
-    async check(trackId) {
+    async check(trackId, scope) {
       if (!SPOTIFY_ID_PATTERN.test(trackId)) return { kind: 'inconclusive', reason: 'invalid' };
       let token: string;
       try {
-        token = await tokens.getAccessToken();
+        token = await tokens.getAccessToken({ ...scope, singleAttempt: true });
       } catch (error) {
-        if (error instanceof HttpError && error.status === 429) {
-          const retryAfterMs = Math.min(
-            MAX_RETRY_AFTER_MS,
-            error.retryAfterMs ?? DEFAULT_RETRY_AFTER_MS,
-          );
-          return { kind: 'rate-limited', retryAfterMs };
-        }
-        // El proveedor de tokens envuelve el 429 en un error de autenticación y pierde la espera:
-        // se bloquea lo mínimo y el siguiente tick vuelve a preguntar una sola vez.
         if (
-          error instanceof SpotifyAuthError &&
-          /rate-limited|quota-exceeded/.test(error.message)
+          error instanceof TimeBudgetExhaustedError ||
+          error instanceof SpotifyRequestBudgetExhaustedError
         ) {
-          return { kind: 'rate-limited', retryAfterMs: DEFAULT_RETRY_AFTER_MS };
+          throw error;
+        }
+        const failure =
+          error instanceof SpotifyAuthError
+            ? error.http
+            : error instanceof HttpError
+              ? error
+              : undefined;
+        if (failure) {
+          if (failure.status === 429) {
+            return {
+              kind: 'rate-limited',
+              retryAfterMs: failure.retryAfterMs ?? DEFAULT_RETRY_AFTER_MS,
+            };
+          }
+          if (
+            failure.kind === 'server-error' ||
+            failure.kind === 'timeout' ||
+            failure.kind === 'network'
+          ) {
+            return { kind: 'inconclusive', reason: failure.kind };
+          }
         }
         return { kind: 'inconclusive', reason: 'auth' };
       }
+      scope?.budget?.ensure(timeoutMs, 'Spotify availability request');
+      scope?.beforeRequest();
       let response: Response;
       try {
         response = await fetchImpl(`${baseUrl}/tracks/${trackId}?market=${market}`, {

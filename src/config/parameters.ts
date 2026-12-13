@@ -24,7 +24,7 @@ export type ParameterKey = (typeof PARAMETER_KEYS)[keyof typeof PARAMETER_KEYS];
 
 export interface ParameterStore {
   /** Solo devuelve los que existen. Los valores son secretos: no se registran. */
-  getMany(names: readonly string[]): Promise<Map<string, string>>;
+  getMany(names: readonly string[], signal?: AbortSignal): Promise<Map<string, string>>;
   put(name: string, value: string): Promise<void>;
 }
 
@@ -48,7 +48,7 @@ export class SsmParameterStore implements ParameterStore {
     this.#client = client;
   }
 
-  async getMany(names: readonly string[]): Promise<Map<string, string>> {
+  async getMany(names: readonly string[], signal?: AbortSignal): Promise<Map<string, string>> {
     const found = new Map<string, string>();
     for (let start = 0; start < names.length; start += GET_PARAMETERS_BATCH) {
       const { Parameters = [] } = await this.#client.send(
@@ -56,6 +56,7 @@ export class SsmParameterStore implements ParameterStore {
           Names: names.slice(start, start + GET_PARAMETERS_BATCH),
           WithDecryption: true,
         }),
+        signal ? { abortSignal: signal } : undefined,
       );
       for (const { Name, Value } of Parameters) {
         if (Name !== undefined && Value !== undefined) found.set(Name, Value);
@@ -95,9 +96,10 @@ export async function readParameters(
   store: ParameterStore,
   prefix: string,
   keys: readonly ParameterKey[],
+  signal?: AbortSignal,
 ): Promise<ParameterReader> {
   const names = keys.map((key) => parameterName(prefix, key));
-  const values = await store.getMany(names);
+  const values = await (signal ? store.getMany(names, signal) : store.getMany(names));
   const read = (key: ParameterKey) => {
     const value = values.get(parameterName(prefix, key))?.trim();
     return value === undefined || value === '' ? undefined : value;

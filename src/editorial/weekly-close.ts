@@ -1,6 +1,6 @@
 /**
  * Cierre editorial semanal. La protección se deriva del reloj, del horario de `CONFIG` y de los
- * cierres registrados: no hay un estado «firme» guardado que pueda desincronizarse. Cada cierre
+ * cierres registrados y el último cierre efectivo preservado al cambiar la configuración. Cada cierre
  * protege del lunes al domingo siguientes y la protección solo avanza en el instante del cierre.
  */
 import { randomBytes } from 'node:crypto';
@@ -201,11 +201,14 @@ export async function protectionStatus({
   store: EditorialStore;
   now: Date;
 }): Promise<ProtectionStatus> {
-  const config = await readCloseConfig(store);
+  const item = await store.get(CLOSE_CONFIG_KEY.pk, CLOSE_CONFIG_KEY.date);
+  const data = item?.data as
+    { close?: unknown; effectiveClose?: { week: ProtectedWeek; at: string } } | undefined;
+  const config = parseCloseConfig(data?.close);
   const recorded = await recordedCloses(store);
-  const close = lastScheduledClose(now, config);
+  const close = effectiveClose(now, config, data?.effectiveClose);
   return {
-    protectedThrough: protectedThrough(now, config, recorded),
+    protectedThrough: [close.week.to, ...recorded.map((from) => addDays(from, 6))].sort().at(-1)!,
     config,
     lastClose: {
       week: close.week,
@@ -213,6 +216,17 @@ export async function protectionStatus({
       recorded: recorded.includes(close.week.from),
     },
   };
+}
+
+function effectiveClose(
+  now: Date,
+  config: CloseConfig,
+  preserved?: { week: ProtectedWeek; at: string },
+): ScheduledClose {
+  const scheduled = lastScheduledClose(now, config);
+  return preserved && preserved.week.to >= scheduled.week.to
+    ? { week: preserved.week, at: new Date(preserved.at) }
+    : scheduled;
 }
 
 const newEventId = () => `evt_${randomBytes(9).toString('base64url')}`;
@@ -236,23 +250,36 @@ const eventOf = (
 export async function setCloseConfig(
   store: EditorialStore,
   input: unknown,
-  now: Date = new Date(),
+  clock: Date | (() => Date) = () => new Date(),
   reason?: string,
 ): Promise<CloseConfig> {
   const uow = new UnitOfWork(store);
   const current =
-    (await uow.get<Record<string, unknown>>(CLOSE_CONFIG_KEY.pk, CLOSE_CONFIG_KEY.date)) ?? {};
+    (await uow.get<
+      Record<string, unknown> & { effectiveClose?: { week: ProtectedWeek; at: string } }
+    >(CLOSE_CONFIG_KEY.pk, CLOSE_CONFIG_KEY.date)) ?? {};
+  const now = typeof clock === 'function' ? clock : () => clock;
   // Un cambio parcial (solo la hora, por ejemplo) conserva el resto del horario vigente.
   const partial = typeof input === 'object' && input !== null ? input : {};
-  const config = parseCloseConfig({ ...parseCloseConfig(current.close), ...partial });
-  await uow.put(CLOSE_CONFIG_KEY.pk, CLOSE_CONFIG_KEY.date, { ...current, close: config });
-  const at = now.toISOString();
+  const previousConfig = parseCloseConfig(current.close);
+  const config = parseCloseConfig({ ...previousConfig, ...partial });
+  const at = now().toISOString();
   const event = eventOf(at, 'close-configured', `req_${randomBytes(9).toString('base64url')}`, {
     before: parseCloseConfig(current.close),
     after: config,
     ...(reason !== undefined && { reason }),
   });
   await uow.put(`EVENT#${at.slice(0, 4)}`, `${at}#${event.id}`, event);
+  const changedAt = now();
+  const previous = effectiveClose(changedAt, previousConfig, current.effectiveClose);
+  const next = lastScheduledClose(changedAt, config);
+  await uow.put(CLOSE_CONFIG_KEY.pk, CLOSE_CONFIG_KEY.date, {
+    ...current,
+    close: config,
+    ...(previous.week.to > next.week.to && {
+      effectiveClose: { week: previous.week, at: previous.at.toISOString() },
+    }),
+  });
   await store.transact(uow.writes());
   return config;
 }

@@ -117,11 +117,21 @@ describe('09b: próximas diez publicaciones de X', () => {
     const second = (await call('GET', `/api/admin/editions/${addDays(FROM, 1)}/x`)).body.data;
     const path = `/api/admin/entries/${second.entryId}/x-note`;
     const stale = await call('PUT', path, {
-      body: { requestId: 'req-xnote-001', approve: true, expectedXRevision: 7 },
+      body: {
+        requestId: 'req-xnote-001',
+        approve: true,
+        reason: 'Texto revisado',
+        expectedXRevision: 7,
+      },
     });
     expect(stale.body.error.code).toBe('VERSION_CONFLICT');
     const approved = await call('PUT', path, {
-      body: { requestId: 'req-xnote-002', approve: true, expectedXRevision: 1 },
+      body: {
+        requestId: 'req-xnote-002',
+        approve: true,
+        reason: 'Texto revisado',
+        expectedXRevision: 1,
+      },
     });
     expect(approved.status).toBe(200);
     expect(await w.service.xNoteState(second.entryId)).toBe('approved');

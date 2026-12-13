@@ -4,12 +4,17 @@
  */
 export const ADMIN_BASE_PATH = '/api/admin';
 
-export type AdminMethod = 'GET' | 'POST' | 'PUT' | 'DELETE';
+export type AdminMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 export const ADMIN_ROUTES = [
+  ['GET', '/works'],
+  ['GET', '/works/{id}'],
+  ['PUT', '/works/{id}/spotify'],
   // Cola e inspección
   ['GET', '/entries'],
+  ['POST', '/entries'],
   ['GET', '/entries/{id}'],
+  ['PATCH', '/entries/{id}'],
   ['POST', '/entries/{id}/approve'],
   ['POST', '/entries/{id}/reject'],
   ['PUT', '/entries/{id}/x-note'],

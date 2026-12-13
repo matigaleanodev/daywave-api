@@ -739,6 +739,32 @@ describe('regresiones de la revisión', () => {
     expect((await w.projected())[0]?.title).toBe('Tema 2');
   });
 
+  it.each(['replace', 'move', 'postpone', 'link'] as const)(
+    'preserva la edición publicada si %s se inició antes del umbral pero confirma después',
+    async (operation) => {
+      const w = world([work(1), work(2)]);
+      const [original, replacement] = [await w.approved(1), await w.approved(2)];
+      const date = '2027-01-01';
+      await w.service.assign(date, original);
+      const previous = w.store.snapshot();
+      w.clock.now = new Date('2026-12-31T09:59:59Z');
+      const get = w.store.get.bind(w.store);
+      w.store.get = async (pk, key) => {
+        const item = await get(pk, key);
+        if (pk.startsWith('EVENT#')) w.clock.now = new Date('2026-12-31T10:00:00Z');
+        return item;
+      };
+      const execute = {
+        replace: () => w.service.assign(date, replacement, { replace: true }),
+        move: () => w.service.assign(DATE, original),
+        postpone: () => w.service.postpone(date),
+        link: () => w.service.link('rec_1', spotify(99)),
+      }[operation]!;
+      await expect(execute()).rejects.toEqual(code('ALREADY_VISIBLE'));
+      expect(w.store.snapshot()).toEqual(previous);
+    },
+  );
+
   it('cambiar el enlace de una edición visible exige override y motivo', async () => {
     const w = world([work(1)]);
     await w.service.assign('2027-01-01', await w.approved(1));
