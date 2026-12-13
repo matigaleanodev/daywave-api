@@ -105,7 +105,9 @@ export async function buildTargets(
       }
     }
   }
-  return [...targets.values()].sort((a, b) => a.key.localeCompare(b.key));
+  // Por unidades de código, igual que compara el cursor (`key > cursor`): los ids base64url
+  // mezclan mayúsculas, minúsculas, `-` y `_`, y `localeCompare` los ordena distinto.
+  return [...targets.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
 
 /** Identificadores de las efemérides que puede producir un objetivo. */

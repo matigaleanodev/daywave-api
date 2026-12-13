@@ -8,6 +8,8 @@ import {
   closeInstantFor,
   createReserveStep,
   createReverifyStep,
+  REVERIFY_CHECK_MS,
+  REVERIFY_TOTAL_MS,
   reverifyDeadline,
   type EphemerisRecheck,
   type RecheckOutcome,
@@ -81,6 +83,8 @@ function setup(works = [work(2)]) {
     ephemerides,
     alerts,
     calls,
+    ctx,
+    recheck,
     reverify: () => reverify.run(ctx()),
     reserve: () => reserve.run(ctx()),
     answer: (outcome: RecheckOutcome) => (answer = outcome),
@@ -236,6 +240,122 @@ describe('paso reverify del tick', () => {
   });
 });
 
+describe('paso reverify: validez por uso y decisiones de Mati', () => {
+  const demote = (t: ReturnType<typeof setup>, id: string) =>
+    t.ephemerides.setPriority(id, 2027, 'P2', { reason: 'ya no es del núcleo' });
+
+  it('una P1 que Mati baja a P2 libera su reserva y avisa una sola vez', async () => {
+    const t = setup();
+    await activate(t.store);
+    const eph = await seedEphemeris(t.store, verifiedEphemeris(2));
+    await t.service.reserveDate(DATE, eph.id);
+    await demote(t, eph.id);
+    expect((await t.stored(eph.id)).status).toBe('verified');
+    t.clock.now = new Date('2027-04-25T12:00:00Z');
+    const result = await t.reverify();
+    expect(result.counts).toMatchObject({ invalidated: 1, released: 1 });
+    expect((await t.day())?.reservedFor).toBeUndefined();
+    const [alert] = await t.open('reservation-released');
+    expect(alert).toMatchObject({ date: DATE, detail: { ephemerisId: eph.id } });
+    expect(alert?.summary).toContain('prioridad');
+    const before = (await t.alerts.list({ status: 'all' })).length;
+    await t.reverify();
+    expect((await t.alerts.list({ status: 'all' })).length).toBe(before);
+    expect(
+      (await t.service.history({ date: DATE })).filter((e) => e.action === 'reservation-released'),
+    ).toHaveLength(1);
+  });
+
+  it('una E-1 cuya efeméride baja a P2 avisa una vez y no retira la canción', async () => {
+    const t = setup([work(1, { artistId: 'art_x' }), work(2, { artistId: 'art_x' })]);
+    await activate(t.store);
+    await t.service.assign(NEAR, await t.approved(1));
+    const eph = await seedEphemeris(t.store, verifiedEphemeris(2));
+    const entryId = await t.approved(2);
+    await t.service.assign(DATE, entryId, {
+      exception: { kind: 'E-1', reason: '30 años', ephemerisId: eph.id },
+    });
+    await demote(t, eph.id);
+    t.clock.now = new Date('2027-04-25T12:00:00Z');
+    await t.reverify();
+    await t.reverify();
+    const alerts = await t.open('ephemeris-invalidated');
+    expect(alerts).toEqual([
+      expect.objectContaining({
+        date: DATE,
+        detail: expect.objectContaining({ ephemerisId: eph.id, holdsWithoutException: false }),
+      }),
+    ]);
+    expect(await t.day()).toMatchObject({ entryId, exception: { kind: 'E-1' } });
+  });
+
+  it('una liberación tardía no pisa la reverificación de Mati hecha después de la lectura', async () => {
+    const t = setup();
+    await activate(t.store);
+    const eph = await seedEphemeris(t.store, verifiedEphemeris(2));
+    await t.service.reserveDate(DATE, eph.id);
+    const rejected = await seedEphemeris(t.store, {
+      ...eph,
+      revision: 2,
+      status: 'rejected',
+      statusBasis: 'mati',
+    });
+    // El paso lee la efeméride rechazada y, antes de liberar, Mati la vuelve a verificar.
+    const repository = {
+      get: async (id: string) => {
+        const found = await t.repository.get(id);
+        await seedEphemeris(t.store, { ...rejected, revision: 3, status: 'verified' });
+        return found;
+      },
+      occurrences: t.repository.occurrences,
+    };
+    const step = createReverifyStep({
+      store: t.store,
+      service: t.service,
+      repository,
+      ephemerides: t.ephemerides,
+      recheck: t.recheck,
+    });
+    t.clock.now = new Date('2027-04-25T12:00:00Z');
+    const result = await step.run(t.ctx());
+    expect(result.counts).toMatchObject({ released: 0, conflicts: 1 });
+    expect((await t.day())?.reservedFor).toEqual([eph.id]);
+    expect(await t.open('reservation-released')).toEqual([]);
+  });
+
+  it('la reverificación tiene un tope total por tick: lo que no entra queda para el próximo', async () => {
+    const t = setup();
+    await activate(t.store);
+    for (let n = 2; n <= 11; n += 1) {
+      const eph = await seedEphemeris(t.store, verifiedEphemeris(n));
+      await t.service.reserveDate(DATE, eph.id);
+    }
+    let elapsed = 0;
+    const step = createReverifyStep({
+      store: t.store,
+      service: t.service,
+      repository: t.repository,
+      ephemerides: t.ephemerides,
+      // Proveedores colgados: cada consulta agota su plazo entero.
+      recheck: async (_eph, { deadline }) => {
+        expect(deadline - elapsed).toBe(REVERIFY_CHECK_MS);
+        elapsed += REVERIFY_CHECK_MS;
+        return { outcome: 'unavailable' };
+      },
+      clock: () => elapsed,
+    });
+    t.clock.now = new Date('2027-05-07T12:00:00Z');
+    const result = await step.run(t.ctx());
+    const fits = Math.floor(REVERIFY_TOTAL_MS / REVERIFY_CHECK_MS);
+    expect(elapsed).toBeLessThanOrEqual(REVERIFY_TOTAL_MS);
+    expect(result).toMatchObject({
+      status: 'partial',
+      more: true,
+      counts: { checked: fits, deferred: 10 - fits },
+    });
+  });
+});
+
 describe('paso reserve del tick', () => {
   it('reserva las P1 verificadas al entrar en la ventana de 30 días, una vez', async () => {
     const t = setup([work(2), work(3)]);
@@ -254,7 +374,13 @@ describe('paso reserve del tick', () => {
     expect((await t.reserve()).counts).toMatchObject({ reserved: 0, already: 1 });
     // Si Mati la libera, el paso no la vuelve a crear.
     await t.service.releaseReservation(DATE, {}, { reason: 'no la quiero' });
-    expect((await t.reserve()).counts).toMatchObject({ reserved: 0 });
+    // Se informa aparte (D3-8): no es un conflicto ni una reserva vigente.
+    expect((await t.reserve()).counts).toMatchObject({
+      reserved: 0,
+      already: 0,
+      conflicts: 0,
+      releasedBefore: 1,
+    });
     expect(await t.day()).not.toHaveProperty('reservedFor');
     expect(await t.store.list('TRACK')).toEqual([]);
   });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { InMemoryCatalogRepository } from '../../../src/catalog/in-memory-repository.ts';
 import { createCollectorSources } from '../../../src/ephemeris/collect/sources.ts';
-import { createCollectStep } from '../../../src/ephemeris/collect/step.ts';
+import { createCollectStep, SOURCES_MARGIN_MS } from '../../../src/ephemeris/collect/step.ts';
 import { InMemoryEditorialStore } from '../../../src/editorial/store.ts';
 import type { TickContext } from '../../../src/editorial/tick.ts';
 import { createTimeBudget } from '../../../src/shared/time-budget.ts';
@@ -94,5 +94,30 @@ describe('fuentes acotadas para el tick', () => {
     const late = await sources.musicbrainz.artistLifeSpan(MB_PERSON);
     expect(late.status).toBe('error');
     expect(seen).toHaveLength(1);
+  });
+});
+
+describe('plazo de las fuentes dentro del tick', () => {
+  it('deja libre la reserva del tick y además el margen para guardar el avance', async () => {
+    const deadlines: number[] = [];
+    const step = createCollectStep({
+      store: new InMemoryEditorialStore(),
+      catalog: new InMemoryCatalogRepository({ works: [], artists: [], xrefs: {} }),
+      listEphemerides: () => Promise.resolve([]),
+      ingest: () => Promise.resolve({ items: [] }),
+      sourcesUntil: (deadlineMs) => {
+        deadlines.push(deadlineMs);
+        return fakeSources({}).sources;
+      },
+      clock: () => NOW.getTime(),
+    });
+    const { ctx } = context();
+    ctx.budget = createTimeBudget({
+      deadlineMs: NOW.getTime() + 200_000,
+      reserveMs: 30_000,
+      now: () => NOW.getTime(),
+    });
+    await step(ctx);
+    expect(deadlines[0]).toBe(NOW.getTime() + 200_000 - 30_000 - SOURCES_MARGIN_MS);
   });
 });

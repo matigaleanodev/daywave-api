@@ -19,6 +19,7 @@ import { RULES_VERSION, type Actor, type EditorialEvent } from '../editorial/typ
 import { UnitOfWork } from '../editorial/unit-of-work.ts';
 import {
   EPHEMERIS_KINDS,
+  EPHEMERIS_PARTITION,
   EphemerisDomainError,
   MANUAL_KINDS,
   MAX_LABEL_LENGTH,
@@ -42,6 +43,7 @@ import {
   type EphemerisKind,
   type EphemerisSource,
   type EphemerisStatus,
+  type LockedField,
   type Priority,
   type PriorityDecision,
   type Recurrence,
@@ -136,6 +138,13 @@ export const MAX_OBSERVATIONS_PER_CALL = 200;
 const MAX_ATTEMPTS = 6;
 const MAX_REFERENCE_LENGTH = 500;
 const MAX_MERGE_HOPS = 10;
+/** Fuentes que Mati quitó y se recuerdan para no volver a agregarlas. */
+const MAX_DISMISSED_SOURCES = 50;
+/** Aspectos con los que una fuente verifica o contradice; las demás solo son procedencia. */
+const VERIFYING_ASPECTS: readonly (EphemerisSource['aspect'] | undefined)[] = [
+  'original-release',
+  'event',
+];
 const ARTIST_ID = /^art_[A-Za-z0-9_-]+$/;
 const WORK_ID = /^wrk_[A-Za-z0-9_-]+$/;
 const QID = /^Q\d+$/;
@@ -157,8 +166,22 @@ const canonical = (value: unknown) =>
 const hash = (value: unknown) => createHash('sha256').update(canonical(value)).digest('hex');
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const unique = <T>(values: T[]) => [...new Set(values)];
+/**
+ * Una fuente es una declaración: proveedor, referencia, aspecto y valor. Wikidata da la misma
+ * referencia a todas las fechas de una propiedad, así que la referencia sola no la identifica.
+ */
 const sourceKey = (s: EphemerisSource) =>
-  `${s.provider}|${s.reference.trim().replace(/\/+$/, '').toLowerCase()}`;
+  [
+    s.provider,
+    s.reference.trim().replace(/\/+$/, '').toLowerCase(),
+    s.aspect ?? '',
+    canonical(s.value),
+  ].join('|');
+/** Grupo que una observación automática reemplaza entero. */
+const sourceGroup = (s: EphemerisSource) => `${s.provider}|${s.aspect ?? ''}`;
+/** Sin los datos de la consulta (`retrievedAt`): dos sondeos de los mismos datos son iguales. */
+const stableSources = (sources: EphemerisSource[]) =>
+  sources.map((s) => ({ ...s, retrievedAt: '' }));
 const summary = (e: Ephemeris) => ({
   status: e.status,
   statusBasis: e.statusBasis,
@@ -226,18 +249,78 @@ function mergeEntities(a: Entities, b: Entities): Entities {
   });
 }
 
-/** Une fuentes por proveedor y referencia; una misma fuente sin cambios conserva su consulta. */
+/**
+ * Une fuentes por declaración; una misma fuente sin cambios conserva su consulta. Una observación
+ * automática nunca reemplaza una cita de Mati.
+ */
 function mergeSources(current: EphemerisSource[], incoming: EphemerisSource[]): EphemerisSource[] {
   const byKey = new Map(current.map((s) => [sourceKey(s), s]));
+  const content = (s: EphemerisSource) => canonical({ ...s, retrievedAt: '', origin: '' });
   for (const source of incoming) {
-    const previous = byKey.get(sourceKey(source));
-    const same =
-      previous &&
-      canonical({ ...previous, retrievedAt: '' }) === canonical({ ...source, retrievedAt: '' });
-    if (!same) byKey.set(sourceKey(source), source);
+    const key = sourceKey(source);
+    const previous = byKey.get(key);
+    if (!previous) {
+      byKey.set(key, source);
+    } else if (content(previous) === content(source)) {
+      if (source.origin === 'manual') byKey.set(key, { ...previous, origin: 'manual' });
+    } else if (source.origin !== 'collector' || previous.origin === 'collector') {
+      byKey.set(key, source);
+    }
   }
   return [...byKey.values()];
 }
+
+const stamp = (sources: EphemerisSource[], origin: 'collector' | 'manual') =>
+  sources.map((s) => ({ ...s, origin }));
+
+/**
+ * Tope de fuentes tras unir (el ítem tiene límite de tamaño). Sobra: se descarta primero la fuente
+ * automática más vieja que no verifica y, si no alcanza, la automática más vieja. Las de Mati
+ * quedan; su cantidad ya se acota al citarlas.
+ */
+function capSources(sources: EphemerisSource[]): EphemerisSource[] {
+  const result = [...sources];
+  const oldest = (eligible: (s: EphemerisSource) => boolean) =>
+    result.reduce<number>(
+      (best, s, i) =>
+        eligible(s) && (best < 0 || s.retrievedAt < result[best]!.retrievedAt) ? i : best,
+      -1,
+    );
+  while (result.length > MAX_SOURCES) {
+    const automatic = (s: EphemerisSource) => s.origin === 'collector';
+    let index = oldest((s) => automatic(s) && !VERIFYING_ASPECTS.includes(s.aspect));
+    if (index < 0) index = oldest(automatic);
+    if (index < 0) break;
+    result.splice(index, 1);
+  }
+  return result;
+}
+
+/**
+ * Fuentes tras una observación automática: reemplaza las automáticas del mismo proveedor y aspecto
+ * (una referencia que cambió deja de contar), conserva las de Mati y no repone las que Mati quitó.
+ */
+function observeSources(current: Ephemeris, incoming: EphemerisSource[]): EphemerisSource[] {
+  const dismissed = new Set(current.dismissedSources ?? []);
+  const fresh = stamp(
+    incoming.filter((s) => !dismissed.has(sourceKey(s))),
+    'collector',
+  );
+  const groups = new Set(fresh.map(sourceGroup));
+  const keys = new Set(fresh.map(sourceKey));
+  const kept = current.sources.filter(
+    (s) => s.origin !== 'collector' || !groups.has(sourceGroup(s)) || keys.has(sourceKey(s)),
+  );
+  return capSources(mergeSources(kept, fresh));
+}
+
+/** Sin decisiones de Mati: se puede plegar en otro registro sin perder nada suyo. */
+const foldable = (e: Ephemeris) =>
+  e.origin === 'collector' &&
+  e.statusBasis === 'automatic' &&
+  !e.lockedFields?.length &&
+  !e.dismissedSources?.length &&
+  !Object.values(e.priorities).some((p) => p.basis === 'mati');
 
 const dateOf = (e: Pick<Ephemeris, 'year' | 'month' | 'day' | 'precision'>): DateValue => ({
   ...(e.year !== undefined && { year: e.year }),
@@ -440,15 +523,54 @@ export function createEphemerisService({
     updatedAt: now().toISOString(),
   });
 
-  /** Registro existente equivalente: misma obra tras una fusión del catálogo. */
-  async function findEquivalent(kind: EphemerisKind, workId: string | undefined) {
-    if (kind !== 'work-anniversary' || !workId) return undefined;
-    for (const candidate of await repository.listAll()) {
+  /** Lecturas compartidas por un lote de la recopilación. */
+  interface Lookup {
+    records(): Promise<Ephemeris[]>;
+    active(workId: string): Promise<string | undefined>;
+    /** Tras escribir: la próxima búsqueda vuelve a leer los registros. */
+    invalidate(): void;
+  }
+
+  function lookup(): Lookup {
+    let records: Promise<Ephemeris[]> | undefined;
+    const works = new Map<string, Promise<string | undefined>>();
+    return {
+      records: () => (records ??= repository.listAll()),
+      active: (workId) => {
+        if (!works.has(workId)) works.set(workId, activeWork(workId));
+        return works.get(workId)!;
+      },
+      invalidate: () => {
+        records = undefined;
+      },
+    };
+  }
+
+  /** Registros equivalentes: la misma obra vigente tras una o más fusiones del catálogo. */
+  async function findEquivalents(
+    kind: EphemerisKind,
+    workId: string | undefined,
+    on: Lookup = lookup(),
+  ): Promise<Ephemeris[]> {
+    if (kind !== 'work-anniversary' || !workId) return [];
+    const found: Ephemeris[] = [];
+    for (const candidate of await on.records()) {
       if (candidate.kind !== kind) continue;
       const own = candidate.identity.split('|')[1];
-      if (own && (await activeWork(own)) === workId) return candidate;
+      if (own && (await on.active(own)) === workId) found.push(candidate);
     }
-    return undefined;
+    return found;
+  }
+
+  /** Suma la evidencia y las entidades de un registro absorbido, sin pisar lo de Mati. */
+  function fold(survivor: Ephemeris, absorbed: Ephemeris): Ephemeris {
+    return {
+      ...survivor,
+      sources: capSources(mergeSources(survivor.sources, absorbed.sources)),
+      ...(!survivor.lockedFields?.includes('entities') && {
+        entities: mergeEntities(survivor.entities, absorbed.entities),
+      }),
+    };
   }
 
   function recordFromObservation(obs: Observation, identity: string, at: string): Ephemeris {
@@ -461,7 +583,7 @@ export function createEphemerisService({
         precision: obs.value.precision,
         recurrence: obs.recurrence,
         entities: normalizeEntities(obs.entities),
-        sources: mergeSources([], obs.sources),
+        sources: mergeSources([], stamp(obs.sources, 'collector')),
         status: 'pending',
         statusBasis: 'automatic',
         reviewReasons: [],
@@ -476,19 +598,31 @@ export function createEphemerisService({
     );
   }
 
-  /** Aplica la observación sin pisar decisiones de Mati ni invalidar por un fallo parcial. */
+  /**
+   * Aplica la observación sin pisar decisiones de Mati ni invalidar por un fallo parcial. Lo que
+   * Mati corrigió queda; la observación solo suma evidencia nueva.
+   */
   function applyObservation(current: Ephemeris, obs: Observation): Ephemeris {
     const at = now();
+    const locked = (field: LockedField) => current.lockedFields?.includes(field) ?? false;
     let next: Ephemeris = {
       ...current,
-      sources: mergeSources(current.sources, obs.sources),
-      entities: mergeEntities(current.entities, normalizeEntities(obs.entities)),
-      mourning: current.mourning || (obs.mourning ?? false),
+      sources: observeSources(current, obs.sources),
+      ...(!locked('entities') && {
+        entities: mergeEntities(current.entities, normalizeEntities(obs.entities)),
+      }),
+      ...(!locked('mourning') && { mourning: current.mourning || (obs.mourning ?? false) }),
     };
     const automatic = current.origin === 'collector' && current.statusBasis === 'automatic';
-    const dateChanged = automatic && !sameDate(dateOf(current), obs.value);
+    const dateChanged = automatic && !locked('date') && !sameDate(dateOf(current), obs.value);
     if (automatic) {
-      next = withDate({ ...next, label: obs.label.trim(), recurrence: obs.recurrence }, obs.value);
+      if (!locked('label')) next = { ...next, label: obs.label.trim() };
+      if (dateChanged) next = withDate(next, obs.value);
+      const recurrence = locked('recurrence') ? current.recurrence : obs.recurrence;
+      // Una recurrencia que no cabe en la fecha de Mati no se aplica.
+      if (dateProblems({ ...dateOf(next), recurrence }).length === 0) {
+        next = { ...next, recurrence };
+      }
     }
     if (current.statusBasis === 'mati') {
       if (obs.assessment.outcome === 'disagree') {
@@ -527,6 +661,7 @@ export function createEphemerisService({
     base: string,
     command: EphemerisCommand,
     horizon: { from: IsoDate; to: IsoDate },
+    on: Lookup,
   ): Promise<IngestItem> {
     const problems = [
       ...(EPHEMERIS_KINDS.includes(obs.kind) ? [] : ['kind']),
@@ -539,7 +674,7 @@ export function createEphemerisService({
     let identity: string;
     let subjectWork: string | undefined;
     try {
-      subjectWork = obs.subject.workId && (await activeWork(obs.subject.workId));
+      subjectWork = obs.subject.workId && (await on.active(obs.subject.workId));
       if (obs.subject.workId && !subjectWork) problems.push('unknown-work');
       identity = identityOf({
         kind: obs.kind,
@@ -554,22 +689,31 @@ export function createEphemerisService({
       return { identity, outcome: 'invalid', lostValidity: false, problems: unique(problems) };
     }
     const id = ephemerisId(identity);
-    const requestId = `${base.slice(0, 80)}-${hash(identity).slice(0, 12)}`;
+    // La huella excluye los datos de la consulta: repetir el sondeo de los mismos datos se
+    // reproduce. El requestId incluye los datos: otros datos para la misma identidad (reintento con
+    // cambios u otra observación del lote) son una evaluación nueva, nunca REQUEST_REUSED.
+    const stable = { ...obs, sources: stableSources(obs.sources) };
+    const requestId = `${base.slice(0, 76)}-${hash([identity, stable]).slice(0, 23)}`;
     let outcome: IngestItem['outcome'] = 'unchanged';
     const result = await execute(
       'ingest',
-      obs,
+      stable,
       { ...command, requestId, actor: 'system' },
       'system',
       async ({ uow, event }) => {
-        let found = await stageGet(uow, id);
-        if (!found) {
-          const equivalent = await findEquivalent(obs.kind, subjectWork);
-          if (equivalent) {
-            found = await stageGet(uow, equivalent.id);
-            if (found) await stageAlias(uow, id, equivalent.id);
-          }
+        const direct = await stageGet(uow, id);
+        const records = direct ? [direct] : [];
+        for (const candidate of await findEquivalents(obs.kind, subjectWork, on)) {
+          const staged = await stageGet(uow, candidate.id);
+          // Ya plegado (su id apunta a otro) o es el mismo registro directo.
+          if (!staged || staged.ephemeris.id !== candidate.id) continue;
+          if (records.some((r) => r.ephemeris.id === staged.ephemeris.id)) continue;
+          records.push(staged);
         }
+        // Sobrevive el registro con decisiones de Mati; si no hay, el directo. Los equivalentes sin
+        // decisiones de Mati se pliegan en él (su id queda como alias); si hay más de uno con
+        // decisiones suyas, se conservan y se marcan para que Mati resuelva.
+        const found = records.find((r) => !foldable(r.ephemeris)) ?? records[0];
         if (!found) {
           const created = classifyHorizon(
             applyObservation(recordFromObservation(obs, identity, now().toISOString()), obs),
@@ -577,29 +721,61 @@ export function createEphemerisService({
           );
           await stagePut(uow, created);
           event('ephemeris-recorded', created);
+          on.invalidate();
           outcome = 'created';
           return { data: created, lostValidity: false };
         }
+        const others = records.filter((r) => r !== found);
+        const absorbed = others.filter((o) => foldable(o.ephemeris));
+        const duplicates = others.filter((o) => !foldable(o.ephemeris));
         const current = found.ephemeris;
-        const merged = classifyHorizon(applyObservation(current, obs), horizon);
-        if (comparable(merged) === comparable(current)) {
+        const folded = absorbed.reduce((e, o) => fold(e, o.ephemeris), current);
+        let merged = classifyHorizon(applyObservation(folded, obs), horizon);
+        if (duplicates.length > 0) {
+          merged = {
+            ...merged,
+            reviewReasons: unique([...merged.reviewReasons, 'possible-duplicate']),
+          };
+        }
+        const changed = absorbed.length > 0 || comparable(merged) !== comparable(current);
+        const flagged = duplicates.filter(
+          (d) => !d.ephemeris.reviewReasons.includes('possible-duplicate'),
+        );
+        if (!changed && flagged.length === 0) {
           outcome = 'unchanged';
           return { data: current, lostValidity: false, noop: true };
         }
-        const next = bump(merged);
-        await stagePut(uow, next, found.key);
-        const action =
-          next.status !== current.status
-            ? next.status === 'verified'
-              ? 'ephemeris-verified'
-              : 'ephemeris-reopened'
-            : 'ephemeris-updated';
-        event(action, next, current);
-        outcome = 'updated';
-        return {
-          data: next,
-          lostValidity: current.status === 'verified' && next.status !== 'verified',
-        };
+        if (!direct) await stageAlias(uow, id, current.id);
+        if (!direct || absorbed.length > 0) on.invalidate();
+        let next = current;
+        if (changed) {
+          next = bump(merged);
+          await stagePut(uow, next, found.key);
+          const action =
+            next.status !== current.status
+              ? next.status === 'verified'
+                ? 'ephemeris-verified'
+                : 'ephemeris-reopened'
+              : 'ephemeris-updated';
+          event(action, next, current);
+        }
+        for (const other of absorbed) {
+          await uow.delete(EPHEMERIS_PARTITION, other.key);
+          await stageAlias(uow, other.ephemeris.id, next.id);
+        }
+        for (const duplicate of flagged) {
+          const marked = bump({
+            ...duplicate.ephemeris,
+            reviewReasons: unique([...duplicate.ephemeris.reviewReasons, 'possible-duplicate']),
+          });
+          await stagePut(uow, marked, duplicate.key);
+          event('ephemeris-updated', marked, duplicate.ephemeris);
+        }
+        outcome = changed ? 'updated' : 'unchanged';
+        const lost = [current, ...absorbed.map((o) => o.ephemeris)].some(
+          (e) => e.status === 'verified',
+        );
+        return { data: next, lostValidity: lost && next.status !== 'verified' };
       },
     );
     return {
@@ -611,14 +787,20 @@ export function createEphemerisService({
     };
   }
 
+  /** Las decisiones las firma Mati: otro actor no las toma en su nombre. */
+  function requireMati(command: EphemerisCommand) {
+    if ((command.actor ?? 'mati') !== 'mati') invalid('Solo Mati toma esta decisión');
+  }
+
   /** Orden de Mati sobre un registro existente. */
-  function decide(
+  async function decide(
     name: string,
     id: string,
     payload: unknown,
     command: EphemerisCommand,
     change: (current: Ephemeris) => { next: Ephemeris; action: EphemerisEventAction },
   ): Promise<EphemerisOutcome> {
+    requireMati(command);
     return execute(
       name,
       { id, payload, expectedVersion: command.expectedVersion ?? null },
@@ -636,6 +818,28 @@ export function createEphemerisService({
         };
       },
     );
+  }
+
+  /**
+   * Lista de fuentes que fija Mati. Las que ya estaban conservan su origen; las nuevas son suyas.
+   * Las que quita se recuerdan para que la recopilación no las reponga.
+   */
+  function citeSources(current: Ephemeris, sources: EphemerisSource[]): Ephemeris {
+    const known = new Map(current.sources.map((s) => [sourceKey(s), s.origin]));
+    const next = mergeSources(
+      [],
+      sources.map((s) => ({ ...s, origin: known.get(sourceKey(s)) ?? 'manual' })),
+    );
+    const keys = new Set(next.map(sourceKey));
+    const dismissed = unique([
+      ...(current.dismissedSources ?? []),
+      ...current.sources.map(sourceKey).filter((key) => !keys.has(key)),
+    ])
+      .filter((key) => !keys.has(key))
+      .slice(-MAX_DISMISSED_SOURCES);
+    const cited: Ephemeris = { ...current, sources: next, dismissedSources: dismissed };
+    if (dismissed.length === 0) delete cited.dismissedSources;
+    return cited;
   }
 
   /** Si un cambio de Mati deja sin evidencia lo verificado automáticamente, vuelve a pendiente. */
@@ -668,7 +872,8 @@ export function createEphemerisService({
       const rest = { ...command };
       delete rest.horizon;
       const items: IngestItem[] = [];
-      for (const obs of observations) items.push(await ingestOne(obs, base, rest, horizon));
+      const on = lookup();
+      for (const obs of observations) items.push(await ingestOne(obs, base, rest, horizon, on));
       return { items, requestId: base };
     },
 
@@ -686,9 +891,23 @@ export function createEphemerisService({
         if (!Number.isInteger(input.priority.year)) problems.push('priority-year');
       }
       if (problems.length > 0) invalid(`Datos no válidos: ${unique(problems).join(', ')}`);
+      requireMati(command);
+      // La identidad usa la obra vigente: una obra fusionada no abre un registro aparte.
+      let subjectWork = workId;
+      if (kind === 'work-anniversary' && workId && WORK_ID.test(workId)) {
+        subjectWork = await activeWork(workId);
+        if (!subjectWork) fail('NOT_FOUND', `No existe la obra ${workId}`);
+      }
       let identity: string;
       try {
-        identity = identityOf({ kind, slug, artistId, workId, releaseGroupMbid, wikidata });
+        identity = identityOf({
+          kind,
+          slug,
+          artistId,
+          workId: subjectWork,
+          releaseGroupMbid,
+          wikidata,
+        });
       } catch (error) {
         if (error instanceof EphemerisDomainError) invalid(error.message);
         throw error;
@@ -705,6 +924,10 @@ export function createEphemerisService({
       return execute('register', input, command, 'mati', async ({ uow, event }) => {
         const id = ephemerisId(identity);
         if (await stageGet(uow, id)) fail('ALREADY_EXISTS', `La efeméride ${id} ya existe`);
+        const [equivalent] = await findEquivalents(kind, subjectWork);
+        if (equivalent) {
+          fail('ALREADY_EXISTS', `La obra ya tiene la efeméride ${equivalent.id}`);
+        }
         const at = now().toISOString();
         const created = withDate(
           {
@@ -715,7 +938,7 @@ export function createEphemerisService({
             precision: input.value.precision,
             recurrence: input.recurrence,
             entities,
-            sources: mergeSources([], input.sources),
+            sources: mergeSources([], stamp(input.sources, 'manual')),
             status: 'pending',
             statusBasis: 'automatic',
             reviewReasons: [],
@@ -760,17 +983,29 @@ export function createEphemerisService({
       if (patch.entities) await requireEntities(patch.entities);
       return decide('update', id, patch, command, (current) => {
         let next: Ephemeris = {
-          ...current,
+          ...(patch.sources ? citeSources(current, patch.sources) : current),
           ...(patch.label !== undefined && { label: patch.label.trim() }),
           ...(patch.recurrence && { recurrence: patch.recurrence }),
           ...(patch.entities && { entities: normalizeEntities(patch.entities) }),
-          ...(patch.sources && { sources: mergeSources([], patch.sources) }),
           ...(patch.mourning !== undefined && { mourning: patch.mourning }),
         };
         if (patch.value) next = withDate(next, patch.value);
         const once = { ...dateOf(next), recurrence: next.recurrence };
         if (dateProblems(once).length > 0) invalid('La fecha no es válida para su recurrencia');
         const dateChanged = !sameDate(dateOf(current), dateOf(next));
+        // Lo que Mati cambió queda fijo frente a la recopilación.
+        const edited: LockedField[] = [
+          ...(next.label !== current.label ? (['label'] as const) : []),
+          ...(dateChanged ? (['date'] as const) : []),
+          ...(next.recurrence !== current.recurrence ? (['recurrence'] as const) : []),
+          ...(canonical(next.entities) !== canonical(current.entities)
+            ? (['entities'] as const)
+            : []),
+          ...(next.mourning !== current.mourning ? (['mourning'] as const) : []),
+        ];
+        if (edited.length > 0) {
+          next = { ...next, lockedFields: unique([...(current.lockedFields ?? []), ...edited]) };
+        }
         if (dateChanged && next.status === 'verified') {
           next = transition(next, 'pending', {
             actor: 'mati',
@@ -825,14 +1060,14 @@ export function createEphemerisService({
     addSource(id: string, source: EphemerisSource, command: EphemerisCommand = {}) {
       const problems = sourceProblems([source]);
       if (problems.length > 0) invalid(`Fuente no válida: ${problems.join(', ')}`);
-      return decide('add-source', id, source, command, (current) => ({
-        next: revalidate(
-          { ...current, sources: mergeSources(current.sources, [source]) },
-          'evidence-changed',
-          'mati',
-        ),
-        action: 'ephemeris-updated',
-      }));
+      return decide('add-source', id, source, command, (current) => {
+        const cited = citeSources(current, [...current.sources, source]);
+        if (cited.sources.length > MAX_SOURCES) invalid('Fuente no válida: too-many-sources');
+        return {
+          next: revalidate(cited, 'evidence-changed', 'mati'),
+          action: 'ephemeris-updated',
+        };
+      });
     },
 
     /** Resultado de una reverificación (la consulta externa ocurre antes, fuera de la orden). */
@@ -855,7 +1090,7 @@ export function createEphemerisService({
         async ({ uow, event }) => {
           const { ephemeris: current, key } = await load(uow, id, command.expectedVersion);
           // Las fuentes consultadas quedan como procedencia, sin cambiar la fecha del registro.
-          const withSources = { ...current, sources: mergeSources(current.sources, sources) };
+          const withSources = { ...current, sources: observeSources(current, sources) };
           const { next: checked, lostValidity } = applyCheck(withSources, result, now());
           const next = bump(checked);
           await stagePut(uow, next, key);

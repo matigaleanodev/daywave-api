@@ -15,6 +15,11 @@ import type { Target } from './targets.ts';
 export interface CollectorSources {
   musicbrainz: Pick<MusicBrainz, 'artistLifeSpan' | 'releaseGroupDate' | 'recordingFirstRelease'>;
   wikidata: Pick<Wikidata, 'datedStatements'>;
+  /**
+   * Si el plazo de estas fuentes ya no admite un pedido útil: un error en ese estado es falta de
+   * tiempo, no una caída del proveedor.
+   */
+  exhausted?(): boolean;
 }
 
 /** `unavailable`: un proveedor falló; el objetivo se vuelve a consultar, nada se invalida. */
@@ -126,11 +131,25 @@ export async function probeTargets(
     lookup(wikidata, 'recording', byRecording, PROPERTIES.work),
   ]);
 
+  // Sin la consulta de Wikidata del objetivo, o con MusicBrainz ya fallando en este lote, el
+  // objetivo queda no disponible sin pedir más: un proveedor caído no consume el plazo del resto.
+  let musicbrainzDown = false;
+  const unavailable = (target: Target) =>
+    outcomes.set(target.key, { status: 'unavailable', detail: 'source-error' });
   for (const target of targets) {
+    if (musicbrainzDown) {
+      unavailable(target);
+      continue;
+    }
     if (target.type === 'artist') {
+      if (main.error) {
+        unavailable(target);
+        continue;
+      }
       const result = await musicbrainz.artistLifeSpan(target.mbid);
-      if (result.status === 'error' || main.error) {
-        outcomes.set(target.key, { status: 'unavailable', detail: 'source-error' });
+      if (result.status === 'error') {
+        musicbrainzDown = true;
+        unavailable(target);
         continue;
       }
       const span = result.status === 'ok' ? result.data : undefined;
@@ -168,12 +187,17 @@ export async function probeTargets(
         ],
       });
     } else if (target.type === 'work') {
+      const found = target.workMbid ? main : recordings;
+      if (found.error) {
+        unavailable(target);
+        continue;
+      }
       const result = target.recordingMbid
         ? await musicbrainz.recordingFirstRelease(target.recordingMbid)
         : undefined;
-      const found = target.workMbid ? main : recordings;
-      if (result?.status === 'error' || found.error) {
-        outcomes.set(target.key, { status: 'unavailable', detail: 'source-error' });
+      if (result?.status === 'error') {
+        musicbrainzDown = true;
+        unavailable(target);
         continue;
       }
       const wd = wikidataOf(found, target.workMbid ?? target.recordingMbid);
@@ -205,9 +229,14 @@ export async function probeTargets(
         ),
       });
     } else {
+      if (main.error) {
+        unavailable(target);
+        continue;
+      }
       const result = await musicbrainz.releaseGroupDate(target.releaseGroupMbid);
-      if (result.status === 'error' || main.error) {
-        outcomes.set(target.key, { status: 'unavailable', detail: 'source-error' });
+      if (result.status === 'error') {
+        musicbrainzDown = true;
+        unavailable(target);
         continue;
       }
       const wd = wikidataOf(main, target.releaseGroupMbid);

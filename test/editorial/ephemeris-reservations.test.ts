@@ -185,6 +185,55 @@ describe('reservas de fecha por efemérides', () => {
     expect(await dayOf(w.store)).toBeUndefined();
   });
 
+  it('una fecha fijada sin canción (aplazada) tampoco se reserva', async () => {
+    const w = world([work(1), work(2)]);
+    const eph = await seedEphemeris(w.store, verifiedEphemeris(2));
+    await w.service.assign(DATE, await w.approved(1));
+    await w.service.setPinned(DATE, true);
+    await w.service.postpone(DATE, { override: true }, { reason: 'la muevo' });
+    expect(await dayOf(w.store)).toMatchObject({ pinned: true });
+    expect((await dayOf(w.store))?.entryId).toBeUndefined();
+    await expect(w.service.reserveDate(DATE, eph.id)).rejects.toEqual(code('PINNED'));
+    expect((await dayOf(w.store))?.reservedFor).toBeUndefined();
+  });
+
+  it('asignar con una de las efemérides reservadas deja rastro de las otras que se liberan', async () => {
+    const w = world([work(2), work(3)]);
+    const a = await seedEphemeris(w.store, verifiedEphemeris(2));
+    const b = await seedEphemeris(w.store, verifiedEphemeris(3));
+    await w.service.reserveDate(DATE, a.id);
+    await w.service.reserveDate(DATE, b.id);
+    const used = await w.service.assign(DATE, await w.approved(2), { ephemerisId: a.id });
+    expect(used.data.reservedFor).toBeUndefined();
+    expect(used.warnings).toEqual([expect.stringContaining(b.id)]);
+    expect(used.warnings.join(' ')).not.toContain(a.id);
+    const released = (await w.service.history({ date: DATE })).filter(
+      (e) => e.action === 'reservation-released',
+    );
+    expect(released).toEqual([
+      expect.objectContaining({
+        ephemerisId: b.id,
+        after: expect.objectContaining({ cause: 'assigned', released: [b.id] }),
+      }),
+    ]);
+  });
+
+  it('una liberación por invalidez no procede si la efeméride vuelve a valer para la fecha', async () => {
+    const w = world([work(2)]);
+    const eph = await seedEphemeris(w.store, verifiedEphemeris(2));
+    await w.service.reserveDate(DATE, eph.id);
+    const late = { expectedEphemerisId: eph.id, cause: 'invalidated' };
+    const system = { actor: 'system' as const, reason: 'la efeméride quedó rejected' };
+    await expect(w.service.releaseReservation(DATE, late, system)).rejects.toEqual(
+      code('VERSION_CONFLICT'),
+    );
+    expect((await dayOf(w.store))?.reservedFor).toEqual([eph.id]);
+    // Sin `cause: invalidated` (Mati libera a mano) no se mira la efeméride.
+    await seedEphemeris(w.store, { ...eph, status: 'rejected', statusBasis: 'mati' });
+    const done = await w.service.releaseReservation(DATE, late, system);
+    expect(done.data.reservedFor).toBeUndefined();
+  });
+
   it('lista las reservas del tramo con el estado de sus efemérides', async () => {
     const w = world([work(2)]);
     const eph = await seedEphemeris(w.store, verifiedEphemeris(2));

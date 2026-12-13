@@ -225,6 +225,64 @@ describe('API admin de efemérides con los casos de uso reales', () => {
     expect(checks).toEqual([eph.id]);
   });
 
+  it('repetir el mismo PATCH con fuentes agregadas reproduce el resultado, no choca', async () => {
+    const { call } = setup();
+    const eph = await registered(call);
+    const body = {
+      requestId: 'e2e-eph-0040',
+      reason: 'Otra cita',
+      expectedVersion: 1,
+      addSources: [{ provider: 'press', reference: 'https://diario.example/n' }],
+    };
+    const first = await call('PATCH', `/api/admin/events/${eph.id}`, { body });
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    expect(first.body.data.sources.map((s: { provider: string }) => s.provider)).toEqual([
+      'official',
+      'press',
+    ]);
+    const retry = await call('PATCH', `/api/admin/events/${eph.id}`, { body });
+    expect(retry.status, JSON.stringify(retry.body)).toBe(200);
+    expect(retry.body).toMatchObject({ replayed: true, eventId: first.body.eventId });
+    expect(retry.body.data).toEqual(first.body.data);
+    // Otro cuerpo con el mismo requestId sigue siendo otra orden.
+    const other = await call('PATCH', `/api/admin/events/${eph.id}`, {
+      body: { ...body, addSources: [{ provider: 'press', reference: 'https://otro.example/m' }] },
+    });
+    expect(other.status).toBe(409);
+    expect(other.body.error.code).toBe('REQUEST_REUSED');
+  });
+
+  it('la reverificación no reproduce el resultado de otra orden con el mismo requestId', async () => {
+    const { call, checks } = setup(async () => ({ outcome: 'confirmed' }));
+    const eph = await registered(call);
+    const verified = await call('POST', `/api/admin/events/${eph.id}/verify`, {
+      body: { requestId: 'rev-dec-0001', reason: 'Fuente oficial', expectedVersion: 1 },
+    });
+    expect(verified.status).toBe(200);
+    for (const expectedVersion of [99, 1]) {
+      const reused = await call('POST', `/api/admin/events/${eph.id}/reverify`, {
+        body: { requestId: 'rev-dec-0001', reason: 'Fuente oficial', expectedVersion },
+      });
+      expect(reused.status, JSON.stringify(reused.body)).toBe(409);
+      expect(reused.body.error.code).toBe('REQUEST_REUSED');
+    }
+    expect(checks).toEqual([]);
+
+    const body = { requestId: 'rev-dec-0002', reason: 'Reviso', expectedVersion: 2 };
+    const first = await call('POST', `/api/admin/events/${eph.id}/reverify`, { body });
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    const replay = await call('POST', `/api/admin/events/${eph.id}/reverify`, { body });
+    expect(replay.body).toMatchObject({ replayed: true, eventId: first.body.eventId });
+    for (const changed of [{ expectedVersion: 3 }, { reason: 'Otro motivo' }]) {
+      const reused = await call('POST', `/api/admin/events/${eph.id}/reverify`, {
+        body: { ...body, ...changed },
+      });
+      expect(reused.status, JSON.stringify(reused.body)).toBe(409);
+      expect(reused.body.error.code).toBe('REQUEST_REUSED');
+    }
+    expect(checks).toEqual([eph.id]);
+  });
+
   it('el estado de la recopilación es nulo hasta la primera corrida del mes', async () => {
     const { call, store } = setup();
     expect((await call('GET', '/api/admin/events/collection')).body.data).toBeNull();

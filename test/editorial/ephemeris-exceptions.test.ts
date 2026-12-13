@@ -245,3 +245,37 @@ describe('E-1 y E-2 respaldadas por una efeméride registrada', () => {
     expect(result.data.exception).toBeUndefined();
   });
 });
+
+describe('volver a guardar la misma entrada con una E-1 guardada', () => {
+  it('se contrasta con el registro: si ya no la respalda, se rechaza sin tocar la fecha', async () => {
+    const w = await nearby();
+    const eph = await seedEphemeris(w.store, verifiedEphemeris(2));
+    await w.service.assign(DATE, w.candidate, { exception: e1(eph.id) });
+    // Mientras la efeméride vale, guardar de nuevo conserva la excepción.
+    const again = await w.service.assign(DATE, w.candidate, { accept: [] });
+    expect(again.data.exception).toMatchObject({ kind: 'E-1', ephemerisId: eph.id });
+
+    await seedEphemeris(w.store, { ...eph, status: 'rejected', statusBasis: 'mati' });
+    const before = (await w.store.get('DAY', DATE))?.version;
+    const error = await w.service.assign(DATE, w.candidate, { accept: [] }).catch((e) => e);
+    expect(error).toEqual(code('RULE_VIOLATION'));
+    expect((error as Error).message).toContain(eph.id);
+    expect((await w.store.get('DAY', DATE))?.version).toBe(before);
+  });
+
+  it('la revalidación del tick no cambia: conserva la excepción guardada y la canción (D3-6)', async () => {
+    const w = await nearby();
+    const eph = await seedEphemeris(w.store, verifiedEphemeris(2));
+    const entryId = w.candidate;
+    await w.service.assign(DATE, entryId, { exception: e1(eph.id) });
+    await seedEphemeris(w.store, { ...eph, status: 'rejected', statusBasis: 'mati' });
+    const outcome = await w.service.revalidate({ actor: 'system' });
+    expect(outcome.publication).toEqual(
+      expect.arrayContaining([expect.objectContaining({ date: DATE, published: true })]),
+    );
+    expect((await w.store.get('DAY', DATE))?.data).toMatchObject({
+      entryId,
+      exception: { kind: 'E-1', ephemerisId: eph.id },
+    });
+  });
+});

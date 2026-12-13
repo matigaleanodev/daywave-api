@@ -129,6 +129,24 @@ describe('contraste entre MusicBrainz y Wikidata', () => {
     expect(result.assessment.outcome).toBe('agree');
   });
 
+  it('una declaración redundante de solo año no tapa la que coincide al día', () => {
+    const result = birth('1962-03-12', [
+      statement('+1962-00-00T00:00:00Z', 9, { statement: 'anio' }),
+      statement('+1962-03-12T00:00:00Z', 11),
+    ]);
+    expect(result.assessment).toEqual({ outcome: 'agree', reasons: [] });
+    expect(result.value).toEqual({ year: 1962, month: 3, day: 12, precision: 'day' });
+  });
+
+  it('con una declaración de solo año, dos días distintos siguen siendo discrepancia', () => {
+    const result = birth('1962-03-12', [
+      statement('+1962-00-00T00:00:00Z', 9, { statement: 'anio' }),
+      statement('+1962-03-12T00:00:00Z', 11),
+      statement('+1962-04-01T00:00:00Z', 11, { statement: 'otra' }),
+    ]);
+    expect(result.assessment.reasons).toContain('sources-disagree');
+  });
+
   it('un calendario juliano no se convierte: queda incompleta', () => {
     const result = birth('1962-03-12', [
       statement('+1962-02-27T00:00:00Z', 11, {
@@ -180,6 +198,22 @@ describe('contraste entre MusicBrainz y Wikidata', () => {
         aspect: 'original-release',
         reference: `https://musicbrainz.org/release-group/${MB_RELEASE_GROUP}`,
       });
+    });
+
+    it('un año redundante no tapa la publicación original al día', () => {
+      const result = album('1991-09-24', [
+        release('+1991-00-00T00:00:00Z', { precision: 9, statement: 'anio' }),
+        release('+1991-09-24T00:00:00Z'),
+        release('+1991-11-02T00:00:00Z', { statement: 'uk', place: 'Q145' }),
+      ]);
+      expect(result.assessment.outcome).toBe('agree');
+      expect(result.sources).toContainEqual(
+        expect.objectContaining({
+          provider: 'wikidata',
+          aspect: 'original-release',
+          value: { year: 1991, month: 9, day: 24, precision: 'day' },
+        }),
+      );
     });
 
     it('la publicación más antigua cuenta como original aunque tenga país', () => {

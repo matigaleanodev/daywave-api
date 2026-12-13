@@ -36,6 +36,11 @@ export const SCAN_PARTITION = 'EPHSCAN';
 export const RESCAN_AFTER_DAYS = 365;
 /** Tras una caída de proveedor, la corrida espera antes de volver a pedir. */
 export const RETRY_AFTER_MS = 30 * 60_000;
+/**
+ * Ticks seguidos en que un mismo objetivo puede fallar antes de saltearlo este mes (sin marca:
+ * el mes siguiente se vuelve a consultar). Evita que un objetivo trabe la corrida para siempre.
+ */
+export const MAX_TARGET_FAILURES = 3;
 /** Duración prevista de un pedido (cola por host de 1 a 1,1 s más la respuesta). */
 export const DEFAULT_REQUEST_MS = 2_000;
 /** Margen para guardar el avance (una transacción) al final de cada lote. */
@@ -73,6 +78,8 @@ export interface CollectionState {
   completedAt?: string;
   retryAfter?: string;
   lastError?: { at: string; detail: string };
+  /** Objetivo que detuvo la corrida y en cuántos ticks seguidos falló. */
+  failures?: { key: string; count: number };
   version: number;
 }
 
@@ -209,6 +216,7 @@ class Progress {
   #counted = false;
   cursor: string | undefined;
   error: { at: string; detail: string } | undefined;
+  failures: CollectionState['failures'];
 
   readonly store: EditorialStore;
   readonly now: Date;
@@ -219,6 +227,13 @@ class Progress {
     this.#state = state;
     this.#absent = absent;
     this.cursor = state.cursor;
+    this.failures = state.failures;
+  }
+
+  /** El cursor pasa el objetivo: deja de contar como el que viene fallando. */
+  pass(target: Target) {
+    this.cursor = target.key;
+    if (this.failures?.key === target.key) this.failures = undefined;
   }
 
   get state() {
@@ -238,7 +253,7 @@ class Progress {
       },
       expect: previous?.version ?? 'absent',
     });
-    this.cursor = target.key;
+    this.pass(target);
   }
 
   /** Guarda marcas y avance en una escritura; `false` si otra corrida cambió el estado. */
@@ -248,6 +263,7 @@ class Progress {
       this.cursor !== this.#state.cursor ||
       completed ||
       this.error !== undefined ||
+      this.failures !== this.#state.failures ||
       this.run.skipped !== this.#saved.skipped;
     if (!changed) return true;
     const at = this.now.toISOString();
@@ -258,11 +274,13 @@ class Progress {
     if (!this.#counted) counts.runs++;
     const rest = { ...this.#state };
     delete rest.retryAfter;
+    delete rest.failures;
     const next: CollectionState = {
       ...rest,
       counts,
       updatedAt: at,
       ...(this.cursor !== undefined && { cursor: this.cursor }),
+      ...(this.failures && { failures: this.failures }),
       ...(completed && { status: 'completed' as const, completedAt: at }),
       ...(this.error && {
         lastError: this.error,
@@ -341,14 +359,16 @@ export async function collectEphemerides(
     const target = pending[i]!;
     if (!due(target)) {
       run.skipped++;
-      progress.cursor = target.key;
+      progress.pass(target);
       i++;
       continue;
     }
-    // Lote: objetivos consecutivos del mismo tipo que necesitan consulta.
+    // Lote: objetivos consecutivos del mismo tipo que necesitan consulta. El objetivo que viene
+    // fallando va solo, para no arrastrar al resto (ni una consulta de Wikidata demasiado grande).
     let end = i;
     while (end < pending.length && pending[end]!.type === target.type && due(pending[end]!)) end++;
-    const size = batchSize(target.type, end - i, maxRequests, budget, requestMs);
+    const isolate = progress.failures?.key === target.key;
+    const size = batchSize(target.type, isolate ? 1 : end - i, maxRequests, budget, requestMs);
     if (size === 0) {
       stop = 'budget';
       break;
@@ -360,7 +380,19 @@ export async function collectEphemerides(
     for (const item of batch) {
       const outcome = outcomes.get(item.key);
       if (outcome?.status !== 'ok') {
+        // Sin plazo para pedir no es una caída: se sigue en el próximo tick, sin esperar.
+        if (deps.sources.exhausted?.()) {
+          stop = 'budget';
+          break;
+        }
         run.unavailable++;
+        const count = progress.failures?.key === item.key ? progress.failures.count + 1 : 1;
+        if (count >= MAX_TARGET_FAILURES) {
+          // Se saltea este mes sin marca ni ingreso: nada verificado se invalida.
+          progress.pass(item);
+          continue;
+        }
+        progress.failures = { key: item.key, count };
         stop = 'source-unavailable';
         progress.error = { at, detail: outcome?.detail ?? 'no-outcome' };
         break;

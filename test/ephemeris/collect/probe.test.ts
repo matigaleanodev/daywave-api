@@ -161,6 +161,24 @@ describe('consulta de un lote de objetivos', () => {
     }
   });
 
+  it('si falló la consulta de Wikidata del lote no se llama a MusicBrainz', async () => {
+    const other = { ...artist, key: 'art#art_b', artistId: 'art_b', mbid: MB_GROUP };
+    for (const batch of [[artist, other], [work], [album]]) {
+      const { sources, calls } = fakeSources({ down: { wikidata: true } });
+      const outcomes = await probeTargets(batch, sources);
+      expect([...outcomes.values()].map((o) => o.status)).toEqual(batch.map(() => 'unavailable'));
+      expect(calls.filter((c) => c.startsWith('mb:'))).toEqual([]);
+    }
+  });
+
+  it('el primer error de MusicBrainz corta el lote: el resto queda no disponible sin pedir', async () => {
+    const third = { ...artist, key: 'art#art_c', artistId: 'art_c', mbid: MB_GROUP };
+    const { sources, calls } = fakeSources({ down: { musicbrainz: true } });
+    const outcomes = await probeTargets([artist, third], sources);
+    expect([...outcomes.values()].map((o) => o.status)).toEqual(['unavailable', 'unavailable']);
+    expect(calls.filter((c) => c.startsWith('mb:'))).toEqual([`mb:artist:${MB_PERSON}`]);
+  });
+
   it('rechaza lotes mezclados', async () => {
     const { sources } = fakeSources({});
     await expect(probeTargets([artist, work], sources)).rejects.toThrow();

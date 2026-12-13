@@ -348,3 +348,113 @@ describe('fallas de proveedores y concurrencia', () => {
     expect((await readCollectionStatus(store, NOW))?.cursor).toBe('zzz');
   });
 });
+
+describe('orden del cursor', () => {
+  it('ordena como compara el cursor: un id base64url con mayúscula no queda sin consultar', async () => {
+    const { deps, calls, store } = setup(2);
+    const ids = ['art_a', 'art_B'];
+    deps.catalog = new InMemoryCatalogRepository({
+      artists: ids.map((id, n) =>
+        catalogArtist({
+          id,
+          mbid: { value: mbid(n + 1), source: 'musicbrainz', retrievedAt: '', confidence: 'high' },
+        }),
+      ),
+      works: ids.map((id) => {
+        const work = catalogWork({ id: `wrk_${id}`, artistIds: [id] }, { observed: {} });
+        delete work.mbWorkId;
+        delete work.recordings[0]!.mbid;
+        return work;
+      }),
+      xrefs: {},
+    });
+    // Wikidata + 1 artista por corrida: el cursor queda entre los dos.
+    await run(deps, NOW, 2);
+    const second = await run(deps, NOW, 2);
+    const third = await run(deps, NOW, 2);
+    expect([second.status, third.status]).toContain('ok');
+    expect(new Set(calls.filter((c) => c.startsWith('mb:artist:')))).toEqual(
+      new Set([`mb:artist:${mbid(1)}`, `mb:artist:${mbid(2)}`]),
+    );
+    expect((await readCollectionStatus(store, NOW))?.counts).toMatchObject({ queried: 2 });
+  });
+});
+
+describe('un objetivo que falla siempre', () => {
+  const failing = (deps: CollectorDeps, broken: string) => {
+    const inner = deps.sources.musicbrainz;
+    deps.sources = {
+      ...deps.sources,
+      musicbrainz: {
+        ...inner,
+        artistLifeSpan: async (id) => {
+          const result = await inner.artistLifeSpan(id);
+          return id === broken
+            ? { status: 'error', url: 'https://x.test', error: 'HTTP 502' }
+            : result;
+        },
+      },
+    };
+  };
+  const later = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
+
+  it('tras tres ticks fallidos se saltea como no disponible y el mes se completa', async () => {
+    const { deps, calls, store, ingested } = setup(3);
+    failing(deps, mbid(2));
+    const first = await run(deps);
+    expect(first).toMatchObject({ status: 'partial', reason: 'source-unavailable' });
+    expect((await readCollectionStatus(store, NOW))?.cursor).toBe('art#art_001');
+
+    // El reintento consulta solo al objetivo que falló, para aislarlo del resto del lote.
+    const before = calls.length;
+    const second = await run(deps, later(31));
+    expect(second).toMatchObject({ status: 'partial', reason: 'source-unavailable' });
+    expect(calls.slice(before)).toEqual(['wd:artist:1', `mb:artist:${mbid(2)}`]);
+
+    const third = await run(deps, later(62));
+    expect(third).toMatchObject({ status: 'ok', more: false });
+    const state = await readCollectionStatus(store, later(62));
+    expect(state).toMatchObject({ status: 'completed', counts: { queried: 2, unavailable: 3 } });
+    // Sin marca: el mes siguiente se vuelve a consultar; nada se ingresó por él.
+    expect((await store.list('EPHSCAN')).map((m) => m.date)).toEqual([
+      'art#art_001',
+      'art#art_003',
+    ]);
+    expect(ingested.map((i) => i.observations[0]?.subject.artistId)).toEqual([
+      'art_001',
+      'art_003',
+    ]);
+  });
+
+  it('si el objetivo vuelve a responder, la cuenta de fallas se reinicia', async () => {
+    const { deps, store } = setup(3);
+    const original = deps.sources;
+    failing(deps, mbid(2));
+    await run(deps);
+    deps.sources = original;
+    const recovered = await run(deps, later(31));
+    expect(recovered).toMatchObject({ status: 'ok', more: false });
+    const state = await readCollectionStatus(store, later(31));
+    expect(state?.counts).toMatchObject({ queried: 3, unavailable: 1 });
+    expect(state?.failures).toBeUndefined();
+  });
+
+  it('quedarse sin plazo de fuentes no cuenta como caída de proveedor', async () => {
+    const { deps, store } = setup(2);
+    deps.sources = {
+      ...deps.sources,
+      musicbrainz: {
+        ...deps.sources.musicbrainz,
+        artistLifeSpan: () =>
+          Promise.resolve({ status: 'error', url: 'https://x.test', error: 'budget' }),
+      },
+      exhausted: () => true,
+    };
+    const result = await run(deps);
+    expect(result).toMatchObject({ status: 'partial', more: true, reason: 'budget' });
+    const state = await readCollectionStatus(store, NOW);
+    expect(state?.retryAfter).toBeUndefined();
+    expect(state?.lastError).toBeUndefined();
+    expect(state?.failures).toBeUndefined();
+  });
+});

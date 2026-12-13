@@ -72,7 +72,15 @@ export interface EphemerisSource {
   /** Wikidata: la declaración tiene referencias. */
   referenced?: boolean;
   retrievedAt: string;
+  /**
+   * `collector`: la trajo un proceso automático y otra observación del mismo proveedor y aspecto la
+   * reemplaza. `manual` (o sin dato): la citó Mati y ningún proceso la quita.
+   */
+  origin?: 'collector' | 'manual';
 }
+
+/** Campos que Mati corrigió a mano: la recopilación ya no los pisa. */
+export type LockedField = 'label' | 'date' | 'recurrence' | 'entities' | 'mourning';
 
 export interface Entities {
   artistIds: string[];
@@ -122,6 +130,10 @@ export interface Ephemeris {
   reviewAfter?: IsoDate;
   lastCheck?: CheckResult;
   origin: 'collector' | 'manual';
+  /** Lo que Mati corrigió; una observación posterior solo suma evidencia nueva. */
+  lockedFields?: LockedField[];
+  /** Claves de fuentes que Mati quitó: la recopilación no las vuelve a agregar. */
+  dismissedSources?: string[];
   revision: number;
   createdAt: string;
   updatedAt: string;
@@ -306,6 +318,8 @@ export function classify(
 }
 
 const COUNTED_ASPECTS = new Set<SourceAspect | undefined>([undefined, 'original-release', 'event']);
+/** Solo una fuente que dice fechar el hecho original puede contradecirlo; sin aspecto, no. */
+const CONTRADICTING_ASPECTS = new Set<SourceAspect | undefined>(['original-release', 'event']);
 const FIELDS = ['year', 'month', 'day'] as const;
 const fieldsOf = (precision: Precision) =>
   precision === 'day' ? FIELDS : precision === 'month' ? FIELDS.slice(0, 2) : FIELDS.slice(0, 1);
@@ -331,8 +345,34 @@ function contradicts(eph: Ephemeris, source: EphemerisSource) {
   );
 }
 
-const normalizeReference = (reference: string) =>
-  reference.trim().replace(/\/+$/, '').toLowerCase();
+/** URL http(s) de la referencia, si lo es. */
+function urlOf(reference: string): URL | undefined {
+  try {
+    const url = new URL(reference.trim());
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const stripWww = (host: string) => host.toLowerCase().replace(/^www\./, '');
+
+/** Misma cita aunque cambie el esquema, la consulta, el fragmento o la barra final. */
+export function normalizeReference(reference: string): string {
+  const url = urlOf(reference);
+  const plain = url
+    ? `${stripWww(url.hostname)}${url.port ? `:${url.port}` : ''}${url.pathname}`
+    : reference.trim();
+  return plain.replace(/\/+$/, '').toLowerCase();
+}
+
+/** El medio sale del host de la referencia; el texto libre solo si la referencia no es una URL. */
+export function publisherOf(source: Pick<EphemerisSource, 'reference' | 'publisher'>) {
+  const url = urlOf(source.reference);
+  if (url) return stripWww(url.hostname);
+  const publisher = source.publisher?.trim();
+  return publisher ? stripWww(publisher) : undefined;
+}
 
 /**
  * Motivos por los que el registro no alcanza para `verified`. Vacío = evidencia suficiente.
@@ -346,10 +386,10 @@ export function evidenceProblems(eph: Ephemeris, actor: Actor): string[] {
     const usable = counted.filter((s) => s.provider !== 'social' && confirms(eph, s));
     if (!usable.some((s) => s.provider === 'official')) {
       const independent = usable.filter((s) => s.provider !== 'editorial');
-      if (independent.some((s) => !s.publisher?.trim())) {
+      if (independent.some((s) => !publisherOf(s))) {
         problems.push('independence-unknown');
       } else {
-        const publishers = new Set(independent.map((s) => s.publisher?.trim().toLowerCase()));
+        const publishers = new Set(independent.map(publisherOf));
         const references = new Set(independent.map((s) => normalizeReference(s.reference)));
         if (Math.min(publishers.size, references.size) < 2) {
           problems.push('insufficient-independent-sources');
@@ -360,7 +400,9 @@ export function evidenceProblems(eph: Ephemeris, actor: Actor): string[] {
     const providers = counted.filter(
       (s) => s.provider === 'musicbrainz' || s.provider === 'wikidata',
     );
-    if (providers.some((s) => contradicts(eph, s))) problems.push('sources-disagree');
+    if (providers.some((s) => CONTRADICTING_ASPECTS.has(s.aspect) && contradicts(eph, s))) {
+      problems.push('sources-disagree');
+    }
     const confirmed = new Set(providers.filter((s) => confirms(eph, s)).map((s) => s.provider));
     const official = counted.some((s) => s.provider === 'official' && confirms(eph, s));
     if (
@@ -448,6 +490,15 @@ export function applyCheck(
   const at = now.toISOString();
   const lastCheck: CheckResult = { at, ...check };
   const base = { ...eph, lastCheck, updatedAt: at };
+  // Una confirmación cuyas fuentes contradicen el registro no lo renueva: cuenta como contradicción.
+  if (
+    check.outcome === 'confirmed' &&
+    evidenceProblems(eph, eph.statusBasis === 'mati' ? 'mati' : 'system').includes(
+      'sources-disagree',
+    )
+  ) {
+    return applyCheck(eph, { outcome: 'contradicted', detail: 'sources-disagree' }, now);
+  }
   if (check.outcome === 'confirmed' && eph.status === 'verified') {
     return {
       next: {

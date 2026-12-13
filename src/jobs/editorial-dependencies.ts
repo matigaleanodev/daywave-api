@@ -21,7 +21,7 @@ import { DynamoEditorialStore } from '../editorial/dynamo-store.ts';
 import { createReserveStep, createReverifyStep } from '../editorial/ephemeris-steps.ts';
 import { createCollectStep } from '../ephemeris/collect/step.ts';
 import { recheckEphemeris } from '../ephemeris/collect/recheck.ts';
-import { createCollectorSources } from '../ephemeris/collect/sources.ts';
+import { createCollectorSourcePool } from '../ephemeris/collect/sources.ts';
 import { createEphemerisService } from '../ephemeris/service.ts';
 import type { CollectorSources } from '../ephemeris/collect/probe.ts';
 import { createSnsNotifier } from '../editorial/sns-notifier.ts';
@@ -46,7 +46,10 @@ export interface EditorialStepsInput {
   tableName: string;
   /** Credenciales de Spotify (Client Credentials) solo para el paso de disponibilidad. */
   spotifyTokens: AccessTokenProvider;
-  /** Fuentes de efemérides (MusicBrainz y Wikidata) que dejan de pedir en el plazo dado. */
+  /**
+   * Fuentes de efemérides (MusicBrainz y Wikidata) que dejan de pedir en el plazo dado. Todas
+   * las de un tick deben compartir la cola por host (ver `createCollectorSourcePool`).
+   */
   ephemerisSources?: (deadlineMs: number) => CollectorSources;
 }
 
@@ -109,9 +112,11 @@ export function editorialSteps({
   const contingency = createContingency({ store, service, catalog, now: () => new Date() });
   const ephemerides = createEphemerisService({ store, catalog });
   const contact = env.DAYWAVE_CONTACT?.trim();
+  // Un solo cliente por tick: cada chequeo y la recopilación tienen su plazo, pero comparten la
+  // cola por host, así que nunca se piden dos cosas a MusicBrainz más seguido de lo permitido.
+  const pool = contact ? createCollectorSourcePool(contact) : undefined;
   const sourcesUntil =
-    ephemerisSources ??
-    (contact ? (deadlineMs: number) => createCollectorSources(contact, deadlineMs) : undefined);
+    ephemerisSources ?? (pool ? (deadlineMs: number) => pool.until(deadlineMs) : undefined);
   const steps: EditorialTickStep[] = [
     createReverifyStep({
       store,

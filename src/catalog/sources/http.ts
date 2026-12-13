@@ -26,7 +26,23 @@ export interface SourceHttpOptions {
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   policy?: HttpPolicy;
+  /** Cola por host y bloqueos compartidos con otros clientes (por defecto, propios). */
+  state?: SourceHttpState;
 }
+
+/**
+ * Turnos por host y proveedores bloqueados. Varios clientes que comparten este estado (por
+ * ejemplo, uno por plazo dentro de un mismo tick) respetan juntos el intervalo de cada proveedor.
+ */
+export interface SourceHttpState {
+  nextAt: Map<string, number>;
+  blocked: Set<string>;
+}
+
+export const createSourceHttpState = (): SourceHttpState => ({
+  nextAt: new Map(),
+  blocked: new Set(),
+});
 
 const INTERVAL_MS: Record<string, number> = {
   'musicbrainz.org': 1100,
@@ -67,9 +83,9 @@ export function createSourceHttp({
   sleep = (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
   now = Date.now,
   policy = SOURCE_POLICY,
+  state = createSourceHttpState(),
 }: SourceHttpOptions): SourceHttp {
-  const nextAt = new Map<string, number>();
-  const blocked = new Set<string>();
+  const { nextAt, blocked } = state;
   const stats = new Map<string, RequestStats>();
   const statsOf = (host: string) => {
     let entry = stats.get(host);
@@ -112,9 +128,11 @@ export function createSourceHttp({
 
     let attempts = 0;
     const throttled: typeof fetch = async (input, init) => {
-      const wait = (nextAt.get(host) ?? 0) - now();
+      // El turno se reserva antes de esperar: dos pedidos simultáneos no salen juntos.
+      const at = Math.max(now(), nextAt.get(host) ?? 0);
+      nextAt.set(host, at + (INTERVAL_MS[host] ?? 1000));
+      const wait = at - now();
       if (wait > 0) await sleep(wait);
-      nextAt.set(host, now() + (INTERVAL_MS[host] ?? 1000));
       counters.requests += 1;
       if (attempts > 0) counters.retries += 1;
       attempts += 1;

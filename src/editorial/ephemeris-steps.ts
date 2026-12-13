@@ -10,7 +10,12 @@
  *   versión leída y, si Mati cambió algo en el medio, se descarta y se reintenta otro tick.
  * - Los avisos llevan fechas, ids y códigos; nunca títulos ni artistas.
  */
-import type { Ephemeris, EphemerisSource } from '../ephemeris/model.ts';
+import {
+  exceptionSupport,
+  type Ephemeris,
+  type EphemerisSource,
+  type ExceptionProblem,
+} from '../ephemeris/model.ts';
 import type { EphemerisRepository } from '../ephemeris/repository.ts';
 import { addDays, type IsoDate } from '../shared/dates.ts';
 import { isPublicSomewhere } from '../tracks/publication.ts';
@@ -18,7 +23,7 @@ import { EDITORIAL_MARKER } from '../tracks/legacy-guard.ts';
 import type { AlertInput } from './alerts.ts';
 import { firstOpenDate } from './contingency.ts';
 import { WINDOW_DAYS } from './editorial-steps.ts';
-import { reservationProblems } from './ephemeris-use.ts';
+import { describeProblems, reservationProblems } from './ephemeris-use.ts';
 import { EditorialError, type EditorialService } from './service.ts';
 import type { EditorialStore } from './store.ts';
 import { hasTimeFor, type EditorialTickStep, type TickContext } from './tick.ts';
@@ -42,6 +47,11 @@ export const REVERIFY_RETRY_MS = 6 * 3_600_000;
 export const REVERIFY_MAX_PER_TICK = 10;
 /** Tiempo reservado por consulta; el verificador recibe este plazo como tope. */
 export const REVERIFY_CHECK_MS = 20_000;
+/**
+ * Tope de todo el paso por tick: con proveedores colgados, las consultas no pueden dejar sin
+ * tiempo al cierre, la revalidación, la disponibilidad, la contingencia, el banco ni las reservas.
+ */
+export const REVERIFY_TOTAL_MS = 90_000;
 
 export type RecheckOutcome = 'confirmed' | 'contradicted' | 'unavailable' | 'insufficient';
 
@@ -103,29 +113,62 @@ interface Use {
   /** Fecha más próxima que la usa: fija el plazo. */
   first: IsoDate;
   reserved: IsoDate[];
-  assigned: IsoDate[];
+  /** Fechas con canción; `exception`: la E-1/E-2 de esa fecha la nombra. */
+  assigned: { date: IsoDate; exception?: 'E-1' | 'E-2' }[];
 }
 
 /** Efeméride → fechas no visibles del tramo que la reservan o la usan. */
 async function usesOf(store: EditorialStore, from: IsoDate, to: IsoDate) {
   const uses = new Map<string, Use>();
-  const add = (id: string, date: IsoDate, kind: 'reserved' | 'assigned') => {
-    const use = uses.get(id) ?? { first: date, reserved: [], assigned: [] };
-    if (date < use.first) use.first = date;
-    if (!use[kind].includes(date)) use[kind].push(date);
-    uses.set(id, use);
+  const use = (id: string, date: IsoDate) => {
+    const found = uses.get(id) ?? { first: date, reserved: [], assigned: [] };
+    if (date < found.first) found.first = date;
+    uses.set(id, found);
+    return found;
   };
   for (const item of await store.list('DAY', { from, to })) {
     const day = item.data as Day;
     if (!day.entryId) {
-      for (const id of day.reservedFor ?? []) add(id, day.date, 'reserved');
+      for (const id of day.reservedFor ?? []) {
+        const found = use(id, day.date);
+        if (!found.reserved.includes(day.date)) found.reserved.push(day.date);
+      }
       continue;
     }
-    if (day.ephemerisId) add(day.ephemerisId, day.date, 'assigned');
-    if (day.exception?.ephemerisId) add(day.exception.ephemerisId, day.date, 'assigned');
+    const kind = day.exception?.kind;
+    const named = kind === 'E-1' || kind === 'E-2' ? day.exception?.ephemerisId : undefined;
+    for (const id of new Set([day.ephemerisId, named])) {
+      if (id === undefined) continue;
+      use(id, day.date).assigned.push({
+        date: day.date,
+        ...(id === named && { exception: kind as 'E-1' | 'E-2' }),
+      });
+    }
   }
   return uses;
 }
+
+/**
+ * Por qué la efeméride ya no respalda ese uso. Una reserva exige una P1 verificada que ocurra ese
+ * día; una E-1/E-2 asignada, lo mismo que al guardarla; un uso sin excepción, que esté verificada.
+ * Así una P1 que Mati baja a P2 deja de sostener su reserva aunque siga verificada.
+ */
+function useProblems(
+  eph: Ephemeris | undefined,
+  date: IsoDate,
+  use: 'reserved' | 'assigned' | 'E-1' | 'E-2',
+): ExceptionProblem[] {
+  if (!eph) return ['not-verified'];
+  if (use === 'reserved') return reservationProblems(eph, date);
+  if (use === 'assigned') return eph.status === 'verified' ? [] : ['not-verified'];
+  return exceptionSupport(eph, use, date).problems;
+}
+
+/** Texto de un aviso: el estado si dejó de estar verificada; si no, qué requisito perdió. */
+const lostSupport = (eph: Ephemeris | undefined, problems: ExceptionProblem[]) =>
+  eph?.status === 'verified'
+    ? `ya no la respalda (${describeProblems(problems)})`
+    : `quedó ${eph?.status ?? 'missing'}`;
 
 const hourOf = (now: Date) =>
   now
@@ -151,15 +194,23 @@ export function createReverifyStep({
   publicationStart = '2027-01-01',
   windowDays = WINDOW_DAYS,
   maxPerTick = REVERIFY_MAX_PER_TICK,
+  clock = Date.now,
 }: Deps & {
   ephemerides: EphemerisChecks;
   recheck: EphemerisRecheck;
   maxPerTick?: number;
+  /** Reloj real de la invocación (plazos de consulta y tope del paso). */
+  clock?: () => number;
 }): EditorialTickStep {
   return {
     name: 'reverify',
     async run(ctx) {
       if (!(await modelActive(store))) return { status: 'skipped' };
+      const started = clock();
+      // Una consulta empieza solo si su plazo entero cabe en el tope del paso y en el presupuesto.
+      const slotFits = () =>
+        clock() + REVERIFY_CHECK_MS <= started + REVERIFY_TOTAL_MS &&
+        hasTimeFor(ctx.budget, REVERIFY_CHECK_MS, 'reverificación de efeméride');
       const now = ctx.now.getTime();
       const from = firstOpenDate(ctx.now, publicationStart);
       const to = addDays(from, windowDays - 1);
@@ -196,14 +247,10 @@ export function createReverifyStep({
             lastAt >= dueFrom &&
             now - lastAt < REVERIFY_RETRY_MS;
           if (done) counts.fresh += 1;
-          else if (
-            !waiting &&
-            counts.checked < maxPerTick &&
-            hasTimeFor(ctx.budget, REVERIFY_CHECK_MS, 'reverificación de efeméride')
-          ) {
+          else if (!waiting && counts.checked < maxPerTick && slotFits()) {
             counts.checked += 1;
             const result: RecheckResult = await recheck(eph, {
-              deadline: Date.now() + REVERIFY_CHECK_MS,
+              deadline: clock() + REVERIFY_CHECK_MS,
             }).catch(() => ({ outcome: 'unavailable', detail: 'error' }));
             try {
               eph = (
@@ -257,11 +304,20 @@ export function createReverifyStep({
             detail: { ephemerisId: id },
           });
         }
-        if (eph?.status === 'verified') continue;
-
-        counts.invalidated += 1;
+        // La validez se decide por uso: una efeméride verificada puede dejar de sostener una
+        // reserva o una E-1/E-2 (por ejemplo, si Mati la baja de P1 a P2).
         const status = eph?.status ?? 'missing';
-        for (const date of use.reserved) {
+        const lostReserved = use.reserved.flatMap((date) => {
+          const problems = useProblems(eph, date, 'reserved');
+          return problems.length > 0 ? [{ date, problems }] : [];
+        });
+        const lostAssigned = use.assigned.flatMap(({ date, exception }) => {
+          const problems = useProblems(eph, date, exception ?? 'assigned');
+          return problems.length > 0 ? [{ date, problems }] : [];
+        });
+        if (lostReserved.length + lostAssigned.length > 0) counts.invalidated += 1;
+        for (const { date, problems } of lostReserved) {
+          const why = lostSupport(eph, problems);
           try {
             await service.releaseReservation(
               date,
@@ -269,7 +325,7 @@ export function createReverifyStep({
               {
                 actor: 'system',
                 requestId: `ephrel_${date}_${id}_${hourOf(ctx.now)}`,
-                reason: `la efeméride quedó ${status}`,
+                reason: `la efeméride ${why}`.slice(0, 200),
               },
             );
             counts.released += 1;
@@ -277,25 +333,27 @@ export function createReverifyStep({
               kind: 'reservation-released',
               key: `reservation-released#${date}#${id}`,
               level: 'operational',
-              summary: `Se liberó la reserva del ${date}: la efeméride ${id} quedó ${status}`,
+              summary: `Se liberó la reserva del ${date}: la efeméride ${id} ${why}`,
               date,
-              detail: { ephemerisId: id, status },
+              detail: { ephemerisId: id, status, problems: problems.join(',') },
             });
           } catch (error) {
+            // Conflicto o la efeméride volvió a valer en la transacción: la decisión de Mati gana.
             if (!isConflict(error)) throw error;
             counts.conflicts += 1;
           }
         }
-        for (const date of use.assigned) {
-          const why = await service.why(date, { withoutException: true });
-          const holds = !('evaluation' in why) || why.evaluation.blocking.length === 0;
+        for (const { date, problems } of lostAssigned) {
+          const why = lostSupport(eph, problems);
+          const check = await service.why(date, { withoutException: true });
+          const holds = !('evaluation' in check) || check.evaluation.blocking.length === 0;
           invalidated.push({
             kind: 'ephemeris-invalidated',
             key: `ephemeris-invalidated#${date}#${id}`,
             level: 'decision',
             summary: holds
-              ? `La efeméride ${id} del ${date} quedó ${status}; la edición sigue cumpliendo las reglas sin ella`
-              : `La efeméride ${id} del ${date} quedó ${status}; sin la excepción la edición no cumple las reglas`,
+              ? `La efeméride ${id} del ${date} ${why}; la edición sigue cumpliendo las reglas sin ella`
+              : `La efeméride ${id} del ${date} ${why}; sin la excepción la edición no cumple las reglas`,
             date,
             detail: { ephemerisId: id, status, holdsWithoutException: holds },
           });
@@ -339,6 +397,8 @@ export function createReserveStep({
         taken: 0,
         protected: 0,
         conflicts: 0,
+        /** Reservas que se crearon y después se liberaron: no se recrean solas (D3-8). */
+        releasedBefore: 0,
       };
       const taken: AlertInput[] = [];
       for (const occurrence of await repository.occurrences(from, to)) {
@@ -384,11 +444,15 @@ export function createReserveStep({
               reason: 'efeméride P1 en la ventana de 30 días',
             },
           );
-          if (outcome.replayed) counts.already += 1;
+          // La fecha no está reservada para ella (se miró arriba): una orden ya hecha es una
+          // reserva que se liberó después.
+          if (outcome.replayed) counts.releasedBefore += 1;
           else counts.reserved += 1;
         } catch (error) {
           if (!(error instanceof EditorialError)) throw error;
-          counts.conflicts += 1;
+          // Mismo identificador con otra versión del día: la reserva existió y se liberó.
+          if (error.code === 'REQUEST_REUSED') counts.releasedBefore += 1;
+          else counts.conflicts += 1;
         }
       }
       await ctx.alerts.sync('ephemeris-date-taken', taken);

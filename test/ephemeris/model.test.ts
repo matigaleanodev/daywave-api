@@ -210,7 +210,7 @@ describe('evidencia', () => {
       reference: 'https://a',
     });
     const social = makeSource({ provider: 'social', publisher: 'x.com', reference: 'https://x' });
-    const anon = makeSource({ provider: 'press', publisher: undefined, reference: 'https://c' });
+    const anon = makeSource({ provider: 'press', publisher: undefined, reference: 'nota impresa' });
     expect(evidenceProblems(makeEphemeris({ ...base, sources: [official] }), 'mati')).toEqual([]);
     expect(evidenceProblems(makeEphemeris({ ...base, sources: [a, b] }), 'mati')).toEqual([]);
     expect(evidenceProblems(makeEphemeris({ ...base, sources: [a, sameArticle] }), 'mati')).toEqual(
@@ -222,6 +222,41 @@ describe('evidencia', () => {
     expect(evidenceProblems(makeEphemeris({ ...base, sources: [a, anon] }), 'mati')).toEqual([
       'independence-unknown',
     ]);
+  });
+
+  it('dos citas del mismo artículo no son independientes aunque cambie el texto', () => {
+    const base = { kind: 'argentine-date' as const, origin: 'manual' as const };
+    const first = makeSource({
+      provider: 'press',
+      publisher: 'Diario',
+      reference: 'https://www.Diario.example/nota?utm_source=x',
+    });
+    const second = makeSource({
+      provider: 'press',
+      publisher: 'Diario Example',
+      reference: 'http://diario.example/nota/#comentarios',
+    });
+    const other = makeSource({
+      provider: 'press',
+      publisher: 'Diario',
+      reference: 'https://otro.example/nota',
+    });
+    expect(evidenceProblems(makeEphemeris({ ...base, sources: [first, second] }), 'mati')).toEqual([
+      'insufficient-independent-sources',
+    ]);
+    expect(evidenceProblems(makeEphemeris({ ...base, sources: [first, other] }), 'mati')).toEqual(
+      [],
+    );
+  });
+
+  it('una fuente sin aspecto no contradice la publicación original', () => {
+    const later = makeSource({
+      provider: 'wikidata',
+      reference: 'https://www.wikidata.org/wiki/Q100#P577',
+      value: { year: 1998, month: 3, day: 2, precision: 'day' },
+      aspect: undefined,
+    });
+    expect(evidenceProblems(makeEphemeris({ sources: [mb, wd, later] }), 'system')).toEqual([]);
   });
 
   it('duelo o memoria: solo Mati la verifica', () => {
@@ -297,6 +332,23 @@ describe('reverificación', () => {
       reviewAfter: '2027-01-12',
       lastCheck: { at: NOW.toISOString(), outcome: 'confirmed' },
     });
+  });
+
+  it('confirmada con fuentes que contradicen el registro: no renueva y pierde validez', () => {
+    const moved = makeSource({
+      provider: 'wikidata',
+      reference: 'https://www.wikidata.org/wiki/Q100#P577',
+      value: { year: 1998, month: 3, day: 2, precision: 'day' },
+    });
+    const withMoved = { ...verified, sources: [...verified.sources, moved] };
+    const { next, lostValidity } = applyCheck(withMoved, { outcome: 'confirmed' }, NOW);
+    expect(lostValidity).toBe(true);
+    expect(next).toMatchObject({
+      status: 'pending',
+      reviewReasons: ['contradicted'],
+      lastCheck: { outcome: 'contradicted', detail: 'sources-disagree' },
+    });
+    expect(next.verifiedAt).toBeUndefined();
   });
 
   it('proveedor no disponible: no cambia el estado ni las fechas', () => {

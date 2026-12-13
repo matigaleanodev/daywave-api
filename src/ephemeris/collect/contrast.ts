@@ -59,6 +59,8 @@ const compatible = (a: PartialDate, b: PartialDate) =>
   (a.month === undefined || b.month === undefined || a.month === b.month) &&
   (a.day === undefined || b.day === undefined || a.day === b.day);
 
+const RANK: Record<PartialDate['precision'], number> = { year: 0, month: 1, day: 2 };
+
 const precise = (a: PartialDate, b: PartialDate) => (order(a) >= order(b) ? a : b);
 
 const plain = ({ year, month, day, precision }: PartialDate): EphemerisSource['value'] => ({
@@ -118,7 +120,15 @@ export function contrastSources(input: ContrastInput): ContrastResult {
   usable.sort((a, b) => order(a.date) - order(b.date));
   // Una publicación puede tener varias fechas (países, ediciones): cuenta la más antigua. Un
   // nacimiento o una muerte con dos valores distintos es una discrepancia de la propia fuente.
-  const compared = usable[0];
+  // Entre las compatibles con la más antigua manda la más precisa: un año redundante (que ordena
+  // primero porque le faltan mes y día) no tapa la declaración que da el día.
+  const compared = usable
+    .filter(({ date }) => compatible(date, usable[0]!.date))
+    .reduce<(typeof usable)[number] | undefined>(
+      (best, entry) =>
+        !best || RANK[entry.date.precision] > RANK[best.date.precision] ? entry : best,
+      undefined,
+    );
   if (!release && usable.some(({ date }) => compared && !compatible(date, compared.date))) {
     reasons.add('sources-disagree');
   }
