@@ -75,7 +75,7 @@ node scripts/editorial.ts availability                         # solo lectura, n
 
 ## API protegida
 
-Una API HTTP aparte (`365-tracks-admin-api`) expone los casos de uso de la cola, los enlaces del catálogo, el calendario, el banco y la preparación de X en `/api/admin/...` con IAM (SigV4), sin CORS y con límites de tráfico. `GET /api/admin/x/next` lista los próximos diez posts con la protección de cada fecha.
+Una API HTTP aparte (`365-tracks-admin-api`) expone los casos de uso de la cola, el [catálogo](catalog.es.md#api-protegida) y sus enlaces, el calendario, el banco y la preparación de X en `/api/admin/...` con IAM (SigV4), sin CORS y con límites de tráfico. `GET /api/admin/x/next` lista los próximos diez posts con la protección de cada fecha.
 
 Las escrituras llevan `requestId` y admiten `dryRun`. Las decisiones requieren `reason`. Para editar un día, enviar `expectedVersion` con la versión de calendario o decisión (0 si el día aún no existe). Mover una entrada entre días exige además `expectedSource: { date, version }` de la fecha de origen. Para registrar un enlace de Spotify previamente verificado por el operador, usar el identificador de grabación, la versión de obra y `expectedLinkVersion` de su enlace en el detalle de obra (0 si falta). La API valida y registra la referencia en DynamoDB. Las modificaciones de entradas y notas de X usan `expectedRevision` y `expectedXRevision`, respectivamente. Para fijar el banco, usar su `expectedVersion` de `GET /bank`. Una versión distinta devuelve `409 VERSION_CONFLICT`. Cambiar una fecha cerrada requiere `override` explícito y motivo. Repetir la misma orden autenticada devuelve el resultado guardado y su identificador de evento.
 

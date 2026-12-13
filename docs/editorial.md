@@ -75,7 +75,7 @@ node scripts/editorial.ts availability                         # read-only, does
 
 ## Protected admin API
 
-A separate HTTP API (`365-tracks-admin-api`) exposes the editorial queue, catalog links, calendar, reserve bank and X preparation under `/api/admin/...` with IAM (SigV4), no CORS and low throttling. `GET /api/admin/x/next` lists the next ten posts with the protection for each date.
+A separate HTTP API (`365-tracks-admin-api`) exposes the editorial queue, the [catalog](catalog.md#protected-api) and its links, calendar, reserve bank and X preparation under `/api/admin/...` with IAM (SigV4), no CORS and low throttling. `GET /api/admin/x/next` lists the next ten posts with the protection for each date.
 
 Writes take `requestId` and support `dryRun`. Decisions require `reason`. To edit a day, pass `expectedVersion` from the calendar or decision (0 for a day that does not yet exist). Moving an entry between days also requires `expectedSource: { date, version }` for its source day. To record a Spotify link that the operator has verified, pass the recording ID, the work version and `expectedLinkVersion` from the work detail (0 when no link exists). The API validates and records the reference in DynamoDB. Entry and X note changes use `expectedRevision` and `expectedXRevision` respectively. To set the bank, use its `expectedVersion` from `GET /bank`. A different version returns `409 VERSION_CONFLICT`. Changing a closed date requires explicit `override` and a reason. Repeating the same authenticated command returns the recorded result and its event ID.
 
