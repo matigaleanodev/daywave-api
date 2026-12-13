@@ -1,5 +1,5 @@
-import type { EditorialService } from '../editorial/service.ts';
-import type { XPostView } from '../editorial/x-note.ts';
+import type { EditorialService } from './service.ts';
+import type { XPostView } from './x-note.ts';
 import type { IsoDate } from '../shared/dates.ts';
 
 /**

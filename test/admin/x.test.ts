@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ProtectionView } from '../../src/admin/x-schedule.ts';
+import type { ProtectionView } from '../../src/editorial/x-schedule.ts';
 import { addDays } from '../../src/shared/dates.ts';
 import { work, world } from '../support/editorial.ts';
 import { adminClient } from './support.ts';

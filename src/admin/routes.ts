@@ -21,7 +21,7 @@ import {
   readBody,
   readQuery,
 } from './validation.ts';
-import { withProtection, type ProtectionReader } from './x-schedule.ts';
+import { withProtection, type ProtectionReader } from '../editorial/x-schedule.ts';
 
 /** Banco de reservas (hilo 3, src/editorial/bank.ts). */
 export interface AdminBank {

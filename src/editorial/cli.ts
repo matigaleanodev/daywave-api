@@ -15,6 +15,12 @@ import type { EditorialException, Evaluation, Notes } from './types.ts';
 import { X_POST_MAX_WEIGHT } from '../x-posts/post-text.ts';
 import { ALERTS_USAGE, runOperationsCommand } from './alerts-cli.ts';
 import type { XPostView } from './x-note.ts';
+import {
+  withProtection,
+  type ProtectionView,
+  type ScheduledXPost,
+  type XSchedule,
+} from './x-schedule.ts';
 
 export const EDITORIAL_USAGE = `Uso: node scripts/editorial.ts <orden>
   propose --work=W [--recording=R] [--notes-es=T] [--notes-en=T] [--rationale=T] [--date-bound=F]
@@ -250,11 +256,14 @@ export async function runEditorialCli(
         );
       },
       'x-text': () => service.xPost(need(first, 'la fecha')),
-      'x-next': () =>
-        service.xNext({
-          ...(values.from !== undefined && { from: values.from }),
-          ...(values.count !== undefined && { count: integer(values.count, '--count') }),
-        }),
+      'x-next': async () =>
+        withProtection(
+          await service.xNext({
+            ...(values.from !== undefined && { from: values.from }),
+            ...(values.count !== undefined && { count: integer(values.count, '--count') }),
+          }),
+          await xProtection(backend),
+        ),
       history: () =>
         service.history({
           ...(values.date !== undefined && { date: values.date }),
@@ -339,7 +348,7 @@ export async function runEditorialCli(
     const result = await operation();
     if (values.write) await persist();
     if (!values.json && name === 'x-text') log(renderXPost(result as XPostView));
-    else if (!values.json && name === 'x-next') log(renderXNext(result as XNext));
+    else if (!values.json && name === 'x-next') log(renderXNext(result as XSchedule));
     else if (values.json || !isOutcome(result)) log(JSON.stringify(result, null, 2));
     else print(result, log);
     return 0;
@@ -392,7 +401,17 @@ function print(outcome: Outcome<unknown>, log: (line: string) => void) {
   log(`requestId ${outcome.requestId}`);
 }
 
-type XNext = Awaited<ReturnType<ReturnType<typeof createEditorialService>['xNext']>>;
+const PROTECTION: Record<ScheduledXPost['protection'], string> = {
+  visible: 'fecha visible',
+  protected: 'fecha protegida',
+  provisional: 'fecha provisoria',
+  unknown: 'protección sin leer',
+};
+
+/** Protección de las fechas según el cierre semanal; sin lectura, `unknown`. */
+async function xProtection(_backend: EditorialBackend): Promise<ProtectionView | undefined> {
+  return undefined;
+}
 
 const X_STATUS: Record<XPostView['status'], string> = {
   approved: 'aprobada',
@@ -402,12 +421,13 @@ const X_STATUS: Record<XPostView['status'], string> = {
 };
 
 /** Post de una fecha, legible para programarlo a mano. */
-export function renderXPost(post: XPostView): string {
+export function renderXPost(post: XPostView | ScheduledXPost): string {
   const who = post.title ? `${post.title} · ${post.artist}` : 'sin edición';
   const facts = [
     X_STATUS[post.status],
     post.ready ? 'lista para programar' : 'NO programar',
     post.weight !== undefined && `peso ${post.weight}/${X_POST_MAX_WEIGHT}`,
+    'protection' in post && PROTECTION[post.protection],
   ].filter(Boolean);
   const lines = [`${post.date} · ${post.folio} · ${who}`, facts.join(' · ')];
   if (post.issues.length > 0) lines.push(`problemas: ${post.issues.join('; ')}`);
@@ -416,12 +436,15 @@ export function renderXPost(post: XPostView): string {
   return lines.join('\n');
 }
 
-export function renderXNext(next: XNext): string {
+export function renderXNext(next: XSchedule): string {
   const s = next.summary;
+  const protection = next.protectedThrough
+    ? `Protegidas hasta ${next.protectedThrough} (último cierre semanal): ${s.protected} protegidas · ${s.provisional} provisorias${s.visible > 0 ? ` · ${s.visible} visibles` : ''}`
+    : 'Protección de las fechas: sin lectura del cierre semanal.';
   return [
     `Próximas publicaciones de X: ${next.from} → ${next.to} (${next.timeZone})`,
     `${next.posts.length} fechas · ${s.ready} listas para programar · ${s.approved} aprobadas · ${s.pending} pendientes · ${s.invalid} inválidas · ${s.incomplete} incompletas`,
-    'Todavía no se distinguen fechas protegidas y provisorias: llega con el cierre semanal (06b).',
+    protection,
     'Solo consulta: nada se publica ni cambia la visibilidad pública.',
     ...next.posts.flatMap((post) => ['', '────────', renderXPost(post)]),
   ].join('\n');
