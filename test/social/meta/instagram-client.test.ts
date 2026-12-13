@@ -52,6 +52,22 @@ describe('Instagram client', () => {
     expect(meta.requests[0]!.path).toBe(`/${meta.instagram.id}`);
   });
 
+  it('por defecto verifica la cuenta oficial daywave365', async () => {
+    const meta = createSimulatedGraph({
+      instagram: { id: '17841400000000009', username: 'Daywave365' },
+    });
+    const client = createInstagramClient({
+      graph: createGraphClient({ accessToken: meta.token, fetch: meta.fetch }),
+      instagramUserId: meta.instagram.id,
+    });
+    await expect(client.verifyIdentity()).resolves.toBe('Daywave365');
+    const other = createInstagramClient({
+      graph: createGraphClient({ accessToken: meta.token, fetch: createSimulatedGraph().fetch }),
+      instagramUserId: '17841400000000001',
+    });
+    await expect(other.verifyIdentity()).rejects.toMatchObject({ reason: 'AUTH' });
+  });
+
   it('no publica si el token corresponde a otra cuenta', async () => {
     const { meta, deadline } = setup();
     const client = createInstagramClient({

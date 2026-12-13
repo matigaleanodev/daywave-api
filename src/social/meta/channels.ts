@@ -58,7 +58,7 @@ const found = (result: MetaReconcileResult): PublishedSocialPost | null =>
 export function createInstagramChannel(options: {
   graph: GraphClient;
   instagramUserId: string;
-  expectedUsername: string;
+  expectedUsername?: string;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
 }) {

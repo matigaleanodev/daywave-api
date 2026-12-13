@@ -7,6 +7,9 @@ import { assertMarker, findByMarker, type MetaReconcileResult } from './reconcil
  * `media_publish`, que es el único paso que crea una publicación visible.
  */
 
+/** Cuenta oficial (enlace del footer de la web): se verifica antes de cada publicación. */
+export const DAYWAVE_INSTAGRAM_USERNAME = 'daywave365';
+
 export const INSTAGRAM_LIMITS = {
   captionChars: 2200,
   hashtags: 30,
@@ -68,12 +71,13 @@ export function validateInstagramPost(post: MetaImagePost): string | undefined {
 export function createInstagramClient(options: {
   graph: GraphClient;
   instagramUserId: string;
-  /** Usuario de la cuenta oficial; se verifica antes de cada publicación. */
-  expectedUsername: string;
+  /** Usuario de la cuenta oficial; por defecto `daywave365`. Se verifica antes de publicar. */
+  expectedUsername?: string;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
 }) {
   const { graph, instagramUserId: igId } = options;
+  const expectedUsername = (options.expectedUsername ?? DAYWAVE_INSTAGRAM_USERNAME).toLowerCase();
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? ((ms: number) => new Promise((done) => setTimeout(done, ms)));
 
@@ -91,7 +95,7 @@ export function createInstagramClient(options: {
     if (
       body.id !== igId ||
       typeof body.username !== 'string' ||
-      body.username.toLowerCase() !== options.expectedUsername.toLowerCase()
+      body.username.toLowerCase() !== expectedUsername
     ) {
       throw new MetaRequestError('AUTH', true, { operation: 'Instagram identity' });
     }
