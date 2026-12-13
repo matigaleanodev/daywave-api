@@ -136,7 +136,10 @@ export type EventAction =
   | 'bank-set'
   | 'bank-added'
   | 'bank-removed'
-  | 'availability-checked';
+  | 'availability-checked'
+  | 'work-created'
+  | 'work-corrected'
+  | 'work-enriched';
 
 export interface EditorialEvent {
   id: string;

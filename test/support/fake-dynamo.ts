@@ -33,8 +33,12 @@ export function fakeDynamo({ pageSize }: { pageSize?: number } = {}) {
         const entries = command.input.TransactItems ?? [];
         const reasons = entries.map((entry) => {
           if (entry.ConditionCheck) {
-            const exists = items.has(keyOf(entry.ConditionCheck.Key as Record<string, unknown>));
-            return { Code: exists ? 'ConditionalCheckFailed' : 'None' };
+            const check = entry.ConditionCheck;
+            const current = items.get(keyOf(check.Key as Record<string, unknown>));
+            const ok = check.ConditionExpression?.includes('#version')
+              ? current?.version === check.ExpressionAttributeValues?.[':version']
+              : current === undefined;
+            return { Code: ok ? 'None' : 'ConditionalCheckFailed' };
           }
           const put = entry.Put;
           const del = entry.Delete;
@@ -82,6 +86,11 @@ export function fakeDynamo({ pageSize }: { pageSize?: number } = {}) {
         const sorted = [...items.values()]
           .filter((item) => item.pk === pk)
           .filter((item) => !values[':before'] || String(item.date) < values[':before'])
+          .filter(
+            (item) =>
+              !values[':from'] ||
+              (String(item.date) >= values[':from'] && String(item.date) <= values[':to']!),
+          )
           .sort((a, b) => String(a.date).localeCompare(String(b.date)) * (ascending ? 1 : -1));
         const start = input.ExclusiveStartKey as { date: string } | undefined;
         const from = start ? sorted.findIndex((item) => item.date === start.date) + 1 : 0;

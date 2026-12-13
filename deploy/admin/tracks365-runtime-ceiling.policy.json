@@ -186,7 +186,10 @@
             "REQ",
             "WORKREF",
             "BANK",
-            "EVENT#*"
+            "EVENT#*",
+            "WORK",
+            "CATART",
+            "XREF"
           ]
         },
         "Null": {

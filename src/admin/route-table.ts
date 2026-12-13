@@ -8,7 +8,10 @@ export type AdminMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 export const ADMIN_ROUTES = [
   ['GET', '/works'],
+  ['POST', '/works'],
   ['GET', '/works/{id}'],
+  ['PATCH', '/works/{id}'],
+  ['POST', '/works/{id}/enrich'],
   ['PUT', '/works/{id}/spotify'],
   // Cola e inspección
   ['GET', '/entries'],

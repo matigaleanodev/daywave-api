@@ -98,6 +98,24 @@ export function editorialRequest(
       return get('/works', { q: values.query, status: values.status, artistId: values.artist });
     case 'work':
       return get(`/works/${encoded(first, 'la obra')}`);
+    case 'work-add':
+      return write('POST', '/works', {
+        title: need(values.title, '--title'),
+        artist: need(values.artist, '--artist'),
+        ...(values.album && { album: values.album }),
+        ...(values.year && { year: integer(values.year, '--year') }),
+      });
+    case 'work-correct':
+      return write('PATCH', `/works/${encoded(first, 'la obra')}`, {
+        field: need(values.field, '--field'),
+        value: need(values.value, '--value'),
+        source: need(values.source, '--source'),
+        expectedVersion: version(),
+      });
+    case 'work-enrich':
+      return write('POST', `/works/${encoded(first, 'la obra')}/enrich`, {
+        expectedVersion: version(),
+      });
     case 'link': {
       const reference = need(values.spotify, '--spotify');
       const match = /^(?:https:\/\/open\.spotify\.com\/track\/)?([A-Za-z0-9]{22})(?:\?.*)?$/.exec(

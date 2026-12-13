@@ -20,6 +20,8 @@ export type AdminErrorCode =
   | 'PROTECTED'
   | 'PINNED'
   | 'NOT_IMPLEMENTED'
+  | 'ALREADY_EXISTS'
+  | 'PROVIDER_UNAVAILABLE'
   | 'INTERNAL_ERROR';
 
 export class AdminError extends Error {
@@ -48,6 +50,8 @@ const EDITORIAL_STATUS: Record<EditorialErrorCode, [AdminErrorCode, number]> = {
   ALREADY_VISIBLE: ['ALREADY_VISIBLE', 410],
   PINNED: ['PINNED', 423],
   PROTECTED: ['PROTECTED', 423],
+  ALREADY_EXISTS: ['ALREADY_EXISTS', 409],
+  PROVIDER_UNAVAILABLE: ['PROVIDER_UNAVAILABLE', 502],
 };
 
 export function fromEditorialError(error: EditorialError): AdminError {

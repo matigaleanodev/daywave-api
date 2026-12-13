@@ -315,7 +315,13 @@ describe('modelo de entrega', () => {
       statement.Action.includes('dynamodb:PutItem'),
     );
     expect(adminWrites).toHaveLength(1);
-    expect(JSON.stringify(adminWrites)).not.toMatch(/"CONFIG"|"JOB"|"ALERT"|"OUTBOX"|"WORK"/);
+    expect(JSON.stringify(adminWrites)).not.toMatch(/"CONFIG"|"JOB"|"ALERT"|"OUTBOX"/);
+    // El catálogo canónico (obra, artista y referencias) solo lo escribe la API protegida.
+    const adminKeys = (adminWrites[0]?.Condition as Record<string, Record<string, string[]>>)[
+      'ForAllValues:StringLike'
+    ]!['dynamodb:LeadingKeys'];
+    expect(adminKeys).toEqual(expect.arrayContaining(['WORK', 'CATART', 'XREF']));
+    expect(JSON.stringify(deleteKeys('admin'))).not.toMatch(/"WORK"|"CATART"|"XREF"/);
     // La API protegida no lee secretos; el tick solo lee las credenciales de la app de Spotify.
     expect(JSON.stringify(admin)).not.toContain('ssm:');
     expect(JSON.stringify(editorial)).not.toMatch(/refresh-token|openai|\/x\//);

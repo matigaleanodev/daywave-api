@@ -1,4 +1,6 @@
 import type { CatalogRepository } from '../catalog/repository.ts';
+import type { Resolver } from '../catalog/resolve.ts';
+import type { CorrectableField } from '../catalog/service.ts';
 import type { Route } from '@middy/http-router';
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
 import { ALERT_LEVELS, type AlertService } from '../editorial/alerts.ts';
@@ -6,7 +8,7 @@ import { BANK_SIZE } from '../editorial/bank.ts';
 import type { Command, EditorialService, Outcome } from '../editorial/service.ts';
 import type { Veto } from '../editorial/types.ts';
 import { addDays } from '../shared/dates.ts';
-import { AdminError, invalidPath, invalidQuery, notImplemented } from './errors.ts';
+import { AdminError, invalidBody, invalidPath, invalidQuery, notImplemented } from './errors.ts';
 import { adminEvaluation, adminResponse } from './http.ts';
 import { ADMIN_ROUTES, adminPath, type AdminMethod } from './route-table.ts';
 import {
@@ -43,6 +45,11 @@ export interface AdminDependencies {
   protection?: ProtectionReader;
   bank?: AdminBank;
   alerts?: AdminAlerts;
+  /**
+   * Consulta acotada a MusicBrainz, ListenBrainz y Wikidata. Sin ella el alta y el
+   * enriquecimiento del catálogo no están disponibles.
+   */
+  resolve?: Resolver;
 }
 
 type AdminRoute = Route<APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2>;
@@ -57,6 +64,20 @@ const ENTRY_FIELDS = {
   notes: { kind: 'notes' },
   rationale: { kind: 'string', max: 500 },
   dateBound: { kind: 'string', max: 10 },
+} as const;
+
+const CORRECTABLE = [
+  'title',
+  'album',
+  'year',
+  'genre',
+  'work-mbid',
+] as const satisfies readonly CorrectableField[];
+const TEXT = { kind: 'string', max: 300 } as const;
+const MBID = {
+  kind: 'string',
+  max: 36,
+  pattern: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
 } as const;
 
 const ok = (event: APIGatewayProxyEventV2, body: unknown) =>
@@ -76,6 +97,7 @@ export function createAdminRoutes({
   protection,
   bank,
   alerts,
+  resolve,
 }: AdminDependencies): AdminRoute[] {
   const handlers: Record<string, Handler> = {
     'GET /works': async (event) => {
@@ -111,6 +133,79 @@ export function createAdminRoutes({
         })),
       );
       return data(event, { ...work, links });
+    },
+    'POST /works': async (event) => {
+      const { title, artist, album, year, recordingMbid, reference, ...command } = readBody(event, {
+        ...DECISION_FIELDS,
+        title: { ...TEXT, required: true },
+        artist: { ...TEXT, required: true },
+        album: TEXT,
+        year: { kind: 'integer', min: 1000, max: 2999 },
+        recordingMbid: MBID,
+        reference: { kind: 'string', max: 500 },
+      });
+      if (!resolve) throw notImplemented('Catalog providers');
+      const result = await service.createWork(
+        {
+          title,
+          artist,
+          editorial: {
+            ...(album !== undefined && { album }),
+            ...(year !== undefined && { year }),
+            ...(recordingMbid !== undefined && { recordingMbid }),
+            ...(reference !== undefined && {
+              reference,
+              albumReference: reference,
+              yearReference: reference,
+            }),
+          },
+        },
+        commandOf(event, command),
+        resolve,
+      );
+      // 202: la obra existe pero alguna fuente no respondió y falta enriquecerla.
+      const status = result.dryRun ? 200 : result.data.failures.length > 0 ? 202 : 201;
+      return { ...outcome(event, result), statusCode: status };
+    },
+    'PATCH /works/{id}': async (event) => {
+      const { expectedVersion, field, value, source, ...command } = readBody(event, {
+        ...DECISION_FIELDS,
+        expectedVersion: VERSION_FIELD,
+        field: { kind: 'string', max: 20, required: true },
+        value: { ...TEXT, required: true },
+        source: { kind: 'string', max: 500, required: true },
+      });
+      if (!(CORRECTABLE as readonly string[]).includes(field)) {
+        throw invalidBody(`field must be one of ${CORRECTABLE.join(', ')}`);
+      }
+      if (field === 'work-mbid' && !MBID.pattern.test(value)) {
+        throw invalidBody('value must be a MusicBrainz work MBID');
+      }
+      return outcome(
+        event,
+        await service.correctWork(
+          pathId(event),
+          expectedVersion,
+          { field: field as CorrectableField, value, source },
+          commandOf(event, command),
+        ),
+      );
+    },
+    'POST /works/{id}/enrich': async (event) => {
+      const { expectedVersion, ...command } = readBody(event, {
+        ...DECISION_FIELDS,
+        expectedVersion: VERSION_FIELD,
+      });
+      if (!resolve) throw notImplemented('Catalog providers');
+      return outcome(
+        event,
+        await service.enrichWork(
+          pathId(event),
+          expectedVersion,
+          commandOf(event, command),
+          resolve,
+        ),
+      );
     },
     'PUT /works/{id}/spotify': async (event) => {
       const {

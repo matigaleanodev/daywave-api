@@ -1,6 +1,7 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { createAdminHandler, type AdminAppOptions } from '../admin/app.ts';
+import { createBoundedResolver } from '../catalog/bounded-resolver.ts';
 import { DynamoCatalogRepository } from '../catalog/dynamo-repository.ts';
 import { createAlertService } from '../editorial/alerts.ts';
 import { createBankService } from '../editorial/bank.ts';
@@ -17,11 +18,13 @@ function requiredEnv(env: NodeJS.ProcessEnv, name: string): string {
 
 /**
  * Dependencias de la API protegida: los mismos casos de uso que la CLI editorial, sobre la tabla
- * de producción. Sin credenciales de terceros: esta Lambda no llama a Spotify, OpenAI ni X.
+ * de producción. Sin credenciales de terceros: no llama a Spotify, OpenAI ni X. Solo consulta las
+ * fuentes públicas del catálogo (MusicBrainz, ListenBrainz y Wikidata) cuando Mati lo pide.
  */
 export function createAdminDependencies(env: NodeJS.ProcessEnv): AdminAppOptions {
   const tableName = requiredEnv(env, 'TRACKS_TABLE_NAME');
   const accountId = requiredEnv(env, 'ADMIN_ALLOWED_ACCOUNT');
+  const contact = requiredEnv(env, 'DAYWAVE_CONTACT');
   const client = DynamoDBDocumentClient.from(new DynamoDBClient({}));
   const store = new DynamoEditorialStore(client, tableName);
   const catalog = new DynamoCatalogRepository(client, tableName);
@@ -33,6 +36,7 @@ export function createAdminDependencies(env: NodeJS.ProcessEnv): AdminAppOptions
     alerts: createAlertService({ store }),
     protection: createProtectionReader({ store }),
     bank: createBankService({ store, catalog }),
+    resolve: createBoundedResolver(contact),
   };
 }
 

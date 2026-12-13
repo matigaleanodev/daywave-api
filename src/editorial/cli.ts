@@ -41,6 +41,9 @@ export const EDITORIAL_USAGE = `Uso: node scripts/editorial.ts <orden>
   pin <fecha> | unpin <fecha>
   veto work|artist <id> --reason=M  | unveto work|artist <id> --reason=M
   works [--query=T --status=S --artist=A] | work <id>  (API protegida)
+  work-add --title=T --artist=A [--album=D --year=N] --reason=M   (API protegida)
+  work-correct <id> --field=title|album|year|genre|work-mbid --value=V --source=S --expected-version=N --reason=M
+  work-enrich <id> --expected-version=N --reason=M   (MusicBrainz, ListenBrainz y Wikidata)
   link <grabacion> --spotify=<url o ID> [--override]   (API: --work=W --expected-version=N --expected-link-version=L)
   revalidate   (reproyecta lo programado con el catálogo actual)
   entries | show <entrada> | calendar --from=F --to=F | why <fecha>
@@ -76,6 +79,11 @@ export interface EditorialCliDependencies {
 
 const options = {
   work: { type: 'string' },
+  title: { type: 'string' },
+  album: { type: 'string' },
+  field: { type: 'string' },
+  value: { type: 'string' },
+  source: { type: 'string' },
   query: { type: 'string' },
   artist: { type: 'string' },
   recording: { type: 'string' },

@@ -5,7 +5,16 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import type { CatalogRepository } from '../catalog/repository.ts';
-import type { Work } from '../catalog/types.ts';
+import type { Resolution, Resolver, SongInput } from '../catalog/resolve.ts';
+import {
+  CatalogInputError,
+  changedFields,
+  createCatalogService,
+  enrichmentInput,
+  type CatalogService,
+  type Correction,
+} from '../catalog/service.ts';
+import type { Artist, Work } from '../catalog/types.ts';
 import { addDays, getLocalDate, isIsoDate, type IsoDate } from '../shared/dates.ts';
 import { isPublicSomewhere, PUBLICATION_START_DATE } from '../tracks/publication.ts';
 import { EDITORIAL_MARKER, LEGACY_WRITES } from '../tracks/legacy-guard.ts';
@@ -66,7 +75,9 @@ export type EditorialErrorCode =
   | 'PROTECTED'
   | 'ALREADY_VISIBLE'
   | 'VERSION_CONFLICT'
-  | 'REQUEST_REUSED';
+  | 'REQUEST_REUSED'
+  | 'ALREADY_EXISTS'
+  | 'PROVIDER_UNAVAILABLE';
 
 export class EditorialError extends Error {
   readonly code: EditorialErrorCode;
@@ -157,6 +168,8 @@ const MAX_WINDOW_DAYS = 62;
 const MAX_ATTEMPTS = 6;
 /** Más fechas que estas no caben, con sus lecturas, en una transacción de 100 ítems. */
 const MAX_ATOMIC_DATES = 8;
+/** Pasos de MusicBrainz sin los cuales no se sabe qué obra es; el resto degrada sin rebajar. */
+const IDENTITY_STEPS = new Set(['artist search', 'artist', 'recording search', 'recording']);
 const NEAR_DAYS = ALBUM_WINDOW_DAYS;
 const SPOTIFY_ID = /^[A-Za-z0-9]{22}$/;
 
@@ -673,7 +686,212 @@ export function createEditorialService({
     return publication;
   }
 
+  /**
+   * El catálogo dentro de una orden: obra y artista se leen por la unidad de trabajo y quedan
+   * condicionados en la misma transacción que el historial y la idempotencia.
+   */
+  function catalogIn(uow: UnitOfWork): CatalogRepository {
+    return {
+      getWork: async (id) => (await uow.get<Work>('WORK', id)) ?? null,
+      getArtist: async (id) => (await uow.get<Artist>('CATART', id)) ?? null,
+      // Las referencias no tienen versión: se leen aparte y una nueva exige la clave libre.
+      getXref: async (key) =>
+        ((await store.get('XREF', key))?.target as string | undefined) ?? null,
+      listWorks: () => catalog.listWorks(),
+      isReferenced: async (id) => (await uow.getRaw('WORKREF', id)) !== null,
+      async commit({ works = [], artists = [], xrefs = [], retiring = [], copy }) {
+        if (copy || retiring.length > 0 || xrefs.some((x) => x.expected !== undefined)) {
+          throw new Error('Las fusiones y copias del catálogo no pasan por la API');
+        }
+        const versioned = async (pk: string, item: Work | Artist) => {
+          const current = (await uow.getRaw(pk, item.id))?.version ?? 0;
+          if (item.version !== current + 1) fail('VERSION_CONFLICT', `${pk} ${item.id} cambió`);
+          await uow.put(pk, item.id, item);
+        };
+        for (const work of works) await versioned('WORK', work);
+        for (const artist of artists) await versioned('CATART', artist);
+        for (const { key, target } of xrefs) {
+          if (await uow.getRaw('XREF', key))
+            fail('VERSION_CONFLICT', 'Otra obra tomó la referencia');
+          await uow.putRaw({ pk: 'XREF', date: key, target });
+        }
+      },
+    };
+  }
+
+  /**
+   * Escritura del catálogo canónico con las garantías de una orden editorial: motivo, principal,
+   * precondición de versión, historial e idempotencia en una transacción. Las fechas futuras de la
+   * obra se reproyectan en la misma orden; las ya visibles no se tocan. Nunca aprueba, asigna,
+   * fija ni levanta vetos: solo cambia la obra, su artista y sus referencias.
+   */
+  async function catalogChange<T>(
+    name: string,
+    action: EventAction,
+    payload: unknown,
+    command: Command,
+    target: { workId?: string; expectedVersion?: number },
+    change: (
+      catalog: CatalogService,
+      before: Work | undefined,
+    ) => Promise<{ work: Work; data: T; detail?: Record<string, unknown> }>,
+  ) {
+    return execute<T>(name, payload, command, async (tx) => {
+      onlyMati(tx.actor);
+      if (!tx.reason?.trim()) fail('INVALID', 'Un cambio de catálogo necesita motivo');
+      let before: Work | undefined;
+      if (target.workId) {
+        before = await need<Work>(tx.uow, 'WORK', target.workId, 'la obra');
+        if (before.mergedInto)
+          fail('INVALID', `${before.id} está fusionada en ${before.mergedInto}`);
+        checkWorkVersion(before, target.expectedVersion);
+      }
+      let result: Awaited<ReturnType<typeof change>>;
+      try {
+        result = await change(createCatalogService(catalogIn(tx.uow), { now }), before);
+      } catch (error) {
+        if (error instanceof CatalogInputError) fail('INVALID', error.message);
+        throw error;
+      }
+      const { work, data, detail = {} } = result;
+      if (target.workId && work.id !== target.workId) {
+        fail('RULE_VIOLATION', 'Las fuentes identifican otra obra: revisarla o fusionar por CLI');
+      }
+      // El guardián de la obra queda condicionado: una asignación concurrente de esta obra choca
+      // y la orden se recompone con sus fechas.
+      await tx.uow.getRaw('WORKREF', work.id);
+      const dates = (await entryList())
+        .flatMap((e) => (e.workId === work.id && e.date && !visible(e.date) ? [e.date] : []))
+        .sort();
+      if (dates.length > MAX_ATOMIC_DATES) {
+        fail('INVALID', `La obra ocupa ${dates.length} fechas: más de las que caben en una orden`);
+      }
+      const publication: Publication[] = [];
+      for (const date of dates) {
+        await guardOccupant(tx.uow, date);
+        publication.push(await project(tx, date));
+      }
+      tx.event(action, {
+        workId: work.id,
+        ...(before && { before: { version: before.version } }),
+        after: { version: work.version, ...detail },
+      });
+      return { data, publication };
+    });
+  }
+
+  function checkWorkVersion(work: Work, expected: number | undefined) {
+    if (expected !== undefined && work.version !== expected) {
+      fail('VERSION_CONFLICT', `La obra está en la versión ${work.version}, no ${expected}`);
+    }
+  }
+
+  const failuresOf = ({ failures }: Resolution) =>
+    failures.map(({ source, step }) => ({ source, step }));
+
   const service = {
+    /**
+     * Alta de una obra. Las fuentes se consultan antes de la transacción y solo si la orden no
+     * se registró ya; sin MusicBrainz la identidad queda provisional (falta enriquecer).
+     */
+    async createWork(input: SongInput, command: Command, resolve: Resolver) {
+      const requestId = command.requestId ?? `req_${newId()}`;
+      let resolution: Resolution | undefined;
+      if (!(await store.get('REQ', requestId))) {
+        if (await createCatalogService(catalog).findByTitleAndArtist(input.title, input.artist)) {
+          fail('ALREADY_EXISTS', 'La obra ya existe en el catálogo');
+        }
+        resolution = await resolve(input);
+      }
+      return catalogChange(
+        'work-create',
+        'work-created',
+        input,
+        { ...command, requestId },
+        {},
+        async (catalogService) => {
+          const resolved = resolution ?? fail('INVALID', 'La orden ya se registró con otro estado');
+          const saved = await catalogService.save(resolved.draft, {
+            failed: resolved.failures.map((f) => f.source),
+          });
+          if (saved.outcome !== 'created') {
+            fail('ALREADY_EXISTS', `La obra ya existe en el catálogo (${saved.work.id})`);
+          }
+          return { work: saved.work, data: { work: saved.work, failures: failuresOf(resolved) } };
+        },
+      );
+    },
+
+    /** Corrección editorial de un campo: manda sobre las fuentes y no se pisa al enriquecer. */
+    async correctWork(
+      workId: string,
+      expectedVersion: number,
+      correction: Omit<Correction, 'reason'>,
+      command: Command,
+    ) {
+      return catalogChange(
+        'work-correct',
+        'work-corrected',
+        { workId, expectedVersion, ...correction },
+        command,
+        { workId, expectedVersion },
+        async (catalogService) => {
+          const work = await catalogService.correct(workId, {
+            ...correction,
+            reason: command.reason ?? '',
+          });
+          return { work, data: work, detail: { field: correction.field } };
+        },
+      );
+    },
+
+    /**
+     * Vuelve a consultar MusicBrainz, ListenBrainz y Wikidata para una obra. La consulta va fuera
+     * de la transacción; si la obra cambió mientras tanto, la versión esperada lo rechaza. Sin
+     * MusicBrainz no se guarda nada; un fallo complementario no rebaja lo guardado.
+     */
+    async enrichWork(workId: string, expectedVersion: number, command: Command, resolve: Resolver) {
+      const requestId = command.requestId ?? `req_${newId()}`;
+      let resolution: Resolution | undefined;
+      if (!(await store.get('REQ', requestId))) {
+        const work =
+          (await catalog.getWork(workId)) ?? fail('NOT_FOUND', `No existe la obra ${workId}`);
+        if (work.mergedInto) fail('INVALID', `${work.id} está fusionada en ${work.mergedInto}`);
+        checkWorkVersion(work, expectedVersion);
+        const artist = work.artistIds[0] ? await catalog.getArtist(work.artistIds[0]) : null;
+        resolution = await resolve(enrichmentInput(work, artist));
+        if (
+          resolution.failures.some((f) => f.source === 'musicbrainz' && IDENTITY_STEPS.has(f.step))
+        ) {
+          fail('PROVIDER_UNAVAILABLE', 'MusicBrainz no respondió: no se guardó nada');
+        }
+      }
+      return catalogChange(
+        'work-enrich',
+        'work-enriched',
+        { workId, expectedVersion },
+        { ...command, requestId },
+        { workId, expectedVersion },
+        async (catalogService, before) => {
+          const resolved = resolution ?? fail('INVALID', 'La orden ya se registró con otro estado');
+          const saved = await catalogService.save(resolved.draft, {
+            failed: resolved.failures.map((f) => f.source),
+          });
+          const changes = before ? changedFields(before, saved.work) : [];
+          return {
+            work: saved.work,
+            data: {
+              outcome: saved.outcome,
+              changes,
+              work: saved.work,
+              failures: failuresOf(resolved),
+            },
+            detail: { outcome: saved.outcome, changes },
+          };
+        },
+      );
+    },
+
     async propose(
       input: {
         workId: string;

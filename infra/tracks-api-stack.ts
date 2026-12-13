@@ -22,6 +22,7 @@ import {
   API_NAME,
   EDITORIAL_SCHEDULE_NAME,
   FUNCTIONS,
+  GITHUB_REPOSITORY,
   PLAYLIST_SCHEDULE_NAME,
   roleArn,
   SCHEDULE_NAME,
@@ -175,6 +176,8 @@ export class Tracks365ApiStack extends Stack {
         ...commonFunctionProps.environment,
         // El handler rechaza firmas de otra cuenta aunque la ruta ya exija IAM.
         ADMIN_ALLOWED_ACCOUNT: ACCOUNT,
+        // MusicBrainz exige identificarse: la URL pública del proyecto, no un dato personal.
+        DAYWAVE_CONTACT: `https://github.com/${GITHUB_REPOSITORY}`,
       },
       role: this.importRole('AdminRole', 'admin'),
       logGroup: this.logGroup('AdminLogs', FUNCTIONS.admin),

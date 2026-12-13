@@ -134,6 +134,11 @@ describe('Tracks365ApiStack', () => {
       FunctionName: FUNCTIONS.admin,
       Role: roleArn('admin'),
       Timeout: 25,
+      Environment: Match.objectLike({
+        Variables: Match.objectLike({
+          DAYWAVE_CONTACT: 'https://github.com/matigaleanodev/daywave-api',
+        }),
+      }),
     });
     template.hasResourceProperties('AWS::Lambda::Function', {
       FunctionName: FUNCTIONS.editorial,

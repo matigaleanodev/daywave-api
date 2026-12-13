@@ -233,19 +233,17 @@ const ADMIN_WRITE_PARTITIONS = [
   'WORKREF',
   'BANK',
   'EVENT#*',
+  // Catálogo canónico: alta, corrección y enriquecimiento pedidos por Mati (sin borrar).
+  'WORK',
+  'CATART',
+  'XREF',
 ] as const;
 
 const adminData = () => [
   allow(
     ['dynamodb:ConditionCheckItem', 'dynamodb:GetItem', 'dynamodb:Query'],
     [tableArn],
-    leadingKeysLike([
-      ...ADMIN_WRITE_PARTITIONS,
-      ...CATALOG_READ_PARTITIONS,
-      'CONFIG',
-      'ALERT',
-      'JOB',
-    ]),
+    leadingKeysLike([...ADMIN_WRITE_PARTITIONS, 'CONFIG', 'ALERT', 'JOB']),
   ),
   allow(['dynamodb:PutItem'], [tableArn], leadingKeysLike(ADMIN_WRITE_PARTITIONS)),
   allow(['dynamodb:DeleteItem'], [tableArn], leadingKeys('TRACK', 'CLAIM')),
@@ -300,7 +298,7 @@ export function rolePolicies(): Record<RoleName, Json[]> {
       allow(['dynamodb:UpdateItem'], [tableArn], leadingKeys('xpost')),
       allow(['ssm:GetParameters'], X_SSM_PARAMETERS.map(parameterArn)),
     ],
-    // API protegida: responde a Mati con los casos de uso editoriales. Sin credenciales de terceros.
+    // API protegida: casos de uso editoriales y del catálogo. Sin credenciales de terceros.
     admin: [lambdaLogs(FUNCTIONS.admin), ...adminData()],
     // Tick editorial: casos de uso, avisos por SNS y lectura de disponibilidad en Spotify con la
     // app (client credentials). No ve OpenAI ni el refresh token de la playlist.
