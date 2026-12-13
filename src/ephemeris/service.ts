@@ -125,7 +125,7 @@ export interface ListedEphemeris {
 
 export type EphemerisOutcome = Outcome<Ephemeris> & { lostValidity: boolean };
 
-export interface EphemerisEvent extends Omit<EditorialEvent, 'action'> {
+export interface EphemerisEvent extends EditorialEvent {
   action: EphemerisEventAction;
   ephemerisId: string;
 }
@@ -838,20 +838,25 @@ export function createEphemerisService({
     /** Resultado de una reverificación (la consulta externa ocurre antes, fuera de la orden). */
     async recordCheck(
       id: string,
-      check: Omit<CheckResult, 'at'>,
+      check: Omit<CheckResult, 'at'> & { sources?: EphemerisSource[] },
       command: EphemerisCommand = {},
     ): Promise<EphemerisOutcome> {
       if (!['confirmed', 'contradicted', 'unavailable', 'insufficient'].includes(check.outcome)) {
         invalid('Resultado de verificación no válido');
       }
+      const problems = sourceProblems(check.sources ?? []);
+      if (problems.length > 0) invalid(`Fuente no válida: ${problems.join(', ')}`);
+      const { sources = [], ...result } = check;
       return execute(
         'check',
-        { id, check },
+        { id, check: result, sources },
         { ...command, actor: command.actor ?? 'system' },
         'system',
         async ({ uow, event }) => {
           const { ephemeris: current, key } = await load(uow, id, command.expectedVersion);
-          const { next: checked, lostValidity } = applyCheck(current, check, now());
+          // Las fuentes consultadas quedan como procedencia, sin cambiar la fecha del registro.
+          const withSources = { ...current, sources: mergeSources(current.sources, sources) };
+          const { next: checked, lostValidity } = applyCheck(withSources, result, now());
           const next = bump(checked);
           await stagePut(uow, next, key);
           event('ephemeris-checked', next, current);

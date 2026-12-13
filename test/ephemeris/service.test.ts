@@ -322,6 +322,36 @@ describe('registro manual y decisiones de Mati', () => {
 });
 
 describe('reverificación (recordCheck)', () => {
+  it('guarda las fuentes consultadas como procedencia sin cambiar la fecha', async () => {
+    const { service } = setup();
+    const created = await service.ingest([observation()], { requestId: 'c1' });
+    const id = created.items[0]?.id as string;
+    const checked = await service.recordCheck(
+      id,
+      {
+        outcome: 'confirmed',
+        sources: [
+          makeSource({ provider: 'wikidata', reference: 'https://wikidata.example/nueva' }),
+        ],
+      },
+      { requestId: 'r1' },
+    );
+    expect(checked.data.sources.map((s) => s.reference)).toContain(
+      'https://wikidata.example/nueva',
+    );
+    expect(checked.data).toMatchObject({ status: 'verified', month: 5, day: 21 });
+    await expect(
+      service.recordCheck(
+        id,
+        {
+          outcome: 'confirmed',
+          sources: [makeSource({ reference: 'https://open.spotify.com/x' })],
+        },
+        { requestId: 'r2' },
+      ),
+    ).rejects.toThrow(code('INVALID'));
+  });
+
   it('contradicción confirmada invalida; indisponibilidad no; repetir no duplica', async () => {
     const { service } = setup();
     const created = await service.ingest([observation()], { requestId: 'c1' });

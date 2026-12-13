@@ -1,4 +1,5 @@
 /** Modelo editorial. No duplica el catálogo: referencia obras y grabaciones por identificador. */
+import type { EphemerisEventAction } from '../ephemeris/model.ts';
 import type { IsoDate } from '../shared/dates.ts';
 
 /** Versión de la política que aplican las reglas y sus parámetros. */
@@ -163,7 +164,8 @@ export type EventAction =
   | 'work-enriched'
   | 'extra-created'
   | 'reserved'
-  | 'reservation-released';
+  | 'reservation-released'
+  | EphemerisEventAction;
 
 export interface EditorialEvent {
   id: string;
