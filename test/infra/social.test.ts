@@ -95,10 +95,13 @@ describe('distribución en Meta (sesión 10): rol social', () => {
     const read = ssm.filter(({ action }) => action === 'ssm:GetParameters').map((g) => g.resource);
     const write = ssm.filter(({ action }) => action === 'ssm:PutParameter').map((g) => g.resource);
     expect(read.sort()).toEqual(META_SSM_PARAMETERS.map(parameterArn).sort());
+    // El token rotativo además se lee solo con GetParameter, por su fecha de modificación.
+    const single = ssm.filter(({ action }) => action === 'ssm:GetParameter').map((g) => g.resource);
     expect(write.sort()).toEqual(SOCIAL_ROTATING_PARAMETERS.map(parameterArn).sort());
+    expect(single.sort()).toEqual(SOCIAL_ROTATING_PARAMETERS.map(parameterArn).sort());
     for (const name of SOCIAL_ROTATING_PARAMETERS) expect(META_SSM_PARAMETERS).toContain(name);
     expect(new Set(ssm.map(({ action }) => action))).toEqual(
-      new Set(['ssm:GetParameters', 'ssm:PutParameter']),
+      new Set(['ssm:GetParameters', 'ssm:GetParameter', 'ssm:PutParameter']),
     );
     // Ni Spotify, ni OpenAI, ni X: cada canal tiene sus credenciales.
     expect(JSON.stringify(roles().social)).not.toMatch(/spotify|openai|\/x\//);

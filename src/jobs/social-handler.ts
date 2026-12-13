@@ -3,6 +3,8 @@
  * (deshabilitado por defecto) o una invocación manual con `{ channel }` para un solo canal.
  * Cada par edición-canal se aísla; los registros no incluyen títulos ni textos.
  */
+import { S3Client } from '@aws-sdk/client-s3';
+import { S3SocialImageHost } from '../social/image-host/s3-image-host.ts';
 import { distributeDue, type RunDependencies, type RunResult } from '../social/run.ts';
 import { isSocialChannel } from '../social/types.ts';
 import { createSocialDependencies } from './social-dependencies.ts';
@@ -55,4 +57,20 @@ export function createSocialHandler(dependencies: () => RunDependencies) {
   };
 }
 
-export const handler = createSocialHandler(() => createSocialDependencies(process.env));
+/** Bucket privado del stack; sin él, el compositor bloquea localmente y nada se publica. */
+export function socialImageHostFrom(env: {
+  SOCIAL_BUCKET?: string;
+  SOCIAL_IMAGE_PREFIX?: string;
+  AWS_REGION?: string;
+}) {
+  if (!env.SOCIAL_BUCKET) return undefined;
+  return new S3SocialImageHost({
+    client: new S3Client({ region: env.AWS_REGION }),
+    bucket: env.SOCIAL_BUCKET,
+    prefix: env.SOCIAL_IMAGE_PREFIX ?? 'social/',
+  });
+}
+
+export const handler = createSocialHandler(() =>
+  createSocialDependencies(process.env, { imageHost: socialImageHostFrom(process.env) }),
+);

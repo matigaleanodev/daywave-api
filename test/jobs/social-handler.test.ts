@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createSocialHandler } from '../../src/jobs/social-handler.ts';
+import { createSocialHandler, socialImageHostFrom } from '../../src/jobs/social-handler.ts';
+import { S3SocialImageHost } from '../../src/social/image-host/s3-image-host.ts';
 import { InMemoryDistributionStore } from '../../src/social/store.ts';
 import { SocialRequestError } from '../../src/social/types.ts';
 import { preparedTrack } from '../support/music.ts';
@@ -132,5 +133,20 @@ describe('social handler', () => {
     expect(error.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
       expect.objectContaining({ channel: 'threads', status: 'RETRYABLE', reason: 'AUTH' }),
     ]);
+  });
+});
+
+describe('socialImageHostFrom', () => {
+  it('sin bucket no hay host: el compositor bloquea y nada se publica', () => {
+    expect(socialImageHostFrom({})).toBeUndefined();
+  });
+
+  it('con el bucket del stack sube al bucket privado', () => {
+    const host = socialImageHostFrom({
+      SOCIAL_BUCKET: 'tracks365-social-123-us-east-1',
+      SOCIAL_IMAGE_PREFIX: 'social/',
+      AWS_REGION: 'us-east-1',
+    });
+    expect(host).toBeInstanceOf(S3SocialImageHost);
   });
 });

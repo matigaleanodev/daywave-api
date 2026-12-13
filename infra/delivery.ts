@@ -390,7 +390,8 @@ export function rolePolicies(): Record<RoleName, Json[]> {
       // DIST avanza solo con UpdateItem condicional (reserva, resultado, reconciliación).
       allow(['dynamodb:UpdateItem'], [tableArn], leadingKeys(...SOCIAL_WRITE_PARTITIONS)),
       allow(['ssm:GetParameters'], META_SSM_PARAMETERS.map(parameterArn)),
-      allow(['ssm:PutParameter'], SOCIAL_ROTATING_PARAMETERS.map(parameterArn)),
+      // El token de Threads se lee con su fecha de modificación para saber si toca renovarlo.
+      allow(['ssm:GetParameter', 'ssm:PutParameter'], SOCIAL_ROTATING_PARAMETERS.map(parameterArn)),
       allow(['s3:GetObject', 's3:PutObject'], [socialImagesArn]),
     ],
     // API protegida: casos de uso editoriales y del catálogo. Sin credenciales de terceros.

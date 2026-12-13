@@ -1,5 +1,5 @@
 // Empaqueta cada Lambda en un único index.mjs dentro de dist/<función>/.
-import { rm } from 'node:fs/promises';
+import { cp, mkdir, readdir, rm } from 'node:fs/promises';
 import { build } from 'esbuild';
 
 await rm('dist', { recursive: true, force: true });
@@ -40,6 +40,16 @@ const results = await Promise.all([
     external: ['@aws-sdk/client-dynamodb', '@aws-sdk/lib-dynamodb', '@aws-sdk/client-ssm'],
   }),
 ]);
+
+// La imagen social se renderiza con resvg (WASM) y fuentes propias: van junto al handler, que las
+// lee desde LAMBDA_TASK_ROOT.
+await mkdir('dist/social/fonts', { recursive: true });
+await cp('node_modules/@resvg/resvg-wasm/index_bg.wasm', 'dist/social/index_bg.wasm');
+for (const file of await readdir('assets/social/fonts')) {
+  if (file.endsWith('.ttf') || file.endsWith('-OFL.txt')) {
+    await cp(`assets/social/fonts/${file}`, `dist/social/fonts/${file}`);
+  }
+}
 
 for (const result of results) {
   for (const [file, info] of Object.entries(result.metafile.outputs)) {

@@ -1,15 +1,12 @@
 import { GetObjectCommand, PutObjectCommand, type S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import type { SocialImageHost } from '../composer.ts';
 
 /**
  * Instagram y Threads solo publican imágenes desde una URL pública que Meta descarga al crear el
  * contenedor. Las imágenes quedan en un bucket privado (bloqueo público, solo TLS, vencen a los
  * 30 días) y Meta recibe una URL firmada de corta duración: nada queda público de forma permanente.
  */
-export interface SocialImageHost {
-  publish(objectKey: string, bytes: Uint8Array, contentType: string): Promise<{ url: string }>;
-}
-
 /** Suficiente para crear el contenedor y publicar; el contenedor de Instagram dura 24 h. */
 export const IMAGE_URL_TTL_SECONDS = 3600;
 /** Límite de Instagram para imágenes publicadas por la API. */
