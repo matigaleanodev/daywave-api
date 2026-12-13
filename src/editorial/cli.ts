@@ -22,6 +22,7 @@ import {
   type XSchedule,
 } from './x-schedule.ts';
 import { availabilityReport, BANK_CLI_USAGE, runBankCommand } from './bank-cli.ts';
+import { createProtectionReader } from './weekly-close.ts';
 
 export const EDITORIAL_USAGE = `Uso: node scripts/editorial.ts <orden>
   propose --work=W [--recording=R] [--notes-es=T] [--notes-en=T] [--rationale=T] [--date-bound=F]
@@ -264,7 +265,7 @@ export async function runEditorialCli(
             ...(values.from !== undefined && { from: values.from }),
             ...(values.count !== undefined && { count: integer(values.count, '--count') }),
           }),
-          await xProtection(backend),
+          await xProtection(backend, now),
         ),
       bank: () => runBankCommand({ ...backend, ...(now && { now }) }, [first, second], command),
       availability: () => availabilityReport({ ...backend, ...(now && { now }) }),
@@ -413,8 +414,11 @@ const PROTECTION: Record<ScheduledXPost['protection'], string> = {
 };
 
 /** Protección de las fechas según el cierre semanal; sin lectura, `unknown`. */
-async function xProtection(_backend: EditorialBackend): Promise<ProtectionView | undefined> {
-  return undefined;
+async function xProtection(
+  backend: EditorialBackend,
+  now?: () => Date,
+): Promise<ProtectionView | undefined> {
+  return createProtectionReader({ store: backend.store, ...(now && { now }) })();
 }
 
 const X_STATUS: Record<XPostView['status'], string> = {

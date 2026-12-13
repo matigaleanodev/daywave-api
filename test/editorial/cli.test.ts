@@ -184,8 +184,8 @@ describe('notas de X', () => {
     expect(output()).toContain('2027-01-31 → 2027-02-02');
     expect(output()).toContain('2027-01-31 · 031 · sin edición');
     expect(output()).toContain('NO programar');
-    expect(output()).toContain('sin lectura del cierre semanal');
-    expect(output()).toContain('protección sin leer');
+    expect(output()).toContain('Protegidas hasta 2026-12-13 (último cierre semanal)');
+    expect(output()).toContain('fecha provisoria');
     expect(await run('x-next', '--from=2027-01-31', '--count=3', '--json')).toBe(0);
     const json = JSON.parse(output()) as { posts: { date: string; status: string }[] };
     expect(json.posts.map((p) => [p.date, p.status])).toEqual([

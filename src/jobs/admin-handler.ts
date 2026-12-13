@@ -5,6 +5,7 @@ import { DynamoCatalogRepository } from '../catalog/dynamo-repository.ts';
 import { createAlertService } from '../editorial/alerts.ts';
 import { DynamoEditorialStore } from '../editorial/dynamo-store.ts';
 import { createEditorialService } from '../editorial/service.ts';
+import { createProtectionReader } from '../editorial/weekly-close.ts';
 
 function requiredEnv(env: NodeJS.ProcessEnv, name: string): string {
   const value = env[name];
@@ -26,6 +27,7 @@ export function createAdminDependencies(env: NodeJS.ProcessEnv): AdminAppOptions
     accountId,
     service: createEditorialService({ store, catalog }),
     alerts: createAlertService({ store }),
+    protection: createProtectionReader({ store }),
   };
 }
 

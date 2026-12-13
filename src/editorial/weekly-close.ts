@@ -269,3 +269,26 @@ export async function recordClose(
     throw error;
   }
 }
+
+/**
+ * Lector de protección para el calendario y las próximas publicaciones de X: una lectura del
+ * cierre por consulta, la misma regla que usan el cierre y la contingencia.
+ */
+export function createProtectionReader({
+  store,
+  now = () => new Date(),
+  publicationStart = PUBLICATION_START_DATE,
+}: {
+  store: EditorialStore;
+  now?: () => Date;
+  publicationStart?: IsoDate;
+}): () => Promise<{ protectedThrough: IsoDate; of(date: IsoDate): DateProtection }> {
+  return async () => {
+    const at = now();
+    const { protectedThrough: through } = await protectionStatus({ store, now: at });
+    return {
+      protectedThrough: through,
+      of: (date) => dateProtection(date, through, at, publicationStart),
+    };
+  };
+}

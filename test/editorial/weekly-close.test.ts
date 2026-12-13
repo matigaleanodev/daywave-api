@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { InMemoryEditorialStore } from '../../src/editorial/store.ts';
 import {
   closeRecordKey,
+  createProtectionReader,
   DEFAULT_CLOSE_CONFIG,
   dateProtection,
   lastScheduledClose,
@@ -146,5 +147,17 @@ describe('protección derivada y registro CLOSE', () => {
     });
     await recordClose(store, lastScheduledClose(now, DEFAULT_CLOSE_CONFIG), {}, now);
     expect((await protectionStatus({ store, now })).lastClose.recorded).toBe(true);
+  });
+});
+
+describe('lector de protección para X y el calendario', () => {
+  it('lee el último cierre y clasifica cada fecha con la misma regla', async () => {
+    const store = new InMemoryEditorialStore();
+    const now = new Date('2027-02-06T23:30:00Z');
+    const view = await createProtectionReader({ store, now: () => now })();
+    expect(view.protectedThrough).toBe('2027-02-14');
+    expect(view.of('2027-02-07')).toBe('visible');
+    expect(view.of('2027-02-14')).toBe('protected');
+    expect(view.of('2027-02-15')).toBe('provisional');
   });
 });
