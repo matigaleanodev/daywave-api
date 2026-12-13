@@ -219,6 +219,32 @@ export function editorialRequest(
         ...(values.approve && { approve: true }),
         expectedXRevision: integer(values['expected-x-revision'], '--expected-x-revision'),
       });
+    case 'extras':
+      return get('/extras', { year: values.year, from: values.from, to: values.to });
+    case 'extra':
+      return get(`/extras/${encoded(first, 'la fecha')}/${encoded(second, 'la extraordinaria')}`);
+    case 'extra-add':
+      return write('POST', '/extras', {
+        date: need(first, 'la fecha'),
+        publishAt: need(values['publish-at'], '--publish-at'),
+        workId: need(values.work, '--work'),
+        ...(values.recording && { recordingId: values.recording }),
+        notes: {
+          es: need(values['notes-es'], '--notes-es'),
+          en: need(values['notes-en'], '--notes-en'),
+        },
+        ...(values.ephemeris && { ephemerisId: values.ephemeris }),
+        ...(values['guide-version'] && { guideVersion: values['guide-version'] }),
+        ...(values['prompt-version'] && { promptVersion: values['prompt-version'] }),
+        ...(values.exception && {
+          exception: {
+            kind: values.exception,
+            reason: need(values['exception-reason'], '--exception-reason'),
+            ...(values.evidence && { evidence: values.evidence }),
+          },
+        }),
+        ...(accept && { accept }),
+      });
     default:
       throw new Error(`Orden desconocida: ${name}`);
   }

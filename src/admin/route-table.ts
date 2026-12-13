@@ -40,6 +40,10 @@ export const ADMIN_ROUTES = [
   // X (09b)
   ['GET', '/x/next'],
   ['GET', '/editions/{key}/x'],
+  // Extraordinarias (07): solo por pedido explícito de Mati; ningún job tiene esta ruta.
+  ['GET', '/extras'],
+  ['POST', '/extras'],
+  ['GET', '/extras/{date}/{id}'],
 ] as const satisfies readonly (readonly [AdminMethod, string])[];
 
 export const adminPath = (path: string) => `${ADMIN_BASE_PATH}${path}`;

@@ -21,4 +21,10 @@ export const invalidQueryParameter = (parameter: string, message: string) =>
 export const trackNotFound = (date: string) =>
   new ApiError('TRACK_NOT_FOUND', 404, `No track published for ${date}`);
 
+export const invalidExtraId = () =>
+  new ApiError('INVALID_EXTRA_ID', 400, 'id must be a valid extra edition identifier');
+
+export const extraNotFound = (date: string, id: string) =>
+  new ApiError('EXTRA_NOT_FOUND', 404, `No extra edition published for ${date}/${id}`);
+
 export const routeNotFound = () => new ApiError('ROUTE_NOT_FOUND', 404, 'Route does not exist');

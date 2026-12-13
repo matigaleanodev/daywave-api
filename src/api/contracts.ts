@@ -1,9 +1,14 @@
 import type { DailyTrack } from '../tracks/types.ts';
+import type { PublicExtra } from './extras.ts';
+
+export type { PublicExtra } from './extras.ts';
 
 export type ApiErrorCode =
   | 'INVALID_DATE'
   | 'INVALID_QUERY_PARAMETER'
   | 'TRACK_NOT_FOUND'
+  | 'INVALID_EXTRA_ID'
+  | 'EXTRA_NOT_FOUND'
   | 'ROUTE_NOT_FOUND'
   | 'INTERNAL_ERROR';
 
@@ -61,6 +66,21 @@ export type TrackDetailResponse = TrackResponse;
 /** GET /api/tracks */
 export interface TrackListResponse {
   data: PublicTrack[];
+  pagination: {
+    limit: number;
+    /** Valor opaco para pedir la página siguiente; null si no hay más. */
+    nextCursor: string | null;
+  };
+}
+
+/** GET /api/extras/:date/:id */
+export interface ExtraResponse {
+  data: PublicExtra;
+}
+
+/** GET /api/extras: extraordinarias ya publicadas, de la más reciente a la más antigua. */
+export interface ExtraListResponse {
+  data: PublicExtra[];
   pagination: {
     limit: number;
     /** Valor opaco para pedir la página siguiente; null si no hay más. */

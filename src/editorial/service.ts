@@ -61,6 +61,17 @@ import {
 import { availabilityOf, type LinkWithAvailability } from './availability.ts';
 import { ALERT_PARTITION, openAlert } from './alerts.ts';
 import { CLOSE_CONFIG_KEY, lastScheduledClose, protectionStatus } from './weekly-close.ts';
+import { findDescriptionIssues } from '../tracks/description.ts';
+import {
+  EXTRA_ID_PATTERN,
+  EXTRA_PARTITION,
+  extraKey,
+  isInstant,
+  isWithinPublishWindow,
+  publishWindow,
+  type ExtraEdition,
+} from './extra.ts';
+import { createExtraReader } from './extra-reader.ts';
 
 /** Formato de los identificadores de idempotencia de las órdenes (CLI, API y tick). */
 export const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,100}$/;
@@ -99,6 +110,24 @@ export interface Command {
   principal?: string;
   reason?: string;
   dryRun?: boolean;
+}
+
+/** Pedido explícito de Mati para una extraordinaria. El motivo va en `Command.reason` (D-12). */
+export interface ExtraRequest {
+  date: IsoDate;
+  /** Instante UTC (`…Z`) desde el que se ve, dentro de la fecha editorial en alguna zona. */
+  publishAt: string;
+  workId: string;
+  /** Por defecto, la grabación preferida de la obra. */
+  recordingId?: string;
+  notes: { es: string; en: string };
+  ephemerisId?: string;
+  guideVersion?: string;
+  promptVersion?: string;
+  /** Saltear D-2 solo con una excepción explícita (E-3 para la decisión de Mati). */
+  exception?: EditorialException;
+  /** Revisiones resueltas por Mati para esta extraordinaria. */
+  accept?: string[];
 }
 
 export interface Publication {
@@ -214,10 +243,11 @@ export function createEditorialService({
     principal: string | undefined;
     reason: string | undefined;
     requestId: string;
+    /** Agrega un evento al historial de la orden y devuelve su id. */
     event(
       action: EventAction,
       extra: Partial<EditorialEvent> & { date?: IsoDate | undefined },
-    ): void;
+    ): string;
   }
 
   async function execute<T>(
@@ -257,9 +287,10 @@ export function createEditorialService({
         principal,
         reason,
         requestId,
-        event: (action, { date, ...extra }) =>
+        event: (action, { date, ...extra }) => {
+          const id = `evt_${newId()}`;
           events.push({
-            id: `evt_${newId()}`,
+            id,
             at,
             actor,
             ...(principal && { principal }),
@@ -269,7 +300,9 @@ export function createEditorialService({
             ...(reason !== undefined && { reason }),
             ...extra,
             rulesVersion: RULES_VERSION,
-          }),
+          });
+          return id;
+        },
       });
       if (!dryRun && events[0]) result.eventId = events[0].id;
       const { warnings = [], ...rest } = result;
@@ -401,13 +434,42 @@ export function createEditorialService({
     end: addDays(`${to.slice(0, 4)}-12-31`, NEAR_DAYS),
   });
 
-  /** Todas las fechas asignadas en el año de `date` y alrededor, con sus hechos. */
-  async function neighbours(date: IsoDate, excluded: { entryId: string; dates: IsoDate[] }) {
+  const extraReader = createExtraReader(store);
+
+  /**
+   * Extraordinarias entre `start` y `end` como hechos para D-1 y D-2. Cuentan para las
+   * asignaciones nuevas; la revalidación de fechas ya programadas no las usa (política §4).
+   */
+  async function extraFacts(start: IsoDate, end: IsoDate): Promise<Assigned[]> {
+    const facts: Assigned[] = [];
+    for (const extra of await extraReader.listExtras({ from: start, to: end })) {
+      const work = await catalog.getWork(extra.workId);
+      const song = work && (await loadSong(catalog, work, extra.recordingId));
+      if (!song) fail('INVALID', `La extraordinaria ${extra.date} referencia datos que faltan`);
+      facts.push({
+        ...candidateOf(song as Song),
+        date: extra.editionDate,
+        entryId: `extra:${extra.id}`,
+      });
+    }
+    return facts;
+  }
+
+  /**
+   * Todas las fechas asignadas del año de `date` y alrededor, con sus hechos. Las extraordinarias
+   * se suman solo para una asignación nueva: una ordinaria que ya ocupa su fecha no se reevalúa
+   * contra extras posteriores (política §4), y su obra ya está reclamada para D-1.
+   */
+  async function neighbours(
+    date: IsoDate,
+    excluded: { entryId: string; dates: IsoDate[] },
+    { extras = true } = {},
+  ) {
     const { start, end } = yearSpan(date, date);
     const { others, unadopted } = await assignedFacts(start, end, {
       skip: (day) => day.entryId === excluded.entryId || excluded.dates.includes(day.date),
     });
-    return { others, unadopted };
+    return { others: extras ? [...others, ...(await extraFacts(start, end))] : others, unadopted };
   }
 
   /**
@@ -1173,7 +1235,9 @@ export function createEditorialService({
           }
 
           const excluded = { entryId, dates: replacedId ? [date] : [] };
-          const { others, unadopted } = await neighbours(date, excluded);
+          const { others, unadopted } = await neighbours(date, excluded, {
+            extras: day.entryId !== entryId,
+          });
           const exception =
             options.exception ?? (day.entryId === entryId ? day.exception : undefined);
           const accepted = [
@@ -1205,7 +1269,13 @@ export function createEditorialService({
             await guardArtist(uow, candidate.artistId, { add: date });
           }
           const claim = await uow.get<Claim>('CLAIM', claimKey(date, entry.workId));
-          if (claim && claim.entryId !== entryId && claim.entryId !== replacedId) {
+          // El reclamo de una extraordinaria no tiene entrada: nunca es de esta asignación.
+          const extraClaim =
+            (claim as (Claim & { extraId?: string }) | null)?.extraId !== undefined;
+          if (
+            claim &&
+            (extraClaim || (claim.entryId !== entryId && claim.entryId !== replacedId))
+          ) {
             fail('RULE_VIOLATION', `D-1 la obra ya ocupa ${claim.date}`);
           }
           if (source && claimKey(source, entry.workId) !== claimKey(date, entry.workId)) {
@@ -1278,6 +1348,169 @@ export function createEditorialService({
           verifyProtection?.();
         },
       );
+    },
+
+    /**
+     * Crea una extraordinaria por pedido explícito de Mati (D-12). Valida las mismas reglas que la
+     * asignación, reclama la obra en el año y guarda la proyección completa en una transacción con
+     * historial e idempotencia. No toca días, proyecciones ordinarias, banco, fijadas ni la semana
+     * protegida: la programación ordinaria no cambia.
+     */
+    async requestExtra(input: ExtraRequest, command: Command = {}): Promise<Outcome<ExtraEdition>> {
+      const text = (value: unknown, max = 100) =>
+        typeof value === 'string' && value.trim() !== '' && value.length <= max;
+      const optional = (value: unknown) => value === undefined || text(value);
+      const { date, publishAt, workId, recordingId, notes } = input;
+      if (!isIsoDate(date) || date < publicationStart) {
+        fail('INVALID', `La fecha debe ser igual o posterior a ${publicationStart}`);
+      }
+      if (typeof publishAt !== 'string' || !isInstant(publishAt)) {
+        fail('INVALID', 'publishAt debe ser un instante UTC (AAAA-MM-DDTHH:MM:SSZ)');
+      }
+      if (!isWithinPublishWindow(date, publishAt)) {
+        const { from, to } = publishWindow(date);
+        fail('INVALID', `publishAt debe estar entre ${from} y antes de ${to}`);
+      }
+      if (!text(workId) || !optional(recordingId)) fail('INVALID', 'Obra o grabación no válidas');
+      for (const field of ['ephemerisId', 'guideVersion', 'promptVersion'] as const) {
+        if (!optional(input[field])) fail('INVALID', `${field} no válido`);
+      }
+      if (
+        input.accept !== undefined &&
+        (!Array.isArray(input.accept) || !input.accept.every((a) => text(a, 200)))
+      ) {
+        fail('INVALID', 'accept debe ser una lista de códigos de revisión');
+      }
+      if (
+        input.exception !== undefined &&
+        (typeof input.exception.kind !== 'string' || typeof input.exception.reason !== 'string')
+      ) {
+        fail('INVALID', 'La excepción necesita tipo y motivo');
+      }
+      // Política §4: la extra solo se saltea la ventana de 20 días por decisión de Mati, y las
+      // efemérides y noticias (E-1, E-2) nunca generan una extraordinaria.
+      if (input.exception !== undefined && input.exception.kind !== 'E-3') {
+        fail('INVALID', 'Una extraordinaria solo admite la excepción E-3 (decisión de Mati)');
+      }
+      const noteProblems = (['es', 'en'] as const).flatMap((language) => {
+        const note: unknown = notes?.[language];
+        if (typeof note !== 'string' || note.trim() === '') return [`falta la nota en ${language}`];
+        return findDescriptionIssues(note).map((issue) => `nota ${language}: ${issue}`);
+      });
+      if (noteProblems.length > 0) fail('INVALID', noteProblems.join('; '));
+      if (!command.reason?.trim()) {
+        fail('INVALID', 'D-12 la extraordinaria necesita el motivo de la solicitud');
+      }
+
+      return execute<ExtraEdition>('extra', input, command, async (tx) => {
+        const { uow, actor } = tx;
+        if (!(await uow.get('CONFIG', EDITORIAL_MARKER.date)))
+          fail('RULE_VIOLATION', 'El modelo editorial no está activo');
+        const work = await need<Work>(uow, 'WORK', workId, 'la obra');
+        if (work.mergedInto) fail('INVALID', `${work.id} está fusionada en ${work.mergedInto}`);
+        const chosen = recordingId ?? work.preferredRecordingId;
+        const song =
+          (await loadSong(catalog, work, chosen)) ??
+          fail('NOT_FOUND', `La obra no tiene la grabación ${chosen}`);
+        const vetoes = await vetoesOf(uow, song);
+        const link = await uow.get<LinkWithAvailability>('LINK', `spotify#${chosen}`);
+        const candidate = candidateOf(song);
+        const claim = claimKey(date, work.id);
+
+        // Guardianes antes de listar: una asignación o extra simultánea del mismo artista, título,
+        // obra o grabación choca en la transacción y se reevalúa.
+        await touch(uow, 'ARTIST', `art#${candidate.artistId}`, { dates: [] });
+        await touch(uow, 'GUARD', `title#${candidate.titleKey}`);
+        await touch(uow, 'WORKREF', work.id);
+        await guardRecording(uow, chosen);
+        const claimed = await uow.get<Partial<Claim> & { extraId?: string }>('CLAIM', claim);
+
+        const { others, unadopted } = await neighbours(date, { entryId: '', dates: [] });
+        const accepted = [...new Set(input.accept ?? [])].sort();
+        const evaluation = evaluate({
+          candidate,
+          date,
+          others,
+          unadopted,
+          vetoed: vetoedBy(vetoes),
+          exception: input.exception,
+          actor,
+          accepted,
+          extra: { reason: tx.reason },
+        });
+        const block = (rule: string, code: string, message: string) => {
+          const result = { rule, outcome: 'block' as const, code, message };
+          evaluation.evaluated.push(result);
+          evaluation.blocking.push(result);
+        };
+        // El reclamo es la verdad ante una carrera que el listado todavía no ve.
+        if (claimed && !evaluation.blocking.some((r) => r.code === 'work-repeat')) {
+          block(
+            'D-1',
+            'work-repeat',
+            `la obra ya ocupa ${claimed.date ?? 'otra fecha'} en ${date.slice(0, 4)}`,
+          );
+        }
+        if (!link) block('publication', 'link', 'sin enlace de reproducción para la grabación');
+        else if (availabilityOf(link) === 'unavailable')
+          block('publication', 'link-unavailable', 'la pista está confirmada como no disponible');
+        enforce(evaluation);
+
+        const album = candidate.album as string;
+        const year = candidate.year as number;
+        const trackLink = link as LinkWithAvailability;
+        const id = `ext_${createHash('sha256').update(tx.requestId).digest('base64url').slice(0, 12)}`;
+        if (!EXTRA_ID_PATTERN.test(id))
+          fail('INVALID', 'Identificador de extraordinaria no válido');
+        const exception = evaluation.exceptionsUsed[0];
+        const eventId = tx.event('extra-created', {
+          date,
+          workId: work.id,
+          artistId: candidate.artistId,
+          ...(exception && { exception }),
+          after: { key: extraKey(date, id), publishAt, recordingId: chosen },
+        });
+        const at = stamp();
+        const extra: ExtraEdition = {
+          pk: EXTRA_PARTITION,
+          date: extraKey(date, id),
+          version: 1,
+          id,
+          editionDate: date,
+          publishAt: new Date(publishAt).toISOString(),
+          title: song.work.title.value,
+          artist: song.recording.credit,
+          album,
+          releaseYear: year,
+          spotifyTrackId: trackLink.trackId,
+          spotifyUrl: trackLink.url,
+          description: notes.es,
+          descriptionEn: notes.en,
+          createdAt: at,
+          workId: work.id,
+          recordingId: chosen,
+          artistId: candidate.artistId,
+          approvedAt: at,
+          rulesVersion: evaluation.rulesVersion,
+          ...(input.guideVersion !== undefined && { guideVersion: input.guideVersion }),
+          ...(input.promptVersion !== undefined && { promptVersion: input.promptVersion }),
+          ...(input.ephemerisId !== undefined && { ephemerisId: input.ephemerisId }),
+          request: {
+            reason: tx.reason as string,
+            actor: 'mati',
+            ...(tx.principal && { principal: tx.principal }),
+            requestId: tx.requestId,
+            eventId,
+            ...(exception && { exception }),
+            acceptedReviews: accepted,
+          },
+        };
+        if (await uow.getRaw(EXTRA_PARTITION, extra.date))
+          fail('ALREADY_EXISTS', `La extraordinaria ${extra.date} ya existe`);
+        await uow.putRaw(extra as never);
+        await uow.put('CLAIM', claim, { date, extraId: id });
+        return { data: extra, evaluation };
+      });
     },
 
     /** Reconcilia disponibilidad confirmada de la misma edición antes de su publicación. */
@@ -1753,7 +1986,11 @@ export function createEditorialService({
       const entry = await need<Entry>(uow, 'ENTRY', day.entryId, 'la entrada');
       const song = await songOf(uow, entry);
       const vetoes = await vetoesOf(uow, song);
-      const { others, unadopted } = await neighbours(date, { entryId: entry.id, dates: [date] });
+      const { others, unadopted } = await neighbours(
+        date,
+        { entryId: entry.id, dates: [date] },
+        { extras: false },
+      );
       return {
         day: { ...day, version },
         approval: entry.selection,

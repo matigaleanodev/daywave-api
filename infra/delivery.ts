@@ -202,6 +202,14 @@ export const EDITORIAL_WRITE_PARTITIONS = [
 ] as const;
 /** Lectura del catálogo canónico: se lee y se condiciona en las transacciones, no se escribe. */
 export const CATALOG_READ_PARTITIONS = ['WORK', 'CATART', 'XREF'] as const;
+/**
+ * Extraordinarias: el tick las lee para D-1 y D-2 al asignar ordinarias, pero nunca las crea
+ * (solo existen por pedido explícito de Mati en la API protegida, D-12).
+ */
+/** Estado anual de la playlist (`PLAYLIST`, `PLAYLIST#<año>`) y su candado. */
+export const PLAYLIST_WRITE_PARTITIONS = ['PLAYLIST', 'PLAYLIST#*', 'PLAYLIST_LOCK'] as const;
+
+export const EXTRA_READ_PARTITIONS = ['EXTRA'] as const;
 
 /**
  * Admin y editorial usan los mismos casos de uso. Las transacciones condicionales piden cada acción
@@ -211,7 +219,11 @@ const editorialData = () => [
   allow(
     ['dynamodb:ConditionCheckItem', 'dynamodb:GetItem', 'dynamodb:Query'],
     [tableArn],
-    leadingKeysLike([...EDITORIAL_WRITE_PARTITIONS, ...CATALOG_READ_PARTITIONS]),
+    leadingKeysLike([
+      ...EDITORIAL_WRITE_PARTITIONS,
+      ...CATALOG_READ_PARTITIONS,
+      ...EXTRA_READ_PARTITIONS,
+    ]),
   ),
   allow(
     ['dynamodb:DeleteItem', 'dynamodb:PutItem'],
@@ -233,6 +245,8 @@ const ADMIN_WRITE_PARTITIONS = [
   'WORKREF',
   'BANK',
   'EVENT#*',
+  // Extraordinarias (07): solo existen por pedido explícito de Mati (D-12); ningún job las crea.
+  'EXTRA',
   // Catálogo canónico: alta, corrección y enriquecimiento pedidos por Mati (sin borrar).
   'WORK',
   'CATART',
@@ -252,10 +266,11 @@ const adminData = () => [
 /** Permisos de cada rol precreado. Cada uno es la unión mínima de lo que su función necesita. */
 export function rolePolicies(): Record<RoleName, Json[]> {
   return {
-    // La API pública solo lee la proyección: propuestas, vetos e historial quedan fuera de su alcance.
+    // La API pública solo lee las proyecciones (ordinaria y extraordinaria): propuestas, vetos,
+    // motivos e historial quedan fuera de su alcance.
     http: [
       lambdaLogs(FUNCTIONS.http),
-      allow(['dynamodb:GetItem', 'dynamodb:Query'], [tableArn], leadingKeys('TRACK')),
+      allow(['dynamodb:GetItem', 'dynamodb:Query'], [tableArn], leadingKeys('TRACK', 'EXTRA')),
     ],
     // Reposición del catálogo: lee todo el catálogo (Query) para no repetir canciones ni artistas,
     // escribe una fecha por vez (PutItem condicional) y lee las credenciales de OpenAI y Spotify.
@@ -281,7 +296,9 @@ export function rolePolicies(): Record<RoleName, Json[]> {
     // refresh token de Spotify, porque Spotify puede rotarlo al renovar el acceso.
     playlist: [
       lambdaLogs(FUNCTIONS.playlist),
-      allow(['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:Query'], [tableArn]),
+      allow(['dynamodb:GetItem', 'dynamodb:Query'], [tableArn]),
+      // Escribe solo su estado y su candado: nunca ediciones, extraordinarias ni el catálogo.
+      allow(['dynamodb:PutItem'], [tableArn], leadingKeysLike(PLAYLIST_WRITE_PARTITIONS)),
       allow(
         ['ssm:GetParameters'],
         [

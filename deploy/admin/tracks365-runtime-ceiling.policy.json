@@ -28,7 +28,8 @@
       "Condition": {
         "ForAllValues:StringEquals": {
           "dynamodb:LeadingKeys": [
-            "TRACK"
+            "TRACK",
+            "EXTRA"
           ]
         },
         "Null": {
@@ -74,6 +75,27 @@
       "Resource": [
         "arn:aws:ssm:us-east-1:650387442642:parameter/tracks365/spotify/refresh-token"
       ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:PutItem"
+      ],
+      "Resource": [
+        "arn:aws:dynamodb:us-east-1:650387442642:table/tracks365-tracks"
+      ],
+      "Condition": {
+        "ForAllValues:StringLike": {
+          "dynamodb:LeadingKeys": [
+            "PLAYLIST",
+            "PLAYLIST#*",
+            "PLAYLIST_LOCK"
+          ]
+        },
+        "Null": {
+          "dynamodb:LeadingKeys": "false"
+        }
+      }
     },
     {
       "Effect": "Allow",
@@ -151,6 +173,7 @@
             "WORKREF",
             "BANK",
             "EVENT#*",
+            "EXTRA",
             "WORK",
             "CATART",
             "XREF",
@@ -187,6 +210,7 @@
             "WORKREF",
             "BANK",
             "EVENT#*",
+            "EXTRA",
             "WORK",
             "CATART",
             "XREF"
@@ -247,7 +271,8 @@
             "EVENT#*",
             "WORK",
             "CATART",
-            "XREF"
+            "XREF",
+            "EXTRA"
           ]
         },
         "Null": {

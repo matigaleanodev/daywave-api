@@ -198,6 +198,12 @@ describe('createPlaylistDependencies', () => {
     expect(put).toHaveBeenCalledTimes(1);
   });
 
+  it('incluye la fuente de extraordinarias: la sincronización real no las omite', async () => {
+    const { store } = fakeStore();
+    const deps = await createPlaylistDependencies(env, store);
+    expect(deps.extras?.listForPlaylist).toBeTypeOf('function');
+  });
+
   it('sin rotación no invoca put', async () => {
     const { store, put } = fakeStore();
     vi.stubGlobal('fetch', spotifyFetch([{ access_token: 'A', expires_in: 3600 }]));

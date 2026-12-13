@@ -81,6 +81,8 @@ Writes take `requestId` and support `dryRun`. Decisions require `reason`. To edi
 
 Responses use `{ data, evaluation, eventId }`. `eventId` is null for reads, dry runs and commands that produce no event. Handler errors use `{ error: { code, message, requestId } }` and include `evaluation` where applicable. Reads and dry runs are available before initial load (effective writes return `409 EDITORIAL_MODEL_INACTIVE`).
 
+Special editions: `POST /api/admin/extras` with `requestId`, `reason` (the reason for the request, required), `date`, `publishAt` (UTC instant), `workId`, optional `recordingId`, both notes (`notes: { es, en }`), and optional `ephemerisId`, `guideVersion`, `promptVersion`, `exception` and `accept`. It applies the same rules as a date assignment, records the operator's IAM identity and never changes the daily schedule. A stored special edition is approved and is never edited or removed. `GET /api/admin/extras?year=` (or `from` and `to`) and `GET /api/admin/extras/{date}/{id}` show them, including future ones, with `published`. CLI: `extra-add <date> --work=<id> --publish-at=<instant> --notes-es=... --notes-en=... --reason=...`, `extras --year=<year>` and `extra <date> <id>` (remote only).
+
 For API operations, run `AWS_PROFILE=<profile> ADMIN_API_URL=<AdminApiUrl> node scripts/editorial.ts`. The `scripts/x-posts.ts` CLI offers `text --date=DATE`, `next --count=10` and `note <entry>` with the same profile and URL. Writes run as dry runs by default and require `--write` to commit. Use `--local` for in-memory testing or a local DynamoDB endpoint for integration rehearsal. Initial load, rollback and operational controls keep their separate tooling profile.
 
 ## Playlist link corrections

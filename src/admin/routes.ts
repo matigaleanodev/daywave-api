@@ -6,8 +6,9 @@ import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from '
 import { ALERT_LEVELS, type AlertService } from '../editorial/alerts.ts';
 import { BANK_SIZE } from '../editorial/bank.ts';
 import type { Command, EditorialService, Outcome } from '../editorial/service.ts';
-import type { Veto } from '../editorial/types.ts';
-import { addDays } from '../shared/dates.ts';
+import type { EditorialException, Veto } from '../editorial/types.ts';
+import { EXTRA_ID, instantOf, UTC_INSTANT } from '../api/extras.ts';
+import { addDays, isIsoDate, type IsoDate } from '../shared/dates.ts';
 import { AdminError, invalidBody, invalidPath, invalidQuery, notImplemented } from './errors.ts';
 import { adminEvaluation, adminResponse } from './http.ts';
 import { ADMIN_ROUTES, adminPath, type AdminMethod } from './route-table.ts';
@@ -35,6 +36,36 @@ export interface AdminBank {
   setBank(entryIds: string[], command: Command, expectedVersion: number): Promise<Outcome<unknown>>;
 }
 
+/** Pedido de extraordinaria tal como lo recibe el caso de uso (`ExtraRequest` del dominio). */
+export interface ExtraRequestInput {
+  date: IsoDate;
+  publishAt: string;
+  workId: string;
+  recordingId?: string;
+  notes: { es: string; en: string };
+  ephemerisId?: string;
+  guideVersion?: string;
+  promptVersion?: string;
+  exception?: EditorialException;
+  accept?: string[];
+}
+
+/** Lo mínimo que la API necesita de una extraordinaria guardada para la vista protegida. */
+export interface StoredExtra {
+  date: string;
+  publishAt: string;
+}
+
+/**
+ * Extraordinarias (src/editorial): el caso de uso `requestExtra` y su lector. Es la única
+ * entrada para crearlas; la API solo traduce HTTP y valida.
+ */
+export interface AdminExtras {
+  request(input: ExtraRequestInput, command: Command): Promise<Outcome<unknown>>;
+  list(range?: { from: IsoDate; to: IsoDate }): Promise<StoredExtra[]>;
+  get(date: IsoDate, id: string): Promise<StoredExtra | null>;
+}
+
 /** Avisos (src/editorial/alerts.ts): solo lectura desde la API. */
 export type AdminAlerts = Pick<AlertService, 'list'>;
 
@@ -50,6 +81,9 @@ export interface AdminDependencies {
    * enriquecimiento del catálogo no están disponibles.
    */
   resolve?: Resolver;
+  extras?: AdminExtras;
+  /** Reloj para informar si una extraordinaria ya está publicada. */
+  now?: () => Date;
 }
 
 type AdminRoute = Route<APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2>;
@@ -57,6 +91,8 @@ type Handler = (event: APIGatewayProxyEventV2) => Promise<APIGatewayProxyStructu
 
 /** Un rango del calendario cubre a lo sumo dos meses (lecturas acotadas). */
 const MAX_CALENDAR_DAYS = 62;
+/** Un listado de extraordinarias cubre a lo sumo un año. */
+const MAX_EXTRA_DAYS = 366;
 const MAX_HISTORY = 500;
 const DEFAULT_HISTORY = 100;
 const ENTRY_FIELDS = {
@@ -98,7 +134,15 @@ export function createAdminRoutes({
   bank,
   alerts,
   resolve,
+  extras,
+  now = () => new Date(),
 }: AdminDependencies): AdminRoute[] {
+  /** `published`: si ya pasó su instante de publicación (la API pública la muestra). */
+  const withPublication = (extra: StoredExtra) => ({
+    ...extra,
+    published: instantOf(extra.publishAt) <= now().getTime(),
+  });
+
   const handlers: Record<string, Handler> = {
     'GET /works': async (event) => {
       const query = readQuery(event, ['q', 'status', 'artistId']);
@@ -494,6 +538,91 @@ export function createAdminRoutes({
         protection: view ? view.of(date) : 'unknown',
         protectedThrough: view?.protectedThrough ?? null,
       });
+    },
+    'POST /extras': async (event) => {
+      const {
+        date,
+        publishAt,
+        workId,
+        recordingId,
+        notes,
+        ephemerisId,
+        guideVersion,
+        promptVersion,
+        exception,
+        accept,
+        ...body
+      } = readBody(event, {
+        ...DECISION_FIELDS,
+        date: { kind: 'string', max: 10, required: true },
+        publishAt: { kind: 'string', max: 30, pattern: UTC_INSTANT, required: true },
+        workId: { ...ID_FIELD, required: true },
+        recordingId: ID_FIELD,
+        notes: { kind: 'notes', required: true },
+        ephemerisId: ID_FIELD,
+        guideVersion: ID_FIELD,
+        promptVersion: ID_FIELD,
+        exception: { kind: 'exception' },
+        accept: { kind: 'ids', maxItems: 20 },
+      });
+      if (!isIsoDate(date)) throw invalidBody('date must be a date in YYYY-MM-DD format');
+      if (Number.isNaN(instantOf(publishAt))) {
+        throw invalidBody('publishAt must be a valid UTC instant (ISO 8601 ending in Z)');
+      }
+      // Las notas ES y EN son obligatorias en una extraordinaria (sin ellas no se aprueba).
+      if (notes.es === undefined || notes.en === undefined) {
+        throw invalidBody('notes.es and notes.en are required');
+      }
+      if (!extras) throw notImplemented('Extra editions');
+      const result = await extras.request(
+        {
+          date,
+          publishAt,
+          workId,
+          ...(recordingId !== undefined && { recordingId }),
+          notes: { es: notes.es, en: notes.en },
+          ...(ephemerisId !== undefined && { ephemerisId }),
+          ...(guideVersion !== undefined && { guideVersion }),
+          ...(promptVersion !== undefined && { promptVersion }),
+          ...(exception !== undefined && { exception }),
+          ...(accept !== undefined && { accept }),
+        },
+        commandOf(event, body),
+      );
+      return { ...outcome(event, result), statusCode: result.dryRun ? 200 : 201 };
+    },
+    'GET /extras': async (event) => {
+      const query = readQuery(event, ['year', 'from', 'to']);
+      const year = queryInteger(query, 'year', 1000, 9999);
+      const from = queryDate(query, 'from');
+      const to = queryDate(query, 'to');
+      let range: { from: IsoDate; to: IsoDate } | undefined;
+      if (year !== undefined) {
+        if (from !== undefined || to !== undefined) {
+          throw invalidQuery('year', 'cannot be combined with from and to');
+        }
+        range = { from: `${year}-01-01`, to: `${year}-12-31` };
+      } else if (from !== undefined || to !== undefined) {
+        if (from === undefined) missing('from');
+        if (to === undefined) missing('to');
+        if (from > to) throw invalidQuery('to', 'must not be before from');
+        if (addDays(from, MAX_EXTRA_DAYS - 1) < to) {
+          throw invalidQuery('to', `the range allows at most ${MAX_EXTRA_DAYS} days`);
+        }
+        range = { from, to };
+      }
+      if (!extras) throw notImplemented('Extra editions');
+      return data(event, (await extras.list(range)).map(withPublication));
+    },
+    'GET /extras/{date}/{id}': async (event) => {
+      readQuery(event, []);
+      const date = pathDate(event);
+      const id = event.pathParameters?.id;
+      if (id === undefined || !EXTRA_ID.test(id)) throw invalidPath('id', 'has an invalid format');
+      if (!extras) throw notImplemented('Extra editions');
+      const extra = await extras.get(date, id);
+      if (!extra) throw new AdminError('NOT_FOUND', 404, 'Extra edition not found');
+      return data(event, withPublication(extra));
     },
   };
 

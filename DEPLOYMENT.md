@@ -212,7 +212,7 @@ The protected admin API (`AdminApiUrl` output) only accepts SigV4 requests from 
 }
 ```
 
-Grant this permission to the operator role, scoped to the HTTP methods and routes it needs. The Lambda records the authenticated ARN in editorial history. Its own role reads configuration, alerts and closure records, and writes the editorial partitions used by the routes. Deletes are restricted to `TRACK` and `CLAIM`.
+Grant this permission to the operator role, scoped to the HTTP methods and routes it needs. The Lambda records the authenticated ARN in editorial history. Its own role reads configuration, alerts and closure records, and writes the editorial partitions used by the routes. Deletes are restricted to `TRACK` and `CLAIM`. Only this role creates special editions (`EXTRA`); the public Lambda reads them and the editorial tick queries them without being able to write them.
 
 Example read: `AWS_PROFILE=OPERATOR_PROFILE ADMIN_API_URL=<AdminApiUrl> node scripts/editorial.ts alerts --json`.
 

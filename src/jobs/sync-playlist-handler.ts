@@ -1,6 +1,6 @@
 import { SpotifyAuthError } from '../spotify/errors.ts';
 import { AmbiguousSpotifyWriteError } from '../spotify/playlist-client.ts';
-import { syncPlaylists, type KeptReason, type SyncDependencies } from '../playlist/sync.ts';
+import { syncPlaylists, type KeptPrevious, type SyncDependencies } from '../playlist/sync.ts';
 import { createPlaylistDependencies } from './dependencies.ts';
 
 export interface PlaylistJobOutput {
@@ -10,7 +10,8 @@ export interface PlaylistJobOutput {
     added: number;
     adopted: number;
     relinked: number;
-    keptPrevious: { date: string; reason: KeptReason }[];
+    /** Fecha, motivo y, si es de una extraordinaria, su `extraId` (sin IDs de Spotify ni títulos). */
+    keptPrevious: KeptPrevious[];
   }[];
   skippedIncomplete: string[];
   skippedLocked: number[];
@@ -62,8 +63,9 @@ export function createSyncPlaylistHandler(
     }
     const output: PlaylistJobOutput = {
       lastEligible: report.lastEligible,
-      // keptPrevious lleva fecha y motivo (sin IDs ni títulos): son IDs viejos que quedan para
-      // revisión manual porque no se puede probar que los haya agregado Daywave.
+      // keptPrevious lleva fecha, motivo y extraId si corresponde (sin IDs de Spotify ni títulos):
+      // son IDs viejos que quedan para revisión manual porque no se puede probar que los haya
+      // agregado Daywave.
       years: report.years.map(({ year, added, adopted, relinked, keptPrevious }) => ({
         year,
         added: added.length,

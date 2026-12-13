@@ -11,22 +11,27 @@ import { PUBLICATION_START_DATE } from '../tracks/publication.ts';
 import { readAllTracks } from '../tracks/read-all.ts';
 import type { TrackRepository } from '../tracks/repository.ts';
 import type { DailyTrack } from '../tracks/types.ts';
+import { extraKey, type ExtraPlaylistSource, type PlaylistExtra } from './extras.ts';
 import {
+  isExtraEligibleForPlaylist,
   lastEligibleDate,
   playlistDescription,
   playlistName,
   playlistYear,
 } from './eligibility.ts';
-import type {
-  PlaylistStateRepository,
-  SyncedEntry,
-  SyncedLeftover,
-  SyncedOrigin,
+import {
+  syncedKey,
+  type PlaylistStateRepository,
+  type SyncedEntry,
+  type SyncedLeftover,
+  type SyncedOrigin,
 } from './state.ts';
 
 export interface SyncDependencies {
   /** Solo lectura. */
   tracks: Pick<TrackRepository, 'list'>;
+  /** Solo lectura. Sin fuente, la sincronización solo considera las ediciones ordinarias. */
+  extras?: ExtraPlaylistSource;
   state: PlaylistStateRepository;
   playlists: SpotifyPlaylistClient;
   now: () => Date;
@@ -47,14 +52,17 @@ export interface YearSyncReport {
   playlistId: string | null;
   /** Dry-run sin playlist registrada: se crearía (o reutilizaría) al sincronizar. */
   wouldCreatePlaylist: boolean;
-  /** Fechas agregadas (o que se agregarían en dry-run) a la playlist. */
-  added: IsoDate[];
-  /** Fechas cuya canción ya estaba en la playlist pero no estaba registrada (escritura previa). */
-  adopted: IsoDate[];
+  /**
+   * Ediciones agregadas (o que se agregarían en dry-run) a la playlist. Cada clave es la fecha de
+   * una ordinaria o `fecha#id` de una extraordinaria, en el orden de la playlist.
+   */
+  added: string[];
+  /** Ediciones cuya canción ya estaba en la playlist pero no estaba registrada (escritura previa). */
+  adopted: string[];
   /** Canciones de la playlist que no son del catálogo elegible: nunca se tocan, solo se cuentan. */
   external: number;
-  /** Fechas con un enlace nuevo y un ID anterior pendiente de revisión. */
-  relinked: IsoDate[];
+  /** Ediciones (fecha o `fecha#id`) con un enlace nuevo y un ID anterior pendiente de revisión. */
+  relinked: string[];
   /** IDs anteriores que siguen en la playlist porque no es seguro quitarlos: revisión manual. */
   keptPrevious: KeptPrevious[];
 }
@@ -63,6 +71,8 @@ export type KeptReason = 'unknown-origin' | 'adopted' | 'duplicated' | 'unverifi
 
 export interface KeptPrevious {
   date: IsoDate;
+  /** Solo si el ID anterior es de una extraordinaria de esa fecha. */
+  extraId?: string;
   reason: KeptReason;
 }
 
@@ -71,8 +81,8 @@ export interface SyncReport {
   lastEligible: IsoDate;
   dryRun: boolean;
   years: YearSyncReport[];
-  /** Elegibles por fecha pero incompletas: no se agregan hasta corregirlas. */
-  skippedIncomplete: IsoDate[];
+  /** Elegibles pero incompletas (fecha, o `fecha#id` sin enlace): no se agregan hasta corregirlas. */
+  skippedIncomplete: string[];
   /** Años omitidos porque otra ejecución tiene el candado vigente. */
   skippedLocked: number[];
 }
@@ -111,15 +121,60 @@ function createWriteGuard(year: number, now: () => Date, limitMs: number): Write
 }
 
 /**
- * Última barrera: aunque el filtro de elegibilidad falle, nada futuro llega a una playlist
- * pública. Una playlist pública con canciones futuras las revelaría a todos.
+ * Una edición de la playlist: la ordinaria de una fecha o una extraordinaria (`fecha#id`). La
+ * sincronización solo necesita su clave, su lugar cronológico y el enlace de Spotify.
  */
-function assertEligible(tracks: readonly DailyTrack[], lastEligible: IsoDate): void {
-  const offending = tracks.find(
-    (track) => track.date > lastEligible || track.date < PUBLICATION_START_DATE,
+interface PlaylistItem {
+  /** Fecha (ordinaria) o `fecha#id` (extraordinaria): clave del estado y de los reportes. */
+  key: string;
+  date: IsoDate;
+  extraId?: string;
+  /** Instante de publicación de la extraordinaria (epoch ms). */
+  publishAtMs?: number;
+  /**
+   * Orden cronológico comparable como texto: la ordinaria de una fecha va primero y después sus
+   * extraordinarias, por instante de publicación y, a igual instante, por identificador.
+   */
+  order: string;
+  spotifyTrackId: string;
+}
+
+const ordinaryItem = (track: DailyTrack): PlaylistItem => ({
+  key: track.date,
+  date: track.date,
+  order: `${track.date}|0`,
+  spotifyTrackId: track.spotifyTrackId,
+});
+
+function extraItem(extra: PlaylistExtra, publishAtMs: number): PlaylistItem {
+  return {
+    key: extraKey(extra.date, extra.id),
+    date: extra.date,
+    extraId: extra.id,
+    publishAtMs,
+    order: `${extra.date}|1|${new Date(publishAtMs).toISOString()}|${extra.id}`,
+    spotifyTrackId: extra.spotifyTrackId,
+  };
+}
+
+/**
+ * Última barrera: aunque el filtro de elegibilidad falle, nada futuro llega a una playlist
+ * pública. Una playlist pública con canciones futuras las revelaría a todos. Una extraordinaria
+ * además tiene que haber llegado a su instante de publicación.
+ */
+function assertEligible(
+  items: readonly PlaylistItem[],
+  lastEligible: IsoDate,
+  nowMs: number,
+): void {
+  const offending = items.find(
+    (item) =>
+      item.date > lastEligible ||
+      item.date < PUBLICATION_START_DATE ||
+      (item.extraId !== undefined && !((item.publishAtMs ?? Infinity) <= nowMs)),
   );
   if (offending) {
-    throw new Error(`Refusing to add ${offending.date} to a playlist: it is not eligible yet`);
+    throw new Error(`Refusing to add ${offending.key} to a playlist: it is not eligible yet`);
   }
 }
 
@@ -130,14 +185,14 @@ interface InsertOp {
 }
 
 /**
- * Decide dónde va cada canción faltante para conservar el orden cronológico: detrás de la última
- * canción conocida anterior; si no hay, delante de la primera posterior; si no hay ninguna
+ * Decide dónde va cada canción faltante para conservar el orden cronológico (ver
+ * `PlaylistItem.order`): detrás de la última canción conocida anterior; si no hay, delante de la primera posterior; si no hay ninguna
  * conocida, al final. Las canciones ajenas del catálogo no se mueven ni se borran.
  */
 function planInsertions(
   present: readonly (string | null)[],
-  missing: readonly DailyTrack[],
-  dateOf: ReadonlyMap<string, IsoDate>,
+  missing: readonly PlaylistItem[],
+  orderOf: ReadonlyMap<string, string>,
 ): InsertOp[] {
   const current: (string | null)[] = [...present];
   const ops: InsertOp[] = [];
@@ -146,9 +201,9 @@ function planInsertions(
     let position = -1;
     let firstLater = -1;
     current.forEach((id, index) => {
-      const date = id === null ? undefined : dateOf.get(id);
-      if (date === undefined) return;
-      if (date < track.date) position = index + 1;
+      const order = id === null ? undefined : orderOf.get(id);
+      if (order === undefined) return;
+      if (order < track.order) position = index + 1;
       else if (firstLater === -1) firstLater = index;
     });
     if (position === -1) position = firstLater === -1 ? current.length : firstLater;
@@ -171,10 +226,10 @@ function planInsertions(
 }
 
 interface RelinkPlan {
-  relinked: IsoDate[];
+  relinked: string[];
   kept: KeptPrevious[];
-  /** Lo que queda pendiente por fecha: se guarda para seguir informándolo. */
-  leftovers: Map<IsoDate, SyncedLeftover[]>;
+  /** Lo que queda pendiente por edición (clave): se guarda para seguir informándolo. */
+  leftovers: Map<string, SyncedLeftover[]>;
 }
 
 /**
@@ -183,22 +238,22 @@ interface RelinkPlan {
  * Los enlaces anteriores que sigan presentes quedan para revisión manual.
  */
 function planRelinks(
-  yearTracks: readonly DailyTrack[],
-  synced: ReadonlyMap<IsoDate, SyncedEntry>,
+  yearItems: readonly PlaylistItem[],
+  synced: ReadonlyMap<string, SyncedEntry>,
   present: readonly (string | null)[],
   linked: ReadonlySet<string>,
 ): RelinkPlan {
   const occurrences = countOccurrences(present);
   // Enlaces vigentes de cualquier fecha del catálogo, también de las incompletas o futuras.
-  const current = new Set([...linked, ...yearTracks.map((track) => track.spotifyTrackId)]);
+  const current = new Set([...linked, ...yearItems.map((item) => item.spotifyTrackId)]);
   const plan: RelinkPlan = {
     relinked: [],
     kept: [],
     leftovers: new Map(),
   };
 
-  for (const track of yearTracks) {
-    const entry = synced.get(track.date);
+  for (const track of yearItems) {
+    const entry = synced.get(track.key);
     if (!entry) continue;
     const candidates: SyncedLeftover[] = [];
     const seen = new Set<string>([track.spotifyTrackId]);
@@ -225,9 +280,13 @@ function planRelinks(
             : count > 1
               ? 'duplicated'
               : 'unverified-occurrence';
-      plan.kept.push({ date: track.date, reason });
-      plan.leftovers.set(track.date, [...(plan.leftovers.get(track.date) ?? []), candidate]);
-      if (candidate.spotifyTrackId === entry.spotifyTrackId) plan.relinked.push(track.date);
+      plan.kept.push({
+        date: track.date,
+        ...(track.extraId !== undefined && { extraId: track.extraId }),
+        reason,
+      });
+      plan.leftovers.set(track.key, [...(plan.leftovers.get(track.key) ?? []), candidate]);
+      if (candidate.spotifyTrackId === entry.spotifyTrackId) plan.relinked.push(track.key);
     }
   }
   return plan;
@@ -262,13 +321,13 @@ function sameLeftovers(a: readonly SyncedLeftover[], b: readonly SyncedLeftover[
 async function reconcileYear(
   { state, playlists, now }: SyncDependencies,
   year: number,
-  yearTracks: readonly DailyTrack[],
+  yearTracks: readonly PlaylistItem[],
   lastEligible: IsoDate,
   dryRun: boolean,
   limitMs: number,
   linked: ReadonlySet<string>,
 ): Promise<YearSyncReport | null> {
-  assertEligible(yearTracks, lastEligible);
+  assertEligible(yearTracks, lastEligible, now().getTime());
   const guard = createWriteGuard(year, now, limitMs);
   const report: YearSyncReport = {
     year,
@@ -285,7 +344,7 @@ async function reconcileYear(
   if (!record) {
     if (dryRun) {
       report.wouldCreatePlaylist = true;
-      report.added = yearTracks.map((track) => track.date);
+      report.added = yearTracks.map((track) => track.key);
       return report;
     }
     // Reutilizar antes de crear: una caída tras crear, antes de guardar el ID, no duplica la playlist.
@@ -304,19 +363,23 @@ async function reconcileYear(
 
   const present = await playlists.listItems(record.playlistId);
   const presentSet = new Set(present.filter((id): id is string => id !== null));
-  const dateOf = new Map(yearTracks.map((track) => [track.spotifyTrackId, track.date]));
-  report.external = present.filter((id) => id === null || !dateOf.has(id)).length;
+  // Con un ID repetido en el catálogo vale el primer lugar cronológico.
+  const orderOf = new Map<string, string>();
+  for (const track of yearTracks) {
+    if (!orderOf.has(track.spotifyTrackId)) orderOf.set(track.spotifyTrackId, track.order);
+  }
+  report.external = present.filter((id) => id === null || !orderOf.has(id)).length;
 
-  const synced = new Map((await state.listSynced(year)).map((entry) => [entry.date, entry]));
+  const synced = new Map((await state.listSynced(year)).map((entry) => [syncedKey(entry), entry]));
   const queued = new Set<string>();
-  const missing: DailyTrack[] = [];
+  const missing: PlaylistItem[] = [];
   for (const track of yearTracks) {
     if (presentSet.has(track.spotifyTrackId)) {
-      if (!synced.has(track.date)) report.adopted.push(track.date);
+      if (!synced.has(track.key)) report.adopted.push(track.key);
     } else if (!queued.has(track.spotifyTrackId)) {
       queued.add(track.spotifyTrackId);
       missing.push(track);
-      report.added.push(track.date);
+      report.added.push(track.key);
     }
   }
 
@@ -325,14 +388,14 @@ async function reconcileYear(
   report.keptPrevious = relink.kept;
   if (dryRun) return report;
 
-  for (const op of planInsertions(present, missing, dateOf)) {
+  for (const op of planInsertions(present, missing, orderOf)) {
     // El guard corta antes de cada bloque y de cada reintento si falta margen.
     await playlists.addTracks(record.playlistId, op.trackIds, op.position, guard);
   }
   const syncedAt = now().toISOString();
   const entries: SyncedEntry[] = [];
   for (const track of yearTracks) {
-    const previous = synced.get(track.date);
+    const previous = synced.get(track.key);
     const id = track.spotifyTrackId;
     // `added` solo con una escritura propia confirmada en esta ejecución.
     const origin: SyncedOrigin | undefined = queued.has(id)
@@ -340,7 +403,7 @@ async function reconcileYear(
       : previous?.spotifyTrackId === id
         ? previous.origin
         : 'adopted';
-    const leftovers = relink.leftovers.get(track.date) ?? [];
+    const leftovers = relink.leftovers.get(track.key) ?? [];
     const changed =
       previous?.spotifyTrackId !== id ||
       queued.has(id) ||
@@ -348,6 +411,7 @@ async function reconcileYear(
     if (!changed) continue;
     entries.push({
       date: track.date,
+      ...(track.extraId !== undefined && { extraId: track.extraId }),
       spotifyTrackId: id,
       syncedAt,
       ...(origin && { origin }),
@@ -372,9 +436,13 @@ export async function syncPlaylists(
   dependencies: SyncDependencies,
   { dryRun = false, deadlineMs = Infinity }: SyncOptions = {},
 ): Promise<SyncReport> {
-  const { tracks, state, now } = dependencies;
-  const lastEligible = lastEligibleDate(now());
-  const catalog = await readAllTracks(tracks);
+  const { tracks, extras, state, now } = dependencies;
+  const startedAt = now();
+  const lastEligible = lastEligibleDate(startedAt);
+  const [catalog, extraCatalog] = await Promise.all([
+    readAllTracks(tracks),
+    extras ? extras.listForPlaylist() : Promise.resolve([]),
+  ]);
 
   const eligible = catalog
     .filter((track) => track.date >= PUBLICATION_START_DATE && track.date <= lastEligible)
@@ -382,13 +450,28 @@ export async function syncPlaylists(
   const skippedIncomplete = eligible
     .filter((track) => findIncompleteFields(track).length > 0)
     .map((track) => track.date);
-  const ready = eligible.filter((track) => findIncompleteFields(track).length === 0);
+  const ready = eligible
+    .filter((track) => findIncompleteFields(track).length === 0)
+    .map(ordinaryItem);
 
-  const linked = new Set(catalog.map((track) => track.spotifyTrackId).filter(Boolean));
-  const byYear = new Map<number, DailyTrack[]>();
-  for (const track of ready) {
-    const year = playlistYear(track.date);
-    byYear.set(year, [...(byYear.get(year) ?? []), track]);
+  // Extraordinarias: mismo corte por fecha y, además, su instante de publicación ya cumplido.
+  const publishedExtras = extraCatalog
+    .filter((extra) => isExtraEligibleForPlaylist(extra, startedAt))
+    .map((extra) => extraItem(extra, Date.parse(extra.publishAt)));
+  for (const item of publishedExtras) {
+    if (!item.spotifyTrackId) skippedIncomplete.push(item.key);
+  }
+  const items = [...ready, ...publishedExtras.filter((item) => item.spotifyTrackId)].sort((a, b) =>
+    a.order < b.order ? -1 : a.order > b.order ? 1 : 0,
+  );
+
+  const linked = new Set(
+    [...catalog, ...extraCatalog].map((track) => track.spotifyTrackId).filter(Boolean),
+  );
+  const byYear = new Map<number, PlaylistItem[]>();
+  for (const item of items) {
+    const year = playlistYear(item.date);
+    byYear.set(year, [...(byYear.get(year) ?? []), item]);
   }
 
   const years: YearSyncReport[] = [];
