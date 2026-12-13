@@ -4,7 +4,7 @@
  * así un canal sin configurar no afecta a los demás.
  */
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { GetParameterCommand, PutParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
+import { GetParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import {
   MissingParameterError,
@@ -15,6 +15,12 @@ import {
 } from '../config/parameters.ts';
 import { DynamoEditorialStore } from '../editorial/dynamo-store.ts';
 import { createExtraReader } from '../editorial/extra-reader.ts';
+import { join } from 'node:path';
+import { createRotationPersister } from '../config/spotify-secrets-sync.ts';
+import { loadSocialArtRendererFromDisk } from '../social/art/resvg-renderer.ts';
+import { createSocialComposer, type SocialImageHost } from '../social/composer.ts';
+import { createFacebookChannel, createInstagramChannel } from '../social/meta/channels.ts';
+import { createGraphClient, type GraphClient } from '../social/meta/graph.ts';
 import { lazyChannelClient, parseSocialChannels } from '../social/channels.ts';
 import { createDynamoDistributionStore } from '../social/dynamo-store.ts';
 import type { RunDependencies } from '../social/run.ts';
@@ -23,23 +29,34 @@ import { currentThreadsToken, type ThreadsTokenStore } from '../social/threads-t
 import type { SocialChannel, SocialChannelClient, SocialComposer } from '../social/types.ts';
 import { DynamoTrackRepository } from '../tracks/dynamo-repository.ts';
 
+/** Cuenta oficial en Instagram y Threads (footer de la web). Facebook se verifica por id de página. */
+export const OFFICIAL_SOCIAL_USERNAME = 'daywave365';
+
 export interface SocialEnvironment {
   TRACKS_TABLE_NAME?: string;
   SSM_PARAMETER_PREFIX?: string;
   AWS_REGION?: string;
   /** Canales habilitados, separados por comas. Vacío = ninguno. */
   SOCIAL_CHANNELS?: string;
-  /** Usuario esperado del perfil de Threads (no es secreto). */
-  SOCIAL_THREADS_USERNAME?: string;
+  /** Carpeta con `index_bg.wasm` y `fonts/` (en la Lambda, la raíz del paquete). */
+  SOCIAL_ART_DIR?: string;
+  LAMBDA_TASK_ROOT?: string;
 }
 
-/** Hasta que el compositor de texto e imagen esté cableado, ningún canal puede publicar. */
-const UNWIRED_COMPOSER: SocialComposer = {
-  compose: () => Promise.resolve({ ok: false, reason: 'NOT_WIRED' }),
+export interface SocialDependencyOptions {
+  /** Donde se suben las imágenes para que Meta las descargue. Sin host, nada se publica. */
+  imageHost?: SocialImageHost;
+}
+
+/** Sin host de imágenes ningún canal puede publicar: queda bloqueado localmente y se corrige. */
+const IMAGE_HOST_MISSING: SocialComposer = {
+  compose: () => Promise.resolve({ ok: false, reason: 'IMAGE_HOST_NOT_CONFIGURED' }),
 };
 
+/** Lectura y escritura del token de Threads; no pisa un valor que otro proceso haya cambiado. */
 function ssmThreadsTokenStore(ssm: SSMClient, prefix: string): ThreadsTokenStore {
   const name = parameterName(prefix, PARAMETER_KEYS.threadsAccessToken);
+  let persist: ((rotated: string) => Promise<boolean>) | undefined;
   return {
     async read() {
       const { Parameter } = await ssm.send(
@@ -47,22 +64,24 @@ function ssmThreadsTokenStore(ssm: SSMClient, prefix: string): ThreadsTokenStore
       );
       const value = Parameter?.Value?.trim();
       if (!value) throw new MissingParameterError(name);
+      persist = createRotationPersister(new SsmParameterStore(ssm), name, value);
       return { accessToken: value, updatedAt: Parameter?.LastModifiedDate ?? new Date(0) };
     },
     async write(accessToken) {
-      await ssm.send(
-        new PutParameterCommand({
-          Name: name,
-          Value: accessToken,
-          Type: 'SecureString',
-          Overwrite: true,
-        }),
-      );
+      if (!persist) throw new Error('Threads token was not read');
+      if (!(await persist(accessToken))) {
+        const error = new Error('Threads token was replaced meanwhile');
+        error.name = 'TokenReplaced';
+        throw error;
+      }
     },
   };
 }
 
-export function createSocialDependencies(env: SocialEnvironment): RunDependencies {
+export function createSocialDependencies(
+  env: SocialEnvironment,
+  options: SocialDependencyOptions = {},
+): RunDependencies {
   const tableName = env.TRACKS_TABLE_NAME;
   const prefix = env.SSM_PARAMETER_PREFIX;
   if (!tableName || !prefix) throw new Error('Missing social job configuration');
@@ -73,10 +92,45 @@ export function createSocialDependencies(env: SocialEnvironment): RunDependencie
   const parameters = new SsmParameterStore(ssm);
   const now = () => new Date();
 
-  const loaders: Partial<Record<SocialChannel, () => Promise<SocialChannelClient>>> = {
+  let meta: Promise<{ graph: GraphClient; pageId: string; instagramUserId: string }> | undefined;
+  const loadMeta = () =>
+    (meta ??= (async () => {
+      const { metaAppSecret, metaPageId, metaPageAccessToken, metaInstagramUserId } =
+        PARAMETER_KEYS;
+      const read = await readParameters(parameters, prefix, [
+        metaAppSecret,
+        metaPageId,
+        metaPageAccessToken,
+        metaInstagramUserId,
+      ]);
+      return {
+        graph: createGraphClient({
+          accessToken: read.require(metaPageAccessToken),
+          appSecret: read.require(metaAppSecret),
+        }),
+        pageId: read.require(metaPageId),
+        instagramUserId: read.require(metaInstagramUserId),
+      };
+    })().catch((error: unknown) => {
+      meta = undefined;
+      throw error;
+    }));
+
+  const loaders: Record<SocialChannel, () => Promise<SocialChannelClient>> = {
+    instagram: async () => {
+      const { graph, instagramUserId } = await loadMeta();
+      return createInstagramChannel({
+        graph,
+        instagramUserId,
+        expectedUsername: OFFICIAL_SOCIAL_USERNAME,
+      });
+    },
+    facebook: async () => {
+      const { graph, pageId, instagramUserId } = await loadMeta();
+      return createFacebookChannel({ graph, pageId, instagramUserId });
+    },
     threads: async () => {
-      const username = env.SOCIAL_THREADS_USERNAME?.trim();
-      if (!username) throw new Error('Missing SOCIAL_THREADS_USERNAME');
+      const username = OFFICIAL_SOCIAL_USERNAME;
       const { threadsUserId } = PARAMETER_KEYS;
       const userId = (await readParameters(parameters, prefix, [threadsUserId])).require(
         threadsUserId,
@@ -93,26 +147,33 @@ export function createSocialDependencies(env: SocialEnvironment): RunDependencie
           JSON.stringify({
             event: 'social-token',
             channel: 'threads',
-            ...token,
-            accessToken: undefined,
+            refreshed: token.refreshed,
+            ...(token.refreshError && { refreshError: token.refreshError }),
           }),
         );
       }
       return createThreadsClient({ accessToken: token.accessToken, userId, username });
     },
   };
-  const clients = enabled.map((channel) => {
-    const load = loaders[channel];
-    if (!load) throw new Error(`Social channel ${channel} is not available yet`);
-    return lazyChannelClient(channel, load);
-  });
+
+  const artDir = env.SOCIAL_ART_DIR ?? env.LAMBDA_TASK_ROOT ?? '.';
+  const composer = options.imageHost
+    ? createSocialComposer({
+        host: options.imageHost,
+        renderer: () =>
+          loadSocialArtRendererFromDisk({
+            wasmPath: join(artDir, 'index_bg.wasm'),
+            fontsDir: join(artDir, 'fonts'),
+          }),
+      })
+    : IMAGE_HOST_MISSING;
 
   return {
     now,
     store: createDynamoDistributionStore(dynamo, tableName),
-    composer: UNWIRED_COMPOSER,
+    composer,
     repository: new DynamoTrackRepository(dynamo, tableName),
     extras: createExtraReader(new DynamoEditorialStore(dynamo, tableName)),
-    clients,
+    clients: enabled.map((channel) => lazyChannelClient(channel, loaders[channel])),
   };
 }
