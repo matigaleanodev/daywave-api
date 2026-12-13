@@ -189,6 +189,41 @@ describe('orden, aislamiento y resultados', () => {
     expect(sent[0]!.body).not.toContain('Tema secreto');
   });
 
+  it('un paso salteado por dependencia también frena a los que dependen de él', async () => {
+    const { deps } = setup();
+    const revalidate = step('revalidate', () => Promise.reject(new Error('x')));
+    const contingency = step('contingency', undefined, ['revalidate']);
+    const bank = step('bank', undefined, ['contingency']);
+    const report = await runEditorialTick({ ...deps, steps: [revalidate, contingency, bank] });
+    expect(report.steps.map((s) => [s.name, s.status, s.error])).toEqual([
+      ['revalidate', 'failed', 'Error'],
+      ['contingency', 'skipped', 'requires:revalidate'],
+      ['bank', 'skipped', 'requires:contingency'],
+    ]);
+    expect(bank.calls).toBe(0);
+  });
+
+  it('un paso que se saltea por decisión propia no frena a los que dependen de él', async () => {
+    const { deps } = setup();
+    const revalidate = step('revalidate', () => Promise.resolve({ status: 'skipped' }));
+    const contingency = step('contingency', undefined, ['revalidate']);
+    await runEditorialTick({ ...deps, steps: [revalidate, contingency] });
+    expect(contingency.calls).toBe(1);
+  });
+
+  it('respeta la reserva para avisos: no empieza un paso que la consumiría', async () => {
+    const { deps, sent, store } = setup();
+    const budget = createTimeBudget({ deadlineMs: Date.now() + 40_000, reserveMs: 30_000 });
+    const failing = step('close', () => Promise.reject(new Error('x')));
+    const bank = step('bank');
+    const report = await runEditorialTick({ ...deps, budget, steps: [failing, bank] });
+    expect(report.steps.map((s) => s.status)).toEqual(['not-run', 'not-run']);
+    expect(failing.calls + bank.calls).toBe(0);
+    // Igual guarda el resultado y libera el candado.
+    expect(await store.get('JOB', 'TICK#last')).not.toBeNull();
+    expect(sent).toHaveLength(0);
+  });
+
   it('cuando el paso vuelve a completarse, resuelve su alerta de fallo', async () => {
     const { deps, alerts } = setup();
     let fail = true;

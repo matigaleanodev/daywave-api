@@ -5,7 +5,7 @@ import type { AlertInput } from './alerts.ts';
 import { createAvailabilityService } from './availability.ts';
 import { createBankService } from './bank.ts';
 import type { EditorialStore } from './store.ts';
-import type { EditorialTickStep } from './tick.ts';
+import { hasTimeFor, type EditorialTickStep } from './tick.ts';
 
 /** Margen para no empezar un pedido a Spotify que no alcanzaría a terminar (timeout de la sonda). */
 const PROBE_MARGIN_MS = 20_000;
@@ -33,7 +33,7 @@ export function createAvailabilityStep({
         ...(maxRequests !== undefined && { maxRequests }),
       });
       const run = await service.run({
-        hasTime: () => ctx.budget.remainingMs() > PROBE_MARGIN_MS,
+        hasTime: () => hasTimeFor(ctx.budget, PROBE_MARGIN_MS, 'availability probe'),
       });
       await ctx.alerts.sync(
         'link-unavailable',

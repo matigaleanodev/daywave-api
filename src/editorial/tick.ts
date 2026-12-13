@@ -13,7 +13,7 @@
  * Los logs llevan nombres de pasos, estados, recuentos y nombres de error: nunca títulos.
  */
 import { randomBytes } from 'node:crypto';
-import type { TimeBudget } from '../shared/time-budget.ts';
+import { TimeBudgetExhaustedError, type TimeBudget } from '../shared/time-budget.ts';
 import { EDITORIAL_MARKER } from '../tracks/legacy-guard.ts';
 import type { AlertNotifier, AlertService, FlushResult } from './alerts.ts';
 import { EditorialConflictError, type EditorialStore, type Item } from './store.ts';
@@ -259,13 +259,17 @@ export async function runEditorialTick({
     log: (event, fields) => emit(`step.${event}`, fields),
   };
   const reports: StepReport[] = [];
-  const statusOf = (name: TickStepName) => reports.find((r) => r.name === name)?.status;
 
   for (const step of ordered) {
     const began = Date.now();
     const blocked = (step.requires ?? []).filter((name) => {
-      const status = statusOf(name);
-      return status === 'failed' || status === 'not-run';
+      const report = reports.find((r) => r.name === name);
+      // Un paso salteado por su propia dependencia también bloquea a los que dependen de él.
+      return (
+        report?.status === 'failed' ||
+        report?.status === 'not-run' ||
+        (report?.status === 'skipped' && report.error?.startsWith('requires:') === true)
+      );
     });
     if (blocked.length > 0) {
       reports.push({
@@ -277,7 +281,7 @@ export async function runEditorialTick({
       emit('step.skipped', { step: step.name, requires: blocked.join(',') });
       continue;
     }
-    if (budget.remainingMs() < TICK_STEP_MIN_MS) {
+    if (!hasTimeFor(budget, TICK_STEP_MIN_MS, `tick step ${step.name}`)) {
       reports.push({ name: step.name, status: 'not-run', error: 'budget', durationMs: 0 });
       emit('step.not-run', { step: step.name });
       continue;
@@ -374,4 +378,18 @@ export async function runEditorialTick({
   }
   emit('tick.finished', { status: report.status, steps: reports.length });
   return report;
+}
+
+/**
+ * ¿Entra una operación de `ms` sin tocar la reserva del presupuesto? La reserva queda para los
+ * avisos, el resultado y la liberación del candado.
+ */
+export function hasTimeFor(budget: TimeBudget, ms: number, description: string): boolean {
+  try {
+    budget.ensure(ms, description);
+    return true;
+  } catch (error) {
+    if (error instanceof TimeBudgetExhaustedError) return false;
+    throw error;
+  }
 }
