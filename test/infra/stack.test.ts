@@ -6,6 +6,7 @@ import type { StackConfig } from '../../infra/config.ts';
 import { ADMIN_ROUTE_KEYS } from '../../src/admin/route-table.ts';
 import {
   ADMIN_API_NAME,
+  ALARM_PREFIX,
   ALERTS_TOPIC_NAME,
   API_NAME,
   EDITORIAL_SCHEDULE_NAME,
@@ -170,6 +171,38 @@ describe('Tracks365ApiStack', () => {
       Name: EDITORIAL_SCHEDULE_NAME,
       State: 'DISABLED',
     });
+  });
+
+  it('alarma de errores por cada proceso programado, al tópico de avisos y sin IAM', () => {
+    const template = synth();
+    const alarms = Object.values(template.findResources('AWS::CloudWatch::Alarm')).map(
+      (alarm) => alarm.Properties as Record<string, unknown>,
+    );
+    expect(alarms.map((a) => a.AlarmName).sort()).toEqual(
+      [FUNCTIONS.editorial, FUNCTIONS.generate, FUNCTIONS.playlist, FUNCTIONS.xpost]
+        .map((name) => `${name}-errors`)
+        .sort(),
+    );
+    const topic = Object.keys(template.findResources('AWS::SNS::Topic'));
+    expect(topic).toHaveLength(1);
+    for (const alarm of alarms) {
+      expect(String(alarm.AlarmName).startsWith(ALARM_PREFIX)).toBe(true);
+      expect(alarm).toMatchObject({
+        MetricName: 'Errors',
+        Namespace: 'AWS/Lambda',
+        Statistic: 'Sum',
+        Period: 300,
+        Threshold: 1,
+        EvaluationPeriods: 1,
+        ComparisonOperator: 'GreaterThanOrEqualToThreshold',
+        TreatMissingData: 'notBreaching',
+        AlarmActions: [{ Ref: topic[0] }],
+      });
+      expect(alarm.OKActions).toBeUndefined();
+    }
+    // La acción de SNS no agrega una política al tópico ni otro IAM.
+    template.resourceCountIs('AWS::SNS::TopicPolicy', 0);
+    template.resourceCountIs('AWS::SNS::Subscription', 0);
   });
 
   it('configura CORS desde la configuración y lo omite si está vacía', () => {

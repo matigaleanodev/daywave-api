@@ -1,6 +1,8 @@
 import { fileURLToPath } from 'node:url';
 import { CfnOutput, Duration, RemovalPolicy, Stack, type StackProps } from 'aws-cdk-lib';
 import * as apigwv2 from 'aws-cdk-lib/aws-apigatewayv2';
+import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
+import * as cloudwatchActions from 'aws-cdk-lib/aws-cloudwatch-actions';
 import { HttpIamAuthorizer } from 'aws-cdk-lib/aws-apigatewayv2-authorizers';
 import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
@@ -15,6 +17,7 @@ import type { StackConfig } from './config.ts';
 import {
   ACCOUNT,
   ADMIN_API_NAME,
+  ALARM_PREFIX,
   ALERTS_TOPIC_NAME,
   API_NAME,
   EDITORIAL_SCHEDULE_NAME,
@@ -292,10 +295,45 @@ export class Tracks365ApiStack extends Stack {
       },
     });
 
+    this.alarms(alertsTopic, {
+      generate: generateFunction,
+      playlist: playlistFunction,
+      xpost: xPostFunction,
+      editorial: editorialFunction,
+    });
+
     new CfnOutput(this, 'ApiUrl', { value: stage.url });
     new CfnOutput(this, 'AdminApiUrl', { value: adminStage.url });
     new CfnOutput(this, 'EditorialAlertsTopicArn', { value: alertsTopic.topicArn });
     new CfnOutput(this, 'TracksTableName', { value: table.tableName });
+  }
+
+  /**
+   * Una alarma por Lambda de proceso programado: cualquier error en 5 minutos avisa al mismo
+   * tópico que los avisos editoriales. No hay acción al volver a OK (un aviso por falla).
+   * El tick editorial lanza error cuando falla un paso o el envío a SNS, así que también llega
+   * por acá si SNS se recupera; si SNS no responde, la incidencia queda en ALERT igualmente.
+   */
+  private alarms(
+    topic: sns.ITopic,
+    functions: Partial<Record<keyof typeof FUNCTIONS, lambda.Function>>,
+  ) {
+    const action = new cloudwatchActions.SnsAction(topic);
+    for (const [key, fn] of Object.entries(functions)) {
+      const alarmName = `${FUNCTIONS[key as keyof typeof FUNCTIONS]}-errors`;
+      if (!alarmName.startsWith(ALARM_PREFIX))
+        throw new Error(`Alarma fuera del prefijo: ${alarmName}`);
+      const alarm = new cloudwatch.Alarm(this, `${fn.node.id}ErrorsAlarm`, {
+        alarmName,
+        alarmDescription: 'Una invocación terminó con error: revisar los logs de la función.',
+        metric: fn.metricErrors({ period: Duration.minutes(5), statistic: cloudwatch.Stats.SUM }),
+        threshold: 1,
+        evaluationPeriods: 1,
+        comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      });
+      alarm.addAlarmAction(action);
+    }
   }
 
   private importRole(id: string, name: RoleName): iam.IRole {
