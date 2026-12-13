@@ -1770,6 +1770,8 @@ export function createEditorialService({
           const current = day.reservedFor ?? [];
           if (current.includes(eph.id)) return { data: day };
           verify = await ephemerisProtection(uow, date);
+          // La obra queda referenciada: una fusión de catálogo choca con la reserva, no la rompe.
+          for (const workId of eph.entities.workIds) await touch(uow, 'WORKREF', workId);
           const next: Day = {
             ...day,
             reservedFor: [...current, eph.id].sort(),
@@ -2218,7 +2220,8 @@ export function createEditorialService({
     },
 
     /** Reglas evaluadas al aprobar y el resultado de evaluar la fecha con los datos de hoy. */
-    async why(date: IsoDate) {
+    /** Con `withoutException`, evalúa como si la excepción guardada no existiera (efeméride caída). */
+    async why(date: IsoDate, { withoutException = false }: { withoutException?: boolean } = {}) {
       const uow = new UnitOfWork(store);
       const day = await need<Day>(uow, 'DAY', date, 'la fecha');
       const version = (await uow.getRaw('DAY', date))?.version ?? 0;
@@ -2241,7 +2244,7 @@ export function createEditorialService({
           others,
           unadopted,
           vetoed: vetoedBy(vetoes),
-          exception: day.exception,
+          exception: withoutException ? undefined : day.exception,
           accepted: day.acceptedReviews,
         }),
       };

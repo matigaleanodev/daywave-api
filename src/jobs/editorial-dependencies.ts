@@ -18,6 +18,8 @@ import {
   createRevalidateStep,
 } from '../editorial/editorial-steps.ts';
 import { DynamoEditorialStore } from '../editorial/dynamo-store.ts';
+import { createReserveStep } from '../editorial/ephemeris-steps.ts';
+import { createEphemerisRepository } from '../ephemeris/repository.ts';
 import { createSnsNotifier } from '../editorial/sns-notifier.ts';
 import { createEditorialService } from '../editorial/service.ts';
 import type { EditorialStore } from '../editorial/store.ts';
@@ -83,7 +85,8 @@ export function lazySpotifyTokens({
 
 /**
  * Pasos del tick. Los aportan los casos de uso del cierre, la revalidación, la contingencia
- * (hilo 2), la disponibilidad y el banco (hilo 3); sin pasos, el tick solo envía los avisos.
+ * (hilo 2), la disponibilidad y el banco (hilo 3), y las reservas de efemérides (sesión 08);
+ * sin pasos, el tick solo envía los avisos.
  */
 export function editorialSteps({
   store,
@@ -104,6 +107,7 @@ export function editorialSteps({
       now: () => new Date(),
     }),
     createBankStep({ store, catalog }),
+    createReserveStep({ store, service, repository: createEphemerisRepository(store) }),
   ];
 }
 
