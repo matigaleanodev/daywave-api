@@ -3,9 +3,6 @@
  * Cada paso es idempotente: repetirlo no duplica cambios ni avisos. Ninguno activa el modelo
  * editorial ni escribe si falta su marca. Los avisos llevan fechas, ids y códigos; nunca
  * títulos ni artistas.
- *
- * Los tipos del tick y de los avisos son estructurales y coinciden con los de tick.ts y
- * alerts.ts, así este módulo no depende del orden en que se integren.
  */
 import type { IsoDate } from '../shared/dates.ts';
 import { addDays } from '../shared/dates.ts';
@@ -14,6 +11,8 @@ import type { Contingency, ContingencyOutcome } from './contingency.ts';
 import { firstOpenDate } from './contingency.ts';
 import type { DateAssessment, EditorialService } from './service.ts';
 import type { EditorialStore } from './store.ts';
+import type { AlertDetail, AlertInput, AlertService } from './alerts.ts';
+import type { EditorialTickStep } from './tick.ts';
 import {
   closeRecordKey,
   lastScheduledClose,
@@ -21,41 +20,12 @@ import {
   recordClose,
 } from './weekly-close.ts';
 
-type AlertLevel = 'operational' | 'decision' | 'critical';
-type Detail = Record<string, string | number | boolean>;
+export type StepAlert = AlertInput;
+type Detail = AlertDetail;
+type StepAlerts = Pick<AlertService, 'raise' | 'resolve' | 'sync'>;
 
-export interface StepAlert {
-  kind: string;
-  key: string;
-  level: AlertLevel;
-  summary: string;
-  date?: IsoDate;
-  detail?: Detail;
-}
-
-export interface StepAlerts {
-  raise(input: StepAlert): Promise<unknown>;
-  resolve(key: string, reason: string): Promise<unknown>;
-  sync(kind: string, inputs: StepAlert[]): Promise<unknown>;
-}
-
-export interface StepContext {
-  now: Date;
-  tickId: string;
-  alerts: StepAlerts;
-  log(event: string, fields?: Detail): void;
-}
-
-export interface StepResult {
-  status: 'ok' | 'partial' | 'skipped';
-  counts?: Record<string, number>;
-  more?: boolean;
-}
-
-export interface EditorialStep {
+export interface EditorialStep extends EditorialTickStep {
   name: 'close' | 'revalidate' | 'contingency';
-  requires?: string[];
-  run(ctx: StepContext): Promise<StepResult>;
 }
 
 /** Días hacia adelante que revalida cada tick. */
@@ -91,7 +61,7 @@ async function announce(alerts: StepAlerts, outcomes: ContingencyOutcome[]) {
       step: o.step ?? 0,
       to: o.to,
       ...(o.from && { from: o.from }),
-      causes: (o.causes ?? []).join(',') || 'sin-edicion',
+      causes: (o.causes ?? []).join(',').slice(0, 200) || 'sin-edicion',
     };
     await alerts.raise({
       kind: 'contingency-applied',
@@ -223,7 +193,7 @@ export function createContingencyStep({
           level: hoursUntilVisible(o.date, ctx.now) <= CRITICAL_HOURS ? 'critical' : 'decision',
           summary: `${o.date}: no hay edición publicable ni alternativa válida; decide Mati`,
           date: o.date,
-          detail: { causes: (o.causes ?? []).join(',') || 'sin-edicion' },
+          detail: { causes: (o.causes ?? []).join(',').slice(0, 200) || 'sin-edicion' },
         }));
       await ctx.alerts.sync('nothing-publishable', nothing);
       const counts = tally(outcomes);
@@ -234,7 +204,8 @@ export function createContingencyStep({
   };
 }
 
-const codes = (d: DateAssessment) => [...d.blocking, ...d.review, ...d.pending].join(',');
+const codes = (d: DateAssessment) =>
+  [...d.blocking, ...d.review, ...d.pending].join(',').slice(0, 200);
 
 const gapAlert = (d: DateAssessment): StepAlert => ({
   kind: 'schedule-gap',

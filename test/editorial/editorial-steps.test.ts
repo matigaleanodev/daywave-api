@@ -5,8 +5,10 @@ import {
   createContingencyStep,
   createRevalidateStep,
   type StepAlert,
-  type StepContext,
 } from '../../src/editorial/editorial-steps.ts';
+import { createAlertService, type AlertService } from '../../src/editorial/alerts.ts';
+import type { TickContext } from '../../src/editorial/tick.ts';
+import type { TimeBudget } from '../../src/shared/time-budget.ts';
 import type { EditorialStore } from '../../src/editorial/store.ts';
 import { setCloseConfig } from '../../src/editorial/weekly-close.ts';
 import { work, world } from '../support/editorial.ts';
@@ -35,8 +37,10 @@ function alerts() {
   };
 }
 
-function context(now: Date, sink = alerts()): StepContext & { sink: ReturnType<typeof alerts> } {
-  return { now, tickId: 't', alerts: sink, log: () => undefined, sink };
+function context(now: Date, sink = alerts()): TickContext & { sink: ReturnType<typeof alerts> } {
+  const budget = { remainingMs: () => 60_000 } as unknown as TimeBudget;
+  const service = sink as unknown as AlertService;
+  return { now, tickId: 't', budget, alerts: service, log: () => undefined, sink };
 }
 
 async function setBank(store: EditorialStore, entryIds: string[]) {
@@ -197,5 +201,40 @@ describe('pasos de revalidación y contingencia', () => {
     const result = await w.steps.contingency.run(ctx);
     expect(result.counts?.replaced).toBe(1);
     expect(ctx.sink.open.has('schedule-gap#2027-02-08')).toBe(false);
+  });
+
+  it('funciona con el servicio de avisos real: claves y detalles válidos, sin repetir', async () => {
+    const w = await setup(3);
+    await w.service.assign('2027-02-09', w.ids[0]!);
+    await w.service.setPinned('2027-02-09', true);
+    await w.service.setVeto('work', 'wrk_1', true, { reason: 'prueba' });
+    await setBank(w.store, [w.ids[1]!]);
+    w.clock.now = AFTER_CLOSE;
+    const real = createAlertService({ store: w.store, now: () => w.clock.now });
+    const ctx: TickContext = {
+      now: AFTER_CLOSE,
+      tickId: 't',
+      budget: { remainingMs: () => 60_000 } as unknown as TimeBudget,
+      alerts: real,
+      log: () => undefined,
+    };
+    for (let i = 0; i < 2; i += 1) {
+      await w.steps.close.run(ctx);
+      await w.steps.revalidate.run(ctx);
+      await w.steps.contingency.run(ctx);
+    }
+    const open = await real.list();
+    const kinds = new Set(open.map((a) => a.kind));
+    expect(kinds).toEqual(
+      new Set([
+        'pinned-compromised',
+        'contingency-applied',
+        'x-post-changed',
+        'schedule-gap',
+        'nothing-publishable',
+      ]),
+    );
+    expect(open.filter((a) => a.kind === 'contingency-applied')).toHaveLength(2);
+    expect(JSON.stringify(open)).not.toMatch(/Tema|Artista/);
   });
 });
