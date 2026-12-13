@@ -201,6 +201,8 @@ export class Tracks365ApiStack extends Stack {
         ...commonFunctionProps.environment,
         SSM_PARAMETER_PREFIX: SSM_PREFIX,
         ALERTS_TOPIC_ARN: alertsTopic.topicArn,
+        // Efemérides (08): el tick consulta MusicBrainz y Wikidata con el mismo contacto público.
+        DAYWAVE_CONTACT: `https://github.com/${GITHUB_REPOSITORY}`,
       },
       role: this.importRole('EditorialRole', 'editorial'),
       logGroup: this.logGroup('EditorialLogs', FUNCTIONS.editorial),
