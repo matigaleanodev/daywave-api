@@ -44,6 +44,19 @@ export const ADMIN_ROUTES = [
   ['GET', '/extras'],
   ['POST', '/extras'],
   ['GET', '/extras/{date}/{id}'],
+  // Efemérides (08): registro, verificación y reservas de fecha. La ruta fija va antes que {id}.
+  ['GET', '/events'],
+  ['POST', '/events'],
+  ['GET', '/events/collection'],
+  ['GET', '/events/{id}'],
+  ['PATCH', '/events/{id}'],
+  ['POST', '/events/{id}/verify'],
+  ['POST', '/events/{id}/reject'],
+  ['POST', '/events/{id}/reopen'],
+  ['POST', '/events/{id}/reverify'],
+  ['GET', '/reservations'],
+  ['PUT', '/days/{date}/reservation'],
+  ['DELETE', '/days/{date}/reservation'],
 ] as const satisfies readonly (readonly [AdminMethod, string])[];
 
 export const adminPath = (path: string) => `${ADMIN_BASE_PATH}${path}`;

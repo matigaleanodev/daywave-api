@@ -46,6 +46,14 @@ import {
 } from './types.ts';
 import { UnitOfWork } from './unit-of-work.ts';
 import {
+  describeProblems,
+  evidenceOf,
+  readEphemeris,
+  reservationProblems,
+  usageProblems,
+} from './ephemeris-use.ts';
+import { exceptionSupport } from '../ephemeris/model.ts';
+import {
   composeEntryXPost,
   viewXPost,
   X_NEXT_DEFAULT_COUNT,
@@ -663,6 +671,103 @@ export function createEditorialService({
     return verify;
   }
 
+  /**
+   * Cierre semanal para lo que mueve una efeméride (E-1, E-2, reservas): vale siempre, con o sin
+   * principal y aun con override. Después del cierre ni una efeméride ni una noticia cambian una
+   * fecha protegida (política 1.2 §5); para eso queda E-3, que es de Mati.
+   */
+  async function ephemerisProtection(uow: UnitOfWork, date: IsoDate): Promise<() => void> {
+    await uow.getRaw(CLOSE_CONFIG_KEY.pk, CLOSE_CONFIG_KEY.date);
+    const { config, protectedThrough } = await protectionStatus({ store, now: now() });
+    const verify = () => {
+      if (visible(date)) fail('ALREADY_VISIBLE', `${date} ya es visible en algún huso`);
+      const scheduled = lastScheduledClose(now(), config).week.to;
+      if (date <= protectedThrough || date <= scheduled) {
+        fail('PROTECTED', `${date} está protegida por el cierre semanal`);
+      }
+    };
+    verify();
+    return verify;
+  }
+
+  /**
+   * Efeméride que respalda una asignación: E-1/E-2 contrastadas con el registro (la evidencia sale
+   * del registro, no del cliente) o una efeméride usada sin excepción. Una etiqueta o un texto
+   * libre no alcanzan, y una efeméride inexistente, pendiente o rechazada no respalda nada.
+   */
+  async function ephemerisFor(
+    tx: Tx,
+    date: IsoDate,
+    options: { exception?: EditorialException; ephemerisId?: string },
+    song: { artistId: string; workId: string },
+  ): Promise<{ exception?: EditorialException; ephemerisId?: string; verify?: () => void }> {
+    const { exception } = options;
+    const needsEvent = exception?.kind === 'E-1' || exception?.kind === 'E-2';
+    if (exception && !needsEvent) {
+      if (exception.ephemerisId !== undefined)
+        fail('INVALID', `${exception.kind} no lleva efeméride`);
+      if (options.ephemerisId === undefined) return { exception };
+    }
+    if (needsEvent && exception?.ephemerisId === undefined) {
+      fail('RULE_VIOLATION', `${exception?.kind} necesita una efeméride registrada y verificada`);
+    }
+    const id = needsEvent ? exception?.ephemerisId : options.ephemerisId;
+    if (id === undefined) return {};
+    if (options.ephemerisId !== undefined && options.ephemerisId !== id) {
+      fail('INVALID', 'La excepción y la edición nombran efemérides distintas');
+    }
+    const eph =
+      (await readEphemeris(tx.uow, id)) ?? fail('RULE_VIOLATION', `La efeméride ${id} no existe`);
+    if (!needsEvent || !exception) {
+      const problems = usageProblems(eph, date, song);
+      if (problems.length > 0) {
+        fail('RULE_VIOLATION', `La efeméride ${eph.id} ${describeProblems(problems)}`);
+      }
+      return { ...(exception && { exception }), ephemerisId: eph.id };
+    }
+    const { problems } = exceptionSupport(eph, exception.kind as 'E-1' | 'E-2', date, song);
+    if (problems.length > 0) {
+      fail(
+        'RULE_VIOLATION',
+        `${exception.kind}: la efeméride ${eph.id} ${describeProblems(problems)}`,
+      );
+    }
+    const verify = await ephemerisProtection(tx.uow, date);
+    return {
+      exception: {
+        kind: exception.kind,
+        reason: exception.reason,
+        evidence: evidenceOf(eph),
+        ephemerisId: eph.id,
+      },
+      ephemerisId: eph.id,
+      verify,
+    };
+  }
+
+  /**
+   * Guardar de nuevo la misma entrada reutiliza su E-1/E-2: se contrasta con el registro como una
+   * excepción nueva. Si ya no la respalda, la orden manual se rechaza (no se quita en silencio).
+   * La revalidación del tick no pasa por aquí: conserva lo guardado (D3-6).
+   */
+  async function recheckStoredException(
+    tx: Tx,
+    date: IsoDate,
+    exception: EditorialException,
+    song: { artistId: string; workId: string },
+  ) {
+    if (exception.kind !== 'E-1' && exception.kind !== 'E-2') return;
+    const stale = (detail: string) =>
+      fail(
+        'RULE_VIOLATION',
+        `${exception.kind} guardada en ${date}: ${detail}; quitá la excepción o elegí otra efeméride`,
+      );
+    const id = exception.ephemerisId ?? stale('no nombra una efeméride registrada');
+    const eph = (await readEphemeris(tx.uow, id)) ?? stale(`la efeméride ${id} no existe`);
+    const { problems } = exceptionSupport(eph, exception.kind, date, song);
+    if (problems.length > 0) stale(`la efeméride ${eph.id} ${describeProblems(problems)}`);
+  }
+
   /** Para órdenes sobre una fecha: falla si hoy la ocupa otra entrada que la esperada. */
   const checkOccupant = (day: Day, expected: string | undefined) => {
     if (expected !== undefined && day.entryId !== expected) {
@@ -1106,7 +1211,10 @@ export function createEditorialService({
       options: {
         replace?: boolean;
         override?: boolean;
+        /** E-1 y E-2 nombran su efeméride (`exception.ephemerisId`); la evidencia la arma el servicio. */
         exception?: EditorialException;
+        /** Efeméride que usa la edición sin excepción (por ejemplo, la de una fecha reservada). */
+        ephemerisId?: string;
         accept?: string[];
         /** Ocupante esperado de la fecha; `null`: debe estar vacía. Si difiere, conflicto. */
         expectedEntryId?: string | null;
@@ -1126,12 +1234,14 @@ export function createEditorialService({
       const { contingency } = options;
       let datesToProtect: IsoDate[] = [];
       let verifyProtection: (() => void) | undefined;
+      let verifyEphemerisProtection: (() => void) | undefined;
       return execute<Day>(
         'assign',
         { date, entryId, ...options },
         command,
         async (tx) => {
           const { uow, actor, requestId } = tx;
+          const warnings: string[] = [];
           await checkDayVersion(uow, date, options.expectedVersion);
           const entry = await need<Entry>(uow, 'ENTRY', entryId, 'la entrada');
           if (contingency) {
@@ -1238,8 +1348,20 @@ export function createEditorialService({
           const { others, unadopted } = await neighbours(date, excluded, {
             extras: day.entryId !== entryId,
           });
-          const exception =
-            options.exception ?? (day.entryId === entryId ? day.exception : undefined);
+          const same = day.entryId === entryId;
+          const used = await ephemerisFor(tx, date, options, {
+            artistId: candidate.artistId,
+            workId: entry.workId,
+          });
+          verifyEphemerisProtection = used.verify;
+          const exception = used.exception ?? (same ? day.exception : undefined);
+          if (!used.exception && same && exception) {
+            await recheckStoredException(tx, date, exception, {
+              artistId: candidate.artistId,
+              workId: entry.workId,
+            });
+          }
+          const ephemerisId = used.ephemerisId ?? (same ? day.ephemerisId : undefined);
           const accepted = [
             ...new Set([
               ...(entry.selection?.acceptedReviews ?? []),
@@ -1291,8 +1413,22 @@ export function createEditorialService({
             pinned: day.pinned || (sourceDay?.pinned ?? false),
             ...(evaluation.exceptionsUsed[0] && { exception: evaluation.exceptionsUsed[0] }),
             acceptedReviews: accepted,
+            ...(ephemerisId && { ephemerisId }),
           };
           await uow.put('DAY', date, next);
+          const reservedFor = day.entryId ? [] : (day.reservedFor ?? []);
+          // Programar una canción en una fecha reservada la libera, con su rastro: también las
+          // reservas de las otras efemérides cuando la edición usa una de ellas.
+          const released = reservedFor.filter((id) => id !== ephemerisId);
+          if (released.length > 0) {
+            tx.event('reservation-released', {
+              date,
+              ...(released.length === 1 && { ephemerisId: released[0] }),
+              before: { reservedFor },
+              after: { entryId, cause: 'assigned', released },
+            });
+            warnings.push(`Se liberó la reserva de ${date} (${released.join(', ')})`);
+          }
           entry.date = date;
           await uow.put('ENTRY', entry.id, entry);
           tx.event(replaced ? 'replaced' : source ? 'moved' : 'assigned', {
@@ -1301,6 +1437,7 @@ export function createEditorialService({
             workId: entry.workId,
             artistId: candidate.artistId,
             revision: entry.revision,
+            ...(ephemerisId && { ephemerisId }),
             ...(evaluation.exceptionsUsed[0] && { exception: evaluation.exceptionsUsed[0] }),
             before: { entryId: replacedId, date: source },
             after: { entryId, date },
@@ -1341,11 +1478,12 @@ export function createEditorialService({
             await uow.put(ALERT_PARTITION, applied.key, applied);
             await uow.put(ALERT_PARTITION, changed.key, changed);
           }
-          return { data: next, evaluation, publication };
+          return { data: next, evaluation, publication, warnings };
         },
         () => {
           verifyUnpublished(contingency ? [date] : datesToProtect);
           verifyProtection?.();
+          verifyEphemerisProtection?.();
         },
       );
     },
@@ -1620,6 +1758,152 @@ export function createEditorialService({
         });
         return { data: next };
       });
+    },
+
+    /**
+     * Reserva una fecha para una efeméride P1 verificada que ocurre ese día (política 1.2 §5). Una
+     * reserva no es una canción aprobada: no proyecta nada público, no reclama obras, no cambia la
+     * numeración ni el banco, y nunca desplaza una edición, una fijada ni una fecha protegida o
+     * visible. Varias efemérides de una fecha comparten la reserva, sin elegir entre ellas.
+     */
+    async reserveDate(
+      date: IsoDate,
+      ephemerisId: string,
+      options: { expectedVersion?: number } = {},
+      command: Command = {},
+    ): Promise<Outcome<Day>> {
+      if (!isIsoDate(date) || date < publicationStart) {
+        fail('INVALID', `La fecha debe ser igual o posterior a ${publicationStart}`);
+      }
+      let verify: (() => void) | undefined;
+      return execute<Day>(
+        'reserve',
+        { date, ephemerisId, ...options },
+        command,
+        async (tx) => {
+          const { uow } = tx;
+          await checkDayVersion(uow, date, options.expectedVersion);
+          const day = (await uow.get<Day>('DAY', date)) ?? {
+            date,
+            pinned: false,
+            acceptedReviews: [],
+          };
+          const eph =
+            (await readEphemeris(uow, ephemerisId)) ??
+            fail('NOT_FOUND', `No existe la efeméride ${ephemerisId}`);
+          const problems = reservationProblems(eph, date);
+          if (problems.length > 0) {
+            fail('RULE_VIOLATION', `La efeméride ${eph.id} ${describeProblems(problems)}`);
+          }
+          // Una fecha fijada no se reserva aunque se haya aplazado su canción.
+          if (day.pinned) fail('PINNED', `${date} está fijada`);
+          if (day.entryId) fail('DATE_TAKEN', `${date} ya tiene edición`);
+          const current = day.reservedFor ?? [];
+          if (current.includes(eph.id)) return { data: day };
+          verify = await ephemerisProtection(uow, date);
+          // La obra queda referenciada: una fusión de catálogo choca con la reserva, no la rompe.
+          for (const workId of eph.entities.workIds) await touch(uow, 'WORKREF', workId);
+          const next: Day = {
+            ...day,
+            reservedFor: [...current, eph.id].sort(),
+            reservation: day.reservation ?? {
+              at: stamp(),
+              actor: tx.actor,
+              ...(tx.principal && { principal: tx.principal }),
+            },
+          };
+          await uow.put('DAY', date, next);
+          tx.event('reserved', {
+            date,
+            ephemerisId: eph.id,
+            before: { reservedFor: current },
+            after: { reservedFor: next.reservedFor },
+          });
+          return { data: next };
+        },
+        () => verify?.(),
+      );
+    },
+
+    /**
+     * Libera la reserva de una fecha (sin `expectedEphemerisId`, entera). Liberar no toca
+     * canciones ni proyecciones: una fecha reservada nunca tiene edición.
+     */
+    async releaseReservation(
+      date: IsoDate,
+      options: { expectedVersion?: number; expectedEphemerisId?: string; cause?: string } = {},
+      command: Command = {},
+    ): Promise<Outcome<Day>> {
+      if (!isIsoDate(date)) fail('INVALID', 'Fecha no válida');
+      return execute<Day>('release-reservation', { date, ...options }, command, async (tx) => {
+        const { uow } = tx;
+        await checkDayVersion(uow, date, options.expectedVersion);
+        const day =
+          (await uow.get<Day>('DAY', date)) ?? fail('NOT_FOUND', `${date} no tiene reserva`);
+        const current = day.entryId ? [] : (day.reservedFor ?? []);
+        if (current.length === 0) fail('NOT_FOUND', `${date} no tiene reserva`);
+        const { expectedEphemerisId: only } = options;
+        if (only !== undefined && !current.includes(only)) {
+          fail('VERSION_CONFLICT', `${date} no está reservada para ${only}`);
+        }
+        if (options.cause === 'invalidated' && only !== undefined) {
+          // Liberación automática: se relee la efeméride en la misma transacción (condicionada por
+          // versión). Si Mati la volvió a verificar después de la lectura del tick, su decisión gana.
+          const eph = await readEphemeris(uow, only);
+          if (eph && reservationProblems(eph, date).length === 0) {
+            fail(
+              'VERSION_CONFLICT',
+              `La efeméride ${only} vuelve a respaldar la reserva de ${date}`,
+            );
+          }
+        }
+        const remaining = only === undefined ? [] : current.filter((id) => id !== only);
+        const next: Day = { ...day, reservedFor: remaining };
+        if (remaining.length === 0) {
+          delete next.reservedFor;
+          delete next.reservation;
+        }
+        await uow.put('DAY', date, next);
+        tx.event('reservation-released', {
+          date,
+          ...(only !== undefined && { ephemerisId: only }),
+          before: { reservedFor: current },
+          after: { reservedFor: remaining, ...(options.cause && { cause: options.cause }) },
+        });
+        return { data: next };
+      });
+    },
+
+    /** Fechas reservadas del tramo, con el estado de cada efeméride que las sostiene. */
+    async listReservations({ from, to }: { from: IsoDate; to: IsoDate }) {
+      if (!isIsoDate(from) || !isIsoDate(to) || from > to || addDays(from, 92) < to) {
+        fail('INVALID', 'Rango no válido (hasta 92 días)');
+      }
+      const uow = new UnitOfWork(store);
+      const days = (await store.list('DAY', { from, to }))
+        .map((item) => ({ day: item.data as Day, version: item.version ?? 0 }))
+        .filter(({ day }) => !day.entryId && (day.reservedFor?.length ?? 0) > 0);
+      return Promise.all(
+        days.map(async ({ day, version }) => ({
+          date: day.date,
+          version,
+          reservedFor: day.reservedFor ?? [],
+          ...(day.reservation && { reservation: day.reservation }),
+          ephemerides: await Promise.all(
+            (day.reservedFor ?? []).map(async (id) => {
+              const eph = await readEphemeris(uow, id);
+              if (!eph) return { id, problems: ['missing'] };
+              return {
+                id,
+                label: eph.label,
+                kind: eph.kind,
+                status: eph.status,
+                problems: reservationProblems(eph, day.date) as string[],
+              };
+            }),
+          ),
+        })),
+      );
     },
 
     async setVeto(scope: Veto['scope'], targetId: string, active: boolean, command: Command = {}) {
@@ -1978,7 +2262,8 @@ export function createEditorialService({
     },
 
     /** Reglas evaluadas al aprobar y el resultado de evaluar la fecha con los datos de hoy. */
-    async why(date: IsoDate) {
+    /** Con `withoutException`, evalúa como si la excepción guardada no existiera (efeméride caída). */
+    async why(date: IsoDate, { withoutException = false }: { withoutException?: boolean } = {}) {
       const uow = new UnitOfWork(store);
       const day = await need<Day>(uow, 'DAY', date, 'la fecha');
       const version = (await uow.getRaw('DAY', date))?.version ?? 0;
@@ -2001,7 +2286,7 @@ export function createEditorialService({
           others,
           unadopted,
           vetoed: vetoedBy(vetoes),
-          exception: day.exception,
+          exception: withoutException ? undefined : day.exception,
           accepted: day.acceptedReviews,
         }),
       };

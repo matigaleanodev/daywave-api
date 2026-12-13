@@ -22,8 +22,21 @@ export const TICK_CONFIG = { pk: 'CONFIG', date: 'editorial-tick' } as const;
 export const TICK_LOCK = { pk: 'JOB', date: 'LOCK#tick' } as const;
 export const TICK_LAST = { pk: 'JOB', date: 'TICK#last' } as const;
 
-/** Orden fijo: el cierre y la revalidación detectan, la contingencia corrige, el banco repone. */
-export const TICK_STEPS = ['close', 'revalidate', 'availability', 'contingency', 'bank'] as const;
+/**
+ * Orden fijo: la reverificación de efemérides va antes del cierre (política 1.2 §5); el cierre y
+ * la revalidación detectan, la contingencia corrige, el banco repone; las reservas de efemérides
+ * y la recopilación mensual van al final y nunca tocan lo programado.
+ */
+export const TICK_STEPS = [
+  'reverify',
+  'close',
+  'revalidate',
+  'availability',
+  'contingency',
+  'bank',
+  'reserve',
+  'collect',
+] as const;
 export type TickStepName = (typeof TICK_STEPS)[number];
 
 /** Tiempo mínimo para empezar un paso; el resto queda para el próximo tick. */

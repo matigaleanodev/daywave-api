@@ -181,8 +181,10 @@ export function editorialRequest(
             kind: values.exception,
             reason: need(values['exception-reason'], '--exception-reason'),
             evidence: values.evidence,
+            ...(values.ephemeris && { ephemerisId: values.ephemeris }),
           },
         }),
+        ...(values.ephemeris && !values.exception && { ephemerisId: values.ephemeris }),
       });
     case 'postpone':
       return write('POST', `${date()}/postpone`, {

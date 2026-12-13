@@ -177,6 +177,8 @@
             "WORK",
             "CATART",
             "XREF",
+            "EPH",
+            "EPHID",
             "CONFIG",
             "ALERT",
             "JOB"
@@ -213,7 +215,9 @@
             "EXTRA",
             "WORK",
             "CATART",
-            "XREF"
+            "XREF",
+            "EPH",
+            "EPHID"
           ]
         },
         "Null": {
@@ -233,7 +237,8 @@
         "ForAllValues:StringEquals": {
           "dynamodb:LeadingKeys": [
             "TRACK",
-            "CLAIM"
+            "CLAIM",
+            "EPH"
           ]
         },
         "Null": {
@@ -269,6 +274,9 @@
             "ALERT",
             "JOB",
             "EVENT#*",
+            "EPH",
+            "EPHID",
+            "EPHSCAN",
             "WORK",
             "CATART",
             "XREF",
@@ -306,7 +314,10 @@
             "BANK",
             "ALERT",
             "JOB",
-            "EVENT#*"
+            "EVENT#*",
+            "EPH",
+            "EPHID",
+            "EPHSCAN"
           ]
         },
         "Null": {

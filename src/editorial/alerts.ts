@@ -28,6 +28,11 @@ export const ALERT_KINDS = [
   'job-failed',
   'nothing-publishable',
   'review-due',
+  'ephemeris-invalidated',
+  'ephemeris-contradicted',
+  'ephemeris-reverify-overdue',
+  'ephemeris-date-taken',
+  'reservation-released',
 ] as const;
 export type AlertKind = (typeof ALERT_KINDS)[number];
 

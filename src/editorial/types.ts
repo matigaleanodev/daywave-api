@@ -1,4 +1,5 @@
 /** Modelo editorial. No duplica el catálogo: referencia obras y grabaciones por identificador. */
+import type { EphemerisEventAction } from '../ephemeris/model.ts';
 import type { IsoDate } from '../shared/dates.ts';
 
 /** Versión de la política que aplican las reglas y sus parámetros. */
@@ -20,6 +21,18 @@ export interface EditorialException {
   kind: 'E-1' | 'E-2' | 'E-3';
   reason: string;
   evidence?: string;
+  /**
+   * E-1 y E-2: efeméride registrada que la sostiene. El servicio la contrasta con el registro y
+   * arma la evidencia desde él; una etiqueta o un texto libre no alcanzan.
+   */
+  ephemerisId?: string;
+}
+
+/** Quién apartó una fecha para efemérides y cuándo. */
+export interface Reservation {
+  at: string;
+  actor: Actor;
+  principal?: string;
 }
 
 export interface SelectionApproval {
@@ -90,6 +103,15 @@ export interface Day {
   pinned: boolean;
   exception?: EditorialException;
   acceptedReviews: string[];
+  /**
+   * Reserva por efemérides (estado `reserved`): fecha apartada sin canción. Varias efemérides de
+   * la misma fecha comparten una reserva; ninguna se elige sobre otra. Nunca coexiste con
+   * `entryId`: asignar una edición la usa o la libera.
+   */
+  reservedFor?: string[];
+  reservation?: Reservation;
+  /** Efeméride que usa la edición asignada (con o sin excepción). */
+  ephemerisId?: string;
 }
 
 export interface Claim {
@@ -140,7 +162,10 @@ export type EventAction =
   | 'work-created'
   | 'work-corrected'
   | 'work-enriched'
-  | 'extra-created';
+  | 'extra-created'
+  | 'reserved'
+  | 'reservation-released'
+  | EphemerisEventAction;
 
 export interface EditorialEvent {
   id: string;
@@ -154,6 +179,8 @@ export interface EditorialEvent {
   entryId?: string;
   workId?: string;
   artistId?: string;
+  /** Efeméride involucrada (reserva, uso o excepción). */
+  ephemerisId?: string;
   revision?: number;
   reason?: string;
   exception?: EditorialException;

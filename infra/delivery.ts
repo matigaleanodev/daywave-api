@@ -180,6 +180,15 @@ const leadingKeysLike = (keys: readonly string[]) => ({
 });
 
 /**
+ * Efemérides (08): registro `EPH` (`MM-DD#<id>`) y guardián de identidad `EPHID` (`<id>`).
+ * Las escriben el tick (recopilación y reverificación) y la API protegida (registro manual y
+ * decisiones de Mati). Nunca las ve la Lambda pública.
+ */
+export const EPHEMERIS_PARTITIONS = ['EPH', 'EPHID'] as const;
+/** Marcas por entidad consultada en la recopilación mensual: solo las escribe el tick. */
+export const EPHEMERIS_SCAN_PARTITIONS = ['EPHSCAN'] as const;
+
+/**
  * Particiones que escriben los casos de uso editoriales (src/editorial y la operación de la 06b).
  * Quedan fuera las de la playlist, el bot de X, el catálogo canónico y el curador.
  */
@@ -199,6 +208,9 @@ export const EDITORIAL_WRITE_PARTITIONS = [
   'ALERT',
   'JOB',
   'EVENT#*',
+  // Efemérides (08): el tick las recopila cada mes y reverifica las usadas.
+  ...EPHEMERIS_PARTITIONS,
+  ...EPHEMERIS_SCAN_PARTITIONS,
 ] as const;
 /** Lectura del catálogo canónico: se lee y se condiciona en las transacciones, no se escribe. */
 export const CATALOG_READ_PARTITIONS = ['WORK', 'CATART', 'XREF'] as const;
@@ -251,6 +263,8 @@ const ADMIN_WRITE_PARTITIONS = [
   'WORK',
   'CATART',
   'XREF',
+  // Efemérides (08): registro manual, verificación, rechazo, prioridad y corrección.
+  ...EPHEMERIS_PARTITIONS,
 ] as const;
 
 const adminData = () => [
@@ -260,7 +274,8 @@ const adminData = () => [
     leadingKeysLike([...ADMIN_WRITE_PARTITIONS, 'CONFIG', 'ALERT', 'JOB']),
   ),
   allow(['dynamodb:PutItem'], [tableArn], leadingKeysLike(ADMIN_WRITE_PARTITIONS)),
-  allow(['dynamodb:DeleteItem'], [tableArn], leadingKeys('TRACK', 'CLAIM')),
+  // EPH: corregir la fecha de una efeméride cambia su clave (borra y escribe en la transacción).
+  allow(['dynamodb:DeleteItem'], [tableArn], leadingKeys('TRACK', 'CLAIM', 'EPH')),
 ];
 
 /** Permisos de cada rol precreado. Cada uno es la unión mínima de lo que su función necesita. */

@@ -166,6 +166,8 @@ describe('Tracks365ApiStack', () => {
         Variables: Match.objectLike({
           SSM_PARAMETER_PREFIX: SSM_PREFIX,
           ALERTS_TOPIC_ARN: Match.anyValue(),
+          // Efemérides (08): el tick consulta MusicBrainz, que exige identificarse.
+          DAYWAVE_CONTACT: 'https://github.com/matigaleanodev/daywave-api',
         }),
       }),
     });

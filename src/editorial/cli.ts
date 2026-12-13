@@ -36,7 +36,7 @@ export const EDITORIAL_USAGE = `Uso: node scripts/editorial.ts <orden>
   approve <entrada> [--accept=codigo,codigo]
   reject <entrada> --reason=M
   assign <fecha> <entrada>   | replace <fecha> <entrada>
-      [--source-date=F --expected-source-version=N] [--override] [--accept=...] [--exception=E-1|E-2|E-3 --exception-reason=M --evidence=E]
+      [--source-date=F --expected-source-version=N] [--override] [--accept=...] [--exception=E-1|E-2|E-3 --exception-reason=M --evidence=E --ephemeris=EF]
   postpone <fecha> --reason=M [--override]
   pin <fecha> | unpin <fecha>
   veto work|artist <id> --reason=M  | unveto work|artist <id> --reason=M

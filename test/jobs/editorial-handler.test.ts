@@ -118,6 +118,7 @@ describe('Lambda del tick editorial', () => {
         ALERTS_TOPIC_ARN: 'arn:aws:sns:us-east-1:123456789012:tracks365-editorial-alerts',
         SSM_PARAMETER_PREFIX: '/tracks365/',
         AWS_REGION: 'us-east-1',
+        DAYWAVE_CONTACT: 'https://github.com/example/daywave-api',
       },
       remaining,
       () => {},
@@ -126,21 +127,43 @@ describe('Lambda del tick editorial', () => {
     expect(built.budget.remainingMs()).toBeGreaterThan(190_000);
     expect(built.budget.remainingMs()).toBeLessThanOrEqual(200_000);
     expect(built.steps.map((s) => s.name)).toEqual([
+      'reverify',
       'close',
       'revalidate',
       'contingency',
       'availability',
       'bank',
+      'reserve',
+      'collect',
     ]);
     // La disponibilidad corre antes de la contingencia pero no la condiciona: si Spotify falla,
     // la contingencia sigue con lo ya confirmado. El banco repone después de la contingencia.
     expect(Object.fromEntries(built.steps.map((s) => [s.name, s.requires ?? []]))).toEqual({
+      reverify: [],
       close: [],
       revalidate: [],
       availability: [],
       contingency: ['revalidate'],
       bank: ['contingency'],
+      reserve: [],
+      collect: [],
     });
+  });
+
+  it('sin DAYWAVE_CONTACT no recopila efemérides y la reverificación no consulta fuentes', () => {
+    const built = createEditorialTickDependencies(
+      {
+        TRACKS_TABLE_NAME: 'tracks365-tracks',
+        ALERTS_TOPIC_ARN: 'arn:aws:sns:us-east-1:123456789012:tracks365-editorial-alerts',
+        SSM_PARAMETER_PREFIX: '/tracks365/',
+        AWS_REGION: 'us-east-1',
+      },
+      { remainingMs: () => 200_000 },
+      () => {},
+    );
+    const names = built.steps.map((s) => s.name);
+    expect(names).toContain('reverify');
+    expect(names).not.toContain('collect');
   });
 
   it('sin el prefijo de Parameter Store no arma el tick', () => {

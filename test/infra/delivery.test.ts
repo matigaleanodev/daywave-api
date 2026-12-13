@@ -9,6 +9,8 @@ import {
   BOUNDARY_NAMES,
   ceilingPolicy,
   EDITORIAL_WRITE_PARTITIONS,
+  EPHEMERIS_PARTITIONS,
+  EPHEMERIS_SCAN_PARTITIONS,
   PLAYLIST_WRITE_PARTITIONS,
   foundationCloudformationPolicy,
   foundationPipelinePolicy,
@@ -309,7 +311,7 @@ describe('modelo de entrega', () => {
       Null: { 'dynamodb:LeadingKeys': 'false' },
     });
     expect(deleteKeys('admin')[0]?.Condition).toEqual({
-      'ForAllValues:StringEquals': { 'dynamodb:LeadingKeys': ['TRACK', 'CLAIM'] },
+      'ForAllValues:StringEquals': { 'dynamodb:LeadingKeys': ['TRACK', 'CLAIM', 'EPH'] },
       Null: { 'dynamodb:LeadingKeys': 'false' },
     });
     const adminWrites = dynamo('admin').filter((statement) =>
@@ -370,6 +372,53 @@ describe('modelo de entrega', () => {
       });
     }
     expect(PLAYLIST_WRITE_PARTITIONS).not.toContain('EXTRA');
+  });
+
+  it('efemérides: el tick y la API protegida las escriben; la API pública y los otros jobs no las ven', () => {
+    const roles = rolePolicies() as Record<string, (Statement & { Condition?: unknown })[]>;
+    const dynamo = (name: string) =>
+      (roles[name] ?? []).filter((s) => s.Action.some((a) => a.startsWith('dynamodb:')));
+    const keysOf = (name: string, action: string) =>
+      dynamo(name)
+        .filter((s) => s.Action.includes(action))
+        .flatMap((s) => {
+          const condition = (s.Condition ?? {}) as Record<string, Record<string, string[]>>;
+          return Object.values(condition).flatMap((c) => c['dynamodb:LeadingKeys'] ?? []);
+        });
+    expect(EPHEMERIS_PARTITIONS).toEqual(['EPH', 'EPHID']);
+    expect(EPHEMERIS_SCAN_PARTITIONS).toEqual(['EPHSCAN']);
+    // Tick: recopilación mensual y reverificación (registros, guardián de identidad y marcas).
+    expect(EDITORIAL_WRITE_PARTITIONS).toEqual(
+      expect.arrayContaining(['EPH', 'EPHID', 'EPHSCAN', 'JOB', 'DAY', 'EVENT#*', 'REQ']),
+    );
+    for (const action of ['dynamodb:PutItem', 'dynamodb:DeleteItem', 'dynamodb:GetItem']) {
+      expect(keysOf('editorial', action)).toEqual(
+        expect.arrayContaining(['EPH', 'EPHID', 'EPHSCAN']),
+      );
+    }
+    // La recopilación nunca escribe el catálogo canónico ni extraordinarias.
+    for (const partition of ['WORK', 'CATART', 'XREF', 'EXTRA']) {
+      expect(keysOf('editorial', 'dynamodb:PutItem')).not.toContain(partition);
+    }
+    // API protegida: registro manual, verificación, rechazo, prioridad y corrección de fecha
+    // (la clave cambia: borra EPH y escribe la nueva en la misma transacción). No toca EPHSCAN.
+    expect(keysOf('admin', 'dynamodb:PutItem')).toEqual(expect.arrayContaining(['EPH', 'EPHID']));
+    expect(keysOf('admin', 'dynamodb:DeleteItem')).toContain('EPH');
+    expect(keysOf('admin', 'dynamodb:DeleteItem')).not.toContain('EPHID');
+    expect(JSON.stringify(dynamo('admin'))).not.toContain('"EPHSCAN"');
+    // La Lambda pública no ve ninguna partición de efemérides ni la planificación futura.
+    expect(JSON.stringify(roles.http)).not.toMatch(/"EPH|"DAY"|"JOB"/);
+    // Ningún otro job escribe efemérides. `generate` (reposición heredada, Scheduler apagado)
+    // conserva su PutItem sin condición de partición: es previo a esta sesión.
+    for (const name of ['playlist', 'xpost']) {
+      const writes = dynamo(name).filter((s) =>
+        s.Action.some((a) =>
+          ['dynamodb:PutItem', 'dynamodb:DeleteItem', 'dynamodb:UpdateItem'].includes(a),
+        ),
+      );
+      for (const statement of writes) expect(statement.Condition, name).toBeDefined();
+      expect(JSON.stringify(writes), name).not.toContain('"EPH');
+    }
   });
 
   it('los documentos de administración versionados están al día (npm run admin:policies)', () => {
