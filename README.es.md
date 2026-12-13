@@ -1,7 +1,7 @@
 # daywave-api
 
 [![CI](https://img.shields.io/github/actions/workflow/status/matigaleanodev/daywave-api/ci.yml?style=flat-square&label=CI)](https://github.com/matigaleanodev/daywave-api/actions/workflows/ci.yml)
-![Versión](https://img.shields.io/badge/versi%C3%B3n-0.2.0-blue?style=flat-square)
+![Versión](https://img.shields.io/badge/versi%C3%B3n-1.3.0-blue?style=flat-square)
 ![Node.js](https://img.shields.io/badge/Node.js-24-5FA04E?style=flat-square&logo=nodedotjs&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-6.0-3178C6?style=flat-square&logo=typescript&logoColor=white)
 ![AWS Lambda](https://img.shields.io/badge/AWS-Lambda-FF9900?style=flat-square&logo=awslambda&logoColor=white)
@@ -10,7 +10,7 @@
 
 Backend serverless de **365 Tracks**: una app pública que publica una canción por día, la misma para todos.
 
-[English](README.md)
+[English](README.md) · [Registro de cambios](CHANGELOG.es.md)
 
 ## Arquitectura
 
