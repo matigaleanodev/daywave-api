@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ADMIN_ROUTE_KEYS } from '../../src/admin/route-table.ts';
 import { createAlertService } from '../../src/editorial/alerts.ts';
+import { createBankService } from '../../src/editorial/bank.ts';
 import { NOTES, work, world } from '../support/editorial.ts';
 import { adminClient } from './support.ts';
 
@@ -213,6 +214,29 @@ describe('API admin: casos de uso', () => {
     expect(unapproved.body.error.requestId).toBe('apigw-1');
   });
 
+  it('asigna condicionado a la ocupación esperada de la fecha', async () => {
+    const { call, w } = setup();
+    const one = await w.approved(1);
+    const two = await w.approved(2);
+    const path = `/api/admin/days/${DATE}`;
+    const stale = await call('PUT', path, {
+      body: cmd('req-exp-00001', { entryId: one, expectedEntryId: two }),
+    });
+    expect([stale.status, stale.body.error.code]).toEqual([409, 'VERSION_CONFLICT']);
+    const empty = await call('PUT', path, {
+      body: cmd('req-exp-00002', { entryId: one, expectedEntryId: null }),
+    });
+    expect(empty.status).toBe(200);
+    const swapped = await call('PUT', path, {
+      body: cmd('req-exp-00003', { entryId: two, replace: true, expectedEntryId: one }),
+    });
+    expect(swapped.body.data).toMatchObject({ entryId: two });
+    const invalid = await call('PUT', path, {
+      body: cmd('req-exp-00004', { entryId: one, expectedEntryId: 7 }),
+    });
+    expect([invalid.status, invalid.body.error.code]).toEqual([400, 'INVALID_BODY']);
+  });
+
   it('una fecha ya visible no cambia: 410', async () => {
     const { call, w } = setup();
     const one = await w.approved(1);
@@ -335,5 +359,36 @@ describe('API admin: casos de uso', () => {
     const decision = await call('GET', '/api/admin/alerts', { query: { level: 'decision' } });
     expect(decision.body.data).toEqual([]);
     expect((await call('GET', '/api/admin/alerts', { query: { level: 'x' } })).status).toBe(400);
+  });
+
+  it('fija y lee el banco de reservas con el servicio real, con dryRun y validación', async () => {
+    const w = world([work(1), work(2)]);
+    const one = await w.approved(1);
+    const two = await w.approved(2);
+    const bank = createBankService({ store: w.store, catalog: w.catalog, now: () => w.clock.now });
+    const { call } = adminClient({ service: w.service, bank });
+    const empty = await call('GET', '/api/admin/bank');
+    expect(empty.body.data).toMatchObject({ entryIds: [], size: 7, missing: 7 });
+    const dry = await call('PUT', '/api/admin/bank', {
+      body: cmd('req-bank-real1', { entryIds: [one, two], dryRun: true }),
+    });
+    expect(dry.body).toMatchObject({ dryRun: true, data: { entryIds: [one, two] } });
+    expect((await call('GET', '/api/admin/bank')).body.data.entryIds).toEqual([]);
+    const set = await call('PUT', '/api/admin/bank', {
+      body: cmd('req-bank-real2', { entryIds: [two, one], reason: 'orden de Mati' }),
+    });
+    expect(set.status).toBe(200);
+    expect((await call('GET', '/api/admin/bank')).body.data).toMatchObject({
+      entryIds: [two, one],
+      missing: 5,
+    });
+    const tooMany = await call('PUT', '/api/admin/bank', {
+      body: cmd('req-bank-real3', { entryIds: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] }),
+    });
+    expect([tooMany.status, tooMany.body.error.code]).toEqual([400, 'INVALID_BODY']);
+    const unknown = await call('PUT', '/api/admin/bank', {
+      body: cmd('req-bank-real4', { entryIds: ['ent_nope'] }),
+    });
+    expect(unknown.status).toBe(422);
   });
 });

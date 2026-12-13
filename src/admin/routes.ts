@@ -1,6 +1,7 @@
 import type { Route } from '@middy/http-router';
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
 import { ALERT_LEVELS, type AlertService } from '../editorial/alerts.ts';
+import { BANK_SIZE } from '../editorial/bank.ts';
 import type { Command, EditorialService, Outcome } from '../editorial/service.ts';
 import type { Veto } from '../editorial/types.ts';
 import { addDays } from '../shared/dates.ts';
@@ -47,7 +48,6 @@ type Handler = (event: APIGatewayProxyEventV2) => Promise<APIGatewayProxyStructu
 const MAX_CALENDAR_DAYS = 62;
 const MAX_HISTORY = 500;
 const DEFAULT_HISTORY = 100;
-const BANK_MAX = 20;
 
 const ok = (event: APIGatewayProxyEventV2, body: unknown) =>
   adminResponse(200, body, event.requestContext?.requestId);
@@ -148,6 +148,7 @@ export function createAdminRoutes({
         override: { kind: 'boolean' },
         accept: { kind: 'ids', maxItems: 20 },
         exception: { kind: 'exception' },
+        expectedEntryId: { kind: 'nullableId' },
       });
       return ok(
         event,
@@ -159,6 +160,7 @@ export function createAdminRoutes({
             ...(body.override !== undefined && { override: body.override }),
             ...(body.accept !== undefined && { accept: body.accept }),
             ...(body.exception !== undefined && { exception: body.exception }),
+            ...(body.expectedEntryId !== undefined && { expectedEntryId: body.expectedEntryId }),
           },
           commandOf(body),
         ),
@@ -208,7 +210,7 @@ export function createAdminRoutes({
     'PUT /bank': async (event) => {
       const body = readBody(event, {
         ...COMMAND_FIELDS,
-        entryIds: { kind: 'ids', maxItems: BANK_MAX, required: true },
+        entryIds: { kind: 'ids', maxItems: BANK_SIZE, required: true },
       });
       if (!bank) throw notImplemented('The reserve bank');
       return ok(event, await bank.setBank(body.entryIds, commandOf(body)));
