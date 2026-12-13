@@ -129,6 +129,7 @@ export function createContingency({
     step: 2 | 3,
     causes: string[],
     dryRun: boolean,
+    dayVersion: number,
   ): Promise<'ok' | 'rejected' | 'conflict'> {
     const options = {
       replace: current !== undefined,
@@ -144,11 +145,16 @@ export function createContingency({
     }
     if (dryRun) return 'ok';
     try {
-      await service.assign(date, candidate, options, {
+      const outcome = await service.assign(date, candidate, options, {
         actor: 'system',
         reason,
-        requestId: requestIdOf(date, current, candidate, causes),
+        requestId: requestIdOf(date, current, candidate, causes, dayVersion),
       });
+      // Una orden repetida devuelve lo guardado: solo vale si la fecha sigue con la candidata.
+      if (outcome.replayed) {
+        const day = (await store.get('DAY', date))?.data as { entryId?: string } | undefined;
+        if (day?.entryId !== candidate) return 'conflict';
+      }
       return 'ok';
     } catch (error) {
       // Algo cambió entre la prueba y la escritura: el próximo tick vuelve a evaluar.
@@ -186,21 +192,23 @@ export function createContingency({
     }
 
     const current = assessment.entryId;
+    // La versión de la fecha distingue un incidente nuevo de la repetición del mismo.
+    const dayVersion = (await store.get('DAY', date))?.version ?? 0;
     const tried = new Set<string>(current ? [current] : []);
     for (const id of await bankIds()) {
       if (tried.has(id)) continue;
       tried.add(id);
       if (!(await usable(await entryOf(id), date))) continue;
-      const result = await tryAssign(date, id, current, 2, causes, dryRun);
+      const result = await tryAssign(date, id, current, 2, causes, dryRun, dayVersion);
       if (result === 'conflict') return { ...base, action: 'none', reason: 'conflicto', causes };
       if (result === 'ok') {
-        return replaced(base, 2, current, id, causes);
+        return replaced(base, 2, current, id, causes, dayVersion);
       }
     }
     for (const entry of await catalogCandidates(date, tried)) {
-      const result = await tryAssign(date, entry.id, current, 3, causes, dryRun);
+      const result = await tryAssign(date, entry.id, current, 3, causes, dryRun, dayVersion);
       if (result === 'conflict') return { ...base, action: 'none', reason: 'conflicto', causes };
-      if (result === 'ok') return replaced(base, 3, current, entry.id, causes);
+      if (result === 'ok') return replaced(base, 3, current, entry.id, causes, dayVersion);
     }
     return { ...base, action: 'none', step: 4, reason: 'sin-alternativa', causes };
   }
@@ -211,6 +219,7 @@ export function createContingency({
     from: string | undefined,
     to: string,
     causes: string[],
+    dayVersion: number,
   ): ContingencyOutcome {
     return {
       ...base,
@@ -220,7 +229,7 @@ export function createContingency({
       ...(from && { from }),
       to,
       causes,
-      requestId: requestIdOf(base.date, from, to, causes),
+      requestId: requestIdOf(base.date, from, to, causes, dayVersion),
     };
   }
 
@@ -253,8 +262,21 @@ function daysBetween(a: IsoDate, b: IsoDate) {
   return (Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000;
 }
 
-/** Mismo hecho, misma orden: repetir el reemplazo devuelve el resultado guardado. */
-function requestIdOf(date: IsoDate, from: string | undefined, to: string, causes: string[]) {
-  const hash = createHash('sha256').update(causes.join('|')).digest('hex').slice(0, 8);
-  return `cont_${date}_${from ?? 'gap'}_${to}_${hash}`;
+/**
+ * Mismo hecho, misma orden: repetir el reemplazo sobre la misma versión de la fecha devuelve
+ * el resultado guardado. Si la fecha cambió después (Mati la reasignó y el problema volvió),
+ * la versión es otra y la orden también, así que no se confunde con el incidente anterior.
+ */
+function requestIdOf(
+  date: IsoDate,
+  from: string | undefined,
+  to: string,
+  causes: string[],
+  dayVersion: number,
+) {
+  const hash = createHash('sha256')
+    .update([from ?? 'gap', to, causes.join('|'), String(dayVersion)].join('\n'))
+    .digest('base64url')
+    .slice(0, 22);
+  return `cont_${date}_${hash}`;
 }

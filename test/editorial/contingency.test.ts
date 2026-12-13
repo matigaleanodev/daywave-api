@@ -212,6 +212,24 @@ describe('contingencia editorial', () => {
     });
   });
 
+  it('el mismo problema que vuelve después de una reasignación se resuelve de nuevo', async () => {
+    const w = await setup(2);
+    await w.service.assign(FIRM, w.ids[0]!);
+    await setBank(w.store, [w.ids[1]!]);
+    w.clock.now = AFTER_CLOSE;
+    await setAvailability(w.store, 'rec_1', 'unavailable');
+    expect(await w.contingency.resolve(FIRM)).toMatchObject({ action: 'replaced', to: w.ids[1] });
+    // La pista vuelve, Mati la repone en la fecha y la reserva vuelve al banco.
+    await setAvailability(w.store, 'rec_1', 'ok');
+    await w.service.assign(FIRM, w.ids[0]!, { replace: true });
+    await setBank(w.store, [w.ids[1]!]);
+    expect((await dayOf(w.store, FIRM))?.entryId).toBe(w.ids[0]);
+    // Se vuelve a caer: es un incidente nuevo, no la repetición del anterior.
+    await setAvailability(w.store, 'rec_1', 'unavailable');
+    expect(await w.contingency.resolve(FIRM)).toMatchObject({ action: 'replaced', to: w.ids[1] });
+    expect((await dayOf(w.store, FIRM))?.entryId).toBe(w.ids[1]);
+  });
+
   it('una reserva con la pista no disponible no se usa', async () => {
     const w = await setup(3);
     await w.service.assign(FIRM, w.ids[0]!);
