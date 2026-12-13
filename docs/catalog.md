@@ -45,6 +45,18 @@ It works only locally: a file under `.tmp/catalog/` or DynamoDB Local (`--dynamo
 
 Sources are queried at one request per second, with bounded retries and a disk cache, so an interrupted import can be resumed. If a provider answers with a block, it is not retried.
 
+## Protected API
+
+The admin API (IAM) writes the canonical catalog with the same rules as the local CLI. Every write takes `requestId` and `reason` and supports `dryRun`; it is recorded in the editorial history with the authenticated principal, in the same transaction as the change, and repeating it returns the recorded result.
+
+| Route                     | Input                                                                                          | Result                                                                                                                                                   |
+| ------------------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /works`             | `title`, `artist` and optionally `album`, `year`, `recordingMbid`, `reference`                 | `201` with the work; `202` when a source did not answer (provisional identity). `409 ALREADY_EXISTS` when the work already exists                        |
+| `PATCH /works/{id}`       | `field` (`title`, `album`, `year`, `genre`, `work-mbid`), `value`, `source`, `expectedVersion` | Corrected work; the correction overrides the sources                                                                                                     |
+| `POST /works/{id}/enrich` | `expectedVersion`                                                                              | `outcome`, `changes`, work and failed sources. If MusicBrainz cannot identify the artist or recording, `502 PROVIDER_UNAVAILABLE` and nothing is written |
+
+Enrichment queries only MusicBrainz, ListenBrainz (no token) and Wikidata, with a per-request time budget, up to 300 recordings per search and outside the transaction; if the work changed meanwhile, `409 VERSION_CONFLICT`. It never approves songs or changes assignments, pins, vetoes, visible editions or manual corrections; the work's future dates are reprojected in the same command. Merges stay in the local CLI. From the signed CLI: `editorial.ts work-add`, `work-correct` and `work-enrich`.
+
 ## Current limitations
 
 The Spotify link provider does not pace or budget requests; it only stops calling after a quota limit within one process and does not share that block across processes. It is not ready for production use, and repeated full imports with shared credentials should be avoided.

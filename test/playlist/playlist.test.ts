@@ -118,6 +118,8 @@ describe('syncPlaylists', () => {
         added: ['2027-01-01', '2027-01-02', '2027-01-03'],
         adopted: [],
         external: 0,
+        relinked: [],
+        keptPrevious: [],
       },
     ]);
     expect(lists.get('id-Daywave 2027')).toEqual([spotifyId(1), spotifyId(2), spotifyId(3)]);

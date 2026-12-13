@@ -50,8 +50,42 @@ node scripts/editorial.ts x-next --local [--from=F] [--count=10] [--json]
 - A valid note has 40 to 500 characters, one paragraph, no quotes, hashtags, links, emojis or trailing ellipsis, and is neither the English site note nor a cut of it.
 - The approval covers the text, the catalog data of the post, the site notes and the date: if any of them changes, it becomes stale and the post goes back to pending.
 - `x-next` lists one post per day starting tomorrow in `America/Argentina/Buenos_Aires`, also future dates, without changing what the public API shows. Each post is `approved`, `pending`, `invalid` (note problems or over 280, shown in full with its weight) or `incomplete` (no edition, no note or missing data). It is ready to schedule only if approved and its edition can be projected; otherwise it says what is missing (for example `sin-enlace-de-spotify`).
-- Protected and provisional dates are not told apart yet: that comes with the weekly close.
+- Each post says whether its date is `visible`, `protected` (closed week) or `provisional`.
 - `load --x-notes=notes.json` loads `{ "notes": { "YYYY-MM-DD": { "text": "...", "approved": false } } }` as a separate step that never blocks the date. It does not overwrite a different note already stored and only approves what the file marks as `approved`, on a note that was never approved: a stale approval is reported for Mati to review and approve by hand, never renewed from the file.
+
+## Weekly operation
+
+An hourly tick (`src/editorial/tick.ts`, Lambda `tracks365-api-editorial`) runs five steps in a fixed order: close, revalidate, availability, contingency and bank. It writes nothing while `CONFIG/editorial-model` is missing (initial load not done) or while `tick enable` has not been run; a lock prevents two ticks at once, and a step that fails raises a critical alert while the others go on. Steps that depend on a failed or skipped step are skipped too.
+
+```bash
+node scripts/editorial.ts tick status
+node scripts/editorial.ts tick enable --reason=M --write     # also needs the Scheduler enabled
+node scripts/editorial.ts alerts [--status=open|resolved|all]
+node scripts/editorial.ts bank [show] | bank set <e1,e2,...> --reason=M --write | bank refresh
+node scripts/editorial.ts availability                         # read-only, does not call Spotify
+```
+
+- **Weekly close.** By default on Saturday at 20:00 `America/Argentina/Buenos_Aires` (stored in `CONFIG/editorial`); it protects the next Monday to Sunday and is recorded once. A schedule that would close after the Monday becomes visible somewhere (Sunday 10:00 UTC, with a two-hour margin) is rejected. Changing it never removes protection already given.
+- **Revalidation.** Each tick reviews the next 30 dates with the same rules as an assignment and keeps one alert per problem: gaps, compromised pinned dates and reviews that are due. It never reschedules.
+- **Contingency.** Only on protected dates not yet visible: the scheduled edition if still valid, then the bank in order, then an approved catalog entry (greatest artist separation, oldest approval, id), otherwise nothing is published and an alert is raised. It never approves anything, never touches pinned or visible dates and never replaces an edition pending review or with missing pieces. An `unknown` availability never replaces anything.
+- **Reserve bank.** Up to seven approved, undated, eligible entries in `BANK/current`; their order is the priority. The tick removes what stopped being eligible and refills from the oldest approvals; `bank set` (Mati only) fixes the order.
+- **Spotify availability.** Assigned dates are checked 72 and 24 hours before they become visible in UTC+14. `unavailable` needs two negatives at least one hour apart; timeouts and server errors are inconclusive, and a 429 while requesting a token or checking a track stops the batch, including with `Retry-After: 0`. A shared block retains the full wait and can only be extended. The budget counts token and track requests, checks time before each call, and defers checks that do not fit. Retries happen in later checks. Each verdict applies only to the track observed. Confirmed unavailability withdraws the future projection in the same transaction and preserves the assignment and published history.
+- **Alerts.** Contingency commits the replacement and its contingency and X change alerts in one transaction. The tick claims pending alerts with version checks and an expiry, records attempts, and distinguishes retryable and permanent failures. Standard SNS can duplicate delivery if it accepts a message and the acknowledgment is lost. Alerts contain dates, IDs and codes.
+- **Technical retries.** Scheduler retries delivery once with a maximum age of 15 minutes. The editorial Lambda async queue expires events after 15 minutes and does not retry function errors. A failed step that can record and process its alert remains in the tick report. A failure without that fallback reaches the Lambda technical alarm. The next tick picks up pending work.
+
+## Protected admin API
+
+A separate HTTP API (`365-tracks-admin-api`) exposes the editorial queue, the [catalog](catalog.md#protected-api) and its links, calendar, reserve bank and X preparation under `/api/admin/...` with IAM (SigV4), no CORS and low throttling. `GET /api/admin/x/next` lists the next ten posts with the protection for each date.
+
+Writes take `requestId` and support `dryRun`. Decisions require `reason`. To edit a day, pass `expectedVersion` from the calendar or decision (0 for a day that does not yet exist). Moving an entry between days also requires `expectedSource: { date, version }` for its source day. To record a Spotify link that the operator has verified, pass the recording ID, the work version and `expectedLinkVersion` from the work detail (0 when no link exists). The API validates and records the reference in DynamoDB. Entry and X note changes use `expectedRevision` and `expectedXRevision` respectively. To set the bank, use its `expectedVersion` from `GET /bank`. A different version returns `409 VERSION_CONFLICT`. Changing a closed date requires explicit `override` and a reason. Repeating the same authenticated command returns the recorded result and its event ID.
+
+Responses use `{ data, evaluation, eventId }`. `eventId` is null for reads, dry runs and commands that produce no event. Handler errors use `{ error: { code, message, requestId } }` and include `evaluation` where applicable. Reads and dry runs are available before initial load (effective writes return `409 EDITORIAL_MODEL_INACTIVE`).
+
+For API operations, run `AWS_PROFILE=<profile> ADMIN_API_URL=<AdminApiUrl> node scripts/editorial.ts`. The `scripts/x-posts.ts` CLI offers `text --date=DATE`, `next --count=10` and `note <entry>` with the same profile and URL. Writes run as dry runs by default and require `--write` to commit. Use `--local` for in-memory testing or a local DynamoDB endpoint for integration rehearsal. Initial load, rollback and operational controls keep their separate tooling profile.
+
+## Playlist link corrections
+
+When an eligible date changes its Spotify link, sync adds the current track if it is missing. It preserves previous occurrences whose provenance cannot be verified and records them for manual review. A URI identifies a track, and a position only identifies an item in a particular playlist revision. Later runs keep reporting the same outstanding item until it disappears, without trying to delete it.
 
 ## Operational limits
 
@@ -59,5 +93,5 @@ node scripts/editorial.ts x-next --local [--from=F] [--count=10] [--json]
 - The main path loads editions straight into this model. Dates loaded outside it (the fallback load with `load-track`) block assignments in their year, and there is no adoption command yet: that fallback cannot move to this model until `editorial adopt` is built.
 - A veto that reaches more than 8 scheduled dates is saved first and withdraws them one by one; if that is interrupted, run `revalidate`.
 - A work with editorial references cannot be merged away.
-- Deploy the new application before the first assignment on a deployed table: older code writes without checking the block.
+- Deploy the new application and disable table writes for identities used by historical executables before the first editorial write. Older code can write without checking the marker. Use a separate identity for the updated editorial loader.
 - Deploy the foundation (IAM) before the application: track creation needs `dynamodb:ConditionCheckItem`.

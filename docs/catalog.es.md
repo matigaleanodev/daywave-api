@@ -45,6 +45,18 @@ Solo trabaja en local: un archivo en `.tmp/catalog/` o DynamoDB Local (`--dynamo
 
 Las fuentes se consultan de a un pedido por segundo, con reintentos acotados y caché en disco, así que una importación interrumpida se puede reanudar. Si un proveedor responde con un bloqueo, no se insiste.
 
+## API protegida
+
+La API admin (IAM) escribe el catálogo canónico con las mismas reglas que la CLI local. Cada escritura lleva `requestId`, `reason` y admite `dryRun`; queda en el historial editorial con el principal autenticado, en la misma transacción que el cambio, y repetirla devuelve el resultado guardado.
+
+| Ruta                      | Entrada                                                                                        | Resultado                                                                                                                                |
+| ------------------------- | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /works`             | `title`, `artist` y opcionalmente `album`, `year`, `recordingMbid`, `reference`                | `201` con la obra; `202` si alguna fuente no respondió (identidad provisional). `409 ALREADY_EXISTS` si la obra ya existe                |
+| `PATCH /works/{id}`       | `field` (`title`, `album`, `year`, `genre`, `work-mbid`), `value`, `source`, `expectedVersion` | Obra corregida; la corrección manda sobre las fuentes                                                                                    |
+| `POST /works/{id}/enrich` | `expectedVersion`                                                                              | `outcome`, `changes`, obra y fuentes fallidas. Si MusicBrainz no identifica artista o grabación, `502 PROVIDER_UNAVAILABLE` sin escribir |
+
+El enriquecimiento consulta solo MusicBrainz, ListenBrainz (sin token) y Wikidata, con un presupuesto de tiempo por pedido, hasta 300 grabaciones por búsqueda y fuera de la transacción; si la obra cambió mientras tanto, `409 VERSION_CONFLICT`. No aprueba canciones ni cambia asignaciones, fijaciones, vetos, ediciones visibles o correcciones manuales; las fechas futuras de la obra se reproyectan en la misma orden. Las fusiones siguen en la CLI local. Desde la CLI firmada: `editorial.ts work-add`, `work-correct` y `work-enrich`.
+
 ## Límites actuales
 
 El enlace con Spotify no regula el ritmo ni el presupuesto de pedidos, solo deja de llamar tras un límite de cuota dentro de un mismo proceso, y no comparte ese bloqueo entre procesos. No está listo para uso productivo, y no conviene correr importaciones completas repetidas con credenciales compartidas.

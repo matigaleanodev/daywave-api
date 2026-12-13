@@ -7,12 +7,16 @@ import { lock, readJson, writeJson, writeText } from './local-store.ts';
 import { renderReport, type ImportRun } from './report.ts';
 import type { CatalogRepository } from './repository.ts';
 import { createResolver, type Sources } from './resolve.ts';
-import { CatalogInputError, createCatalogService, type CorrectableField } from './service.ts';
+import {
+  CatalogInputError,
+  createCatalogService,
+  enrichmentInput,
+  type CorrectableField,
+} from './service.ts';
 import { createSourceHttp } from './sources/http.ts';
 import { createListenBrainz } from './sources/listenbrainz.ts';
 import { createMusicBrainz } from './sources/musicbrainz.ts';
 import { createWikidata } from './sources/wikidata.ts';
-import type { Sourced } from './types.ts';
 import type { LinkProvider } from '../links/link-provider.ts';
 
 export const CATALOG_COMMANDS = ['show', 'add', 'enrich', 'correct', 'import'];
@@ -199,25 +203,7 @@ async function execute(argv: string[], dependencies: CliDependencies): Promise<n
     const work = argument ? await service.currentWork(argument) : null;
     if (!work) throw new CatalogInputError('Obra no encontrada');
     const artist = await repository.getArtist(work.artistIds[0]!);
-    const recording = work.recordings.find((r) => r.id === work.preferredRecordingId)!;
-    const editorial = (data: Sourced<unknown> | undefined) =>
-      data?.source === 'editorial' ? data : undefined;
-    const album = editorial(recording.album);
-    const year = editorial(recording.year);
-    const approved = recording.mbid?.source === 'editorial' ? recording.mbid : undefined;
-    const { draft, failures } = await resolver({ fresh: true })({
-      title: work.title.value,
-      artist: artist?.name.value ?? work.credit.value,
-      editorial: {
-        album: album?.value as string | undefined,
-        albumReference: album?.reference,
-        year: year?.value as number | undefined,
-        yearReference: year?.reference,
-        recordingMbid: approved?.value,
-        reference: work.title.reference,
-      },
-      known: { artistMbid: artist?.mbid?.value, recordingMbid: recording.mbid?.value },
-    });
+    const { draft, failures } = await resolver({ fresh: true })(enrichmentInput(work, artist));
     const result = await service.save(draft, { failed: failures.map((f) => f.source) });
     await persist();
     log(JSON.stringify({ outcome: result.outcome, cases: result.work.cases, failures }, null, 2));

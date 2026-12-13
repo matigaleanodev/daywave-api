@@ -3,8 +3,13 @@ import { Match, Template } from 'aws-cdk-lib/assertions';
 import { Code } from 'aws-cdk-lib/aws-lambda';
 import { describe, expect, it } from 'vitest';
 import type { StackConfig } from '../../infra/config.ts';
+import { ADMIN_ROUTE_KEYS } from '../../src/admin/route-table.ts';
 import {
+  ADMIN_API_NAME,
+  ALARM_PREFIX,
+  ALERTS_TOPIC_NAME,
   API_NAME,
+  EDITORIAL_SCHEDULE_NAME,
   FUNCTIONS,
   PLAYLIST_SCHEDULE_NAME,
   roleArn,
@@ -22,6 +27,7 @@ const baseConfig: StackConfig = {
   playlistSyncTime: { hour: 12, minute: 30 },
   playlistScheduleEnabled: false,
   xPostScheduleEnabled: false,
+  editorialScheduleEnabled: false,
 };
 
 function synth(config: StackConfig = baseConfig): Template {
@@ -33,26 +39,40 @@ function synth(config: StackConfig = baseConfig): Template {
       generateDailyTrack: Code.fromInline('x'),
       syncPlaylist: Code.fromInline('x'),
       xPost: Code.fromInline('x'),
+      admin: Code.fromInline('x'),
+      editorial: Code.fromInline('x'),
     },
   });
   return Template.fromStack(stack);
 }
 
+interface RouteProps {
+  RouteKey: string;
+  AuthorizationType: string;
+  ApiId: { Ref: string };
+}
+
+function routesOf(template: Template, apiLogicalPrefix: string): RouteProps[] {
+  return Object.values(template.findResources('AWS::ApiGatewayV2::Route'))
+    .map((route) => route.Properties as RouteProps)
+    .filter((route) => route.ApiId.Ref.startsWith(apiLogicalPrefix));
+}
+
 describe('Tracks365ApiStack', () => {
-  it('crea la API con el nombre que la política IAM de CloudFormation permite', () => {
+  it('crea las APIs con los nombres que la política IAM de CloudFormation permite', () => {
     const apiNames = Object.values(synth().findResources('AWS::ApiGatewayV2::Api')).map(
       (resource) => (resource.Properties as { Name: string }).Name,
     );
     const allowed = rolePolicies().cloudformation.flatMap((statement) => {
-      const condition = (statement as { Condition?: { StringEquals?: Record<string, string> } })
-        .Condition;
+      const condition = (
+        statement as { Condition?: { StringEquals?: Record<string, string | string[]> } }
+      ).Condition;
       const name = condition?.StringEquals?.['apigateway:Request/ApiName'];
-      return name ? [name] : [];
+      return name ? [name].flat() : [];
     });
 
-    expect(allowed).toHaveLength(1);
-    expect(apiNames).toEqual(allowed);
-    expect(apiNames).toEqual([API_NAME]);
+    expect(allowed.sort()).toEqual([ADMIN_API_NAME, API_NAME].sort());
+    expect(apiNames.sort()).toEqual(allowed);
   });
 
   it('define la tabla con clave por fecha, on-demand, PITR y retención', () => {
@@ -70,25 +90,145 @@ describe('Tracks365ApiStack', () => {
     });
   });
 
-  it('crea cuatro Lambdas ARM64 con Node.js 24', () => {
+  it('crea seis Lambdas ARM64 con Node.js 24', () => {
     const template = synth();
-    template.resourceCountIs('AWS::Lambda::Function', 4);
+    template.resourceCountIs('AWS::Lambda::Function', 6);
     template.allResourcesProperties('AWS::Lambda::Function', {
       Runtime: 'nodejs24.x',
       Architectures: ['arm64'],
     });
   });
 
-  it('expone solo las tres rutas GET, sin comodines', () => {
-    const template = synth();
-    const routes = template.findResources('AWS::ApiGatewayV2::Route');
-    const keys = Object.values(routes)
-      .map((route) => route.Properties.RouteKey)
-      .sort();
+  it('expone en la API pública solo las tres rutas GET, sin comodines', () => {
+    const routes = routesOf(synth(), 'HttpApi');
+    const keys = routes.map((route) => route.RouteKey).sort();
     expect(keys).toEqual(['GET /api/tracks', 'GET /api/tracks/today', 'GET /api/tracks/{date}']);
-    for (const route of Object.values(routes)) {
-      expect(route.Properties.AuthorizationType).toBe('NONE');
+    for (const route of routes) {
+      expect(route.AuthorizationType).toBe('NONE');
     }
+  });
+
+  it('la API protegida declara exactamente sus rutas, todas con IAM, sin CORS ni comodines', () => {
+    const template = synth();
+    const routes = routesOf(template, 'AdminHttpApi');
+    expect(routes.map((route) => route.RouteKey).sort()).toEqual([...ADMIN_ROUTE_KEYS].sort());
+    for (const route of routes) {
+      expect(route.AuthorizationType).toBe('AWS_IAM');
+      expect(route.RouteKey).toMatch(/^(GET|POST|PUT|PATCH|DELETE) \/api\/admin\//);
+      expect(route.RouteKey).not.toMatch(/proxy|\$default|ANY/);
+    }
+    template.hasResourceProperties('AWS::ApiGatewayV2::Api', {
+      Name: ADMIN_API_NAME,
+      CorsConfiguration: Match.absent(),
+    });
+    // Aun con orígenes configurados, el CORS solo es de la pública.
+    template.hasResourceProperties('AWS::ApiGatewayV2::Stage', {
+      ApiId: { Ref: Match.stringLikeRegexp('^AdminHttpApi') },
+      DefaultRouteSettings: { ThrottlingRateLimit: 2, ThrottlingBurstLimit: 5 },
+    });
+  });
+
+  it('la Lambda admin y la editorial usan sus roles, separados de la pública', () => {
+    const template = synth();
+    template.hasResourceProperties('AWS::Lambda::Function', {
+      FunctionName: FUNCTIONS.admin,
+      Role: roleArn('admin'),
+      Timeout: 25,
+      Environment: Match.objectLike({
+        Variables: Match.objectLike({
+          DAYWAVE_CONTACT: 'https://github.com/matigaleanodev/daywave-api',
+        }),
+      }),
+    });
+    template.hasResourceProperties('AWS::Lambda::Function', {
+      FunctionName: FUNCTIONS.editorial,
+      Role: roleArn('editorial'),
+      Timeout: 300,
+      Environment: Match.objectLike({
+        Variables: Match.objectLike({
+          SSM_PARAMETER_PREFIX: SSM_PREFIX,
+          ALERTS_TOPIC_ARN: Match.anyValue(),
+        }),
+      }),
+    });
+    template.hasResourceProperties('AWS::SNS::Topic', { TopicName: ALERTS_TOPIC_NAME });
+    template.resourceCountIs('AWS::SNS::Subscription', 0);
+  });
+
+  it('limita la cola asíncrona de la Lambda editorial, aparte de la entrega del Scheduler', () => {
+    const template = synth();
+    template.resourceCountIs('AWS::Lambda::EventInvokeConfig', 1);
+    template.hasResourceProperties('AWS::Lambda::EventInvokeConfig', {
+      FunctionName: {
+        Ref: template.getResourceId('AWS::Lambda::Function', {
+          Properties: { FunctionName: FUNCTIONS.editorial },
+        }),
+      },
+      Qualifier: '$LATEST',
+      MaximumRetryAttempts: 0,
+      MaximumEventAgeInSeconds: 900,
+    });
+    template.hasResourceProperties('AWS::Scheduler::Schedule', {
+      Name: EDITORIAL_SCHEDULE_NAME,
+      Target: Match.objectLike({
+        RetryPolicy: { MaximumRetryAttempts: 1, MaximumEventAgeInSeconds: 900 },
+      }),
+    });
+  });
+
+  it('el tick editorial es horario y queda DISABLED salvo autorización', () => {
+    synth().hasResourceProperties('AWS::Scheduler::Schedule', {
+      Name: EDITORIAL_SCHEDULE_NAME,
+      ScheduleExpression: 'cron(0 * * * ? *)',
+      ScheduleExpressionTimezone: 'UTC',
+      State: 'DISABLED',
+      Target: Match.objectLike({ RoleArn: roleArn('scheduler') }),
+    });
+    synth({ ...baseConfig, editorialScheduleEnabled: true }).hasResourceProperties(
+      'AWS::Scheduler::Schedule',
+      { Name: EDITORIAL_SCHEDULE_NAME, State: 'ENABLED' },
+    );
+    synth({
+      ...baseConfig,
+      scheduleEnabled: true,
+      playlistScheduleEnabled: true,
+      xPostScheduleEnabled: true,
+    }).hasResourceProperties('AWS::Scheduler::Schedule', {
+      Name: EDITORIAL_SCHEDULE_NAME,
+      State: 'DISABLED',
+    });
+  });
+
+  it('alarma de errores por cada proceso programado, al tópico de avisos y sin IAM', () => {
+    const template = synth();
+    const alarms = Object.values(template.findResources('AWS::CloudWatch::Alarm')).map(
+      (alarm) => alarm.Properties as Record<string, unknown>,
+    );
+    expect(alarms.map((a) => a.AlarmName).sort()).toEqual(
+      [FUNCTIONS.editorial, FUNCTIONS.generate, FUNCTIONS.playlist, FUNCTIONS.xpost]
+        .map((name) => `${name}-errors`)
+        .sort(),
+    );
+    const topic = Object.keys(template.findResources('AWS::SNS::Topic'));
+    expect(topic).toHaveLength(1);
+    for (const alarm of alarms) {
+      expect(String(alarm.AlarmName).startsWith(ALARM_PREFIX)).toBe(true);
+      expect(alarm).toMatchObject({
+        MetricName: 'Errors',
+        Namespace: 'AWS/Lambda',
+        Statistic: 'Sum',
+        Period: 300,
+        Threshold: 1,
+        EvaluationPeriods: 1,
+        ComparisonOperator: 'GreaterThanOrEqualToThreshold',
+        TreatMissingData: 'notBreaching',
+        AlarmActions: [{ Ref: topic[0] }],
+      });
+      expect(alarm.OKActions).toBeUndefined();
+    }
+    // La acción de SNS no agrega una política al tópico ni otro IAM.
+    template.resourceCountIs('AWS::SNS::TopicPolicy', 0);
+    template.resourceCountIs('AWS::SNS::Subscription', 0);
   });
 
   it('configura CORS desde la configuración y lo omite si está vacía', () => {
@@ -123,7 +263,7 @@ describe('Tracks365ApiStack', () => {
 
   it('programa la playlist a las 12:30 UTC, deshabilitada por defecto y separada de la reposición', () => {
     const template = synth();
-    template.resourceCountIs('AWS::Scheduler::Schedule', 3);
+    template.resourceCountIs('AWS::Scheduler::Schedule', 4);
     template.hasResourceProperties('AWS::Scheduler::Schedule', {
       Name: PLAYLIST_SCHEDULE_NAME,
       ScheduleExpression: 'cron(30 12 * * ? *)',
@@ -216,7 +356,9 @@ describe('Tracks365ApiStack', () => {
       (fn) => fn.Properties.Role,
     );
     expect(roles.sort()).toEqual(
-      [roleArn('generate'), roleArn('http'), roleArn('playlist'), roleArn('xpost')].sort(),
+      (['admin', 'editorial', 'generate', 'http', 'playlist', 'xpost'] as const)
+        .map(roleArn)
+        .sort(),
     );
     template.hasResourceProperties('AWS::Scheduler::Schedule', {
       Name: SCHEDULE_NAME,
@@ -230,14 +372,12 @@ describe('Tracks365ApiStack', () => {
     const names = Object.values(template.findResources('AWS::Lambda::Function'))
       .map((fn) => fn.Properties.FunctionName)
       .sort();
-    expect(names).toEqual(
-      [FUNCTIONS.generate, FUNCTIONS.http, FUNCTIONS.playlist, FUNCTIONS.xpost].sort(),
-    );
+    expect(names).toEqual(Object.values(FUNCTIONS).sort());
     const groups = Object.values(template.findResources('AWS::Logs::LogGroup'))
       .map((group) => group.Properties.LogGroupName)
       .sort();
     expect(groups).toEqual(
-      [FUNCTIONS.generate, FUNCTIONS.http, FUNCTIONS.playlist, FUNCTIONS.xpost]
+      Object.values(FUNCTIONS)
         .map((n) => `/aws/lambda/${n}`)
         .sort(),
     );

@@ -51,6 +51,25 @@ describe('generateDailyTrack', () => {
     expect(await repository.getByDate('2027-01-01')).toEqual(result.track);
   });
 
+  it('con el modelo editorial activo no consulta selección ni Spotify ni escribe (retiro legacy)', async () => {
+    const { dependencies, selector, spotify } = setup();
+    const blocked = new Error('legacy writes disabled');
+    class GuardedRepository extends InMemoryTrackRepository {
+      assertWritable(): Promise<void> {
+        return Promise.reject(blocked);
+      }
+    }
+    const guarded = new GuardedRepository();
+
+    await expect(
+      generateDailyTrack({ ...dependencies, repository: guarded }, '2027-01-01'),
+    ).rejects.toBe(blocked);
+
+    expect(selector.select).not.toHaveBeenCalled();
+    expect(spotify.getTrack).not.toHaveBeenCalled();
+    expect(await guarded.getByDate('2027-01-01')).toBeNull();
+  });
+
   it('es idempotente: la segunda ejecución no vuelve a seleccionar ni a consultar Spotify', async () => {
     const { dependencies, selector, spotify } = setup();
 

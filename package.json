@@ -30,9 +30,12 @@
   },
   "devDependencies": {
     "@aws-sdk/client-dynamodb": "3.1175.0",
+    "@aws-sdk/client-sns": "3.1175.0",
     "@aws-sdk/client-ssm": "3.1175.0",
+    "@aws-sdk/credential-provider-ini": "3.973.31",
     "@aws-sdk/lib-dynamodb": "3.1175.0",
     "@eslint/js": "10.0.1",
+    "@smithy/signature-v4": "5.7.5",
     "@types/aws-lambda": "8.10.164",
     "@types/node": "24.19.2",
     "aws-cdk": "2.1149.0",

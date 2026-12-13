@@ -7,10 +7,26 @@ export interface PlaylistRecord {
   createdAt: string;
 }
 
+/**
+ * Cómo llegó a la playlist el ID registrado: `added` si lo agregó Daywave en una escritura
+ * confirmada; `adopted` si ya estaba cuando se registró (pudo ponerlo una persona o una escritura
+ * de Daywave sin confirmar). Ausente en los registros anteriores a este campo: origen desconocido.
+ */
+export type SyncedOrigin = 'added' | 'adopted';
+
+/** Un ID anterior de la fecha que sigue en la playlist y no se quitó solo (ver `syncPlaylists`). */
+export interface SyncedLeftover {
+  spotifyTrackId: string;
+  origin?: SyncedOrigin;
+}
+
 export interface SyncedEntry {
   date: IsoDate;
   spotifyTrackId: string;
   syncedAt: string;
+  origin?: SyncedOrigin;
+  /** IDs anteriores pendientes de revisión manual; ausente si no hay ninguno. */
+  leftovers?: SyncedLeftover[];
 }
 
 /**

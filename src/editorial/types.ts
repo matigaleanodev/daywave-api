@@ -29,6 +29,7 @@ export interface SelectionApproval {
   fingerprint: string;
   at: string;
   actor: Actor;
+  principal?: string;
   reason: string;
   acceptedReviews: string[];
   rulesVersion: string;
@@ -40,6 +41,7 @@ export interface NotesApproval {
   hash: string;
   at: string;
   actor: Actor;
+  principal?: string;
 }
 
 /** Nota en inglés para X: pieza propia, no un recorte de la nota web. */
@@ -49,6 +51,7 @@ export interface XNote {
   revision: number;
   updatedAt: string;
   actor: Actor;
+  principal?: string;
 }
 
 export interface XNoteApproval {
@@ -57,6 +60,7 @@ export interface XNoteApproval {
   hash: string;
   at: string;
   actor: Actor;
+  principal?: string;
 }
 
 /** Propuesta editorial. Puede existir sin aprobación y sin fecha. */
@@ -126,12 +130,23 @@ export type EventAction =
   | 'published'
   | 'withdrawn'
   | 'x-noted'
-  | 'x-approved';
+  | 'x-approved'
+  | 'close-configured'
+  | 'closed'
+  | 'bank-set'
+  | 'bank-added'
+  | 'bank-removed'
+  | 'availability-checked'
+  | 'work-created'
+  | 'work-corrected'
+  | 'work-enriched';
 
 export interface EditorialEvent {
   id: string;
   at: string;
   actor: Actor;
+  /** Principal IAM autenticado si la orden ingresó por la API. */
+  principal?: string;
   action: EventAction;
   requestId: string;
   date?: IsoDate;

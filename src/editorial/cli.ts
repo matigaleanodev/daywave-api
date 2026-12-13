@@ -13,7 +13,22 @@ import { createEditorialService, EditorialError, type Command, type Outcome } fr
 import { InMemoryEditorialStore, type EditorialStore, type Item } from './store.ts';
 import type { EditorialException, Evaluation, Notes } from './types.ts';
 import { X_POST_MAX_WEIGHT } from '../x-posts/post-text.ts';
+import { ALERTS_USAGE, runOperationsCommand } from './alerts-cli.ts';
 import type { XPostView } from './x-note.ts';
+import {
+  withProtection,
+  type ProtectionView,
+  type ScheduledXPost,
+  type XSchedule,
+} from './x-schedule.ts';
+import { availabilityReport, BANK_CLI_USAGE, runBankCommand } from './bank-cli.ts';
+import { createProtectionReader } from './weekly-close.ts';
+import {
+  editorialRequest,
+  usesEditorialApi,
+  type AdminTransport,
+} from '../admin/editorial-requests.ts';
+import { AdminRequestError } from '../admin/signed-client.ts';
 
 export const EDITORIAL_USAGE = `Uso: node scripts/editorial.ts <orden>
   propose --work=W [--recording=R] [--notes-es=T] [--notes-en=T] [--rationale=T] [--date-bound=F]
@@ -21,22 +36,31 @@ export const EDITORIAL_USAGE = `Uso: node scripts/editorial.ts <orden>
   approve <entrada> [--accept=codigo,codigo]
   reject <entrada> --reason=M
   assign <fecha> <entrada>   | replace <fecha> <entrada>
-      [--override] [--accept=...] [--exception=E-1|E-2|E-3 --exception-reason=M --evidence=E]
+      [--source-date=F --expected-source-version=N] [--override] [--accept=...] [--exception=E-1|E-2|E-3 --exception-reason=M --evidence=E]
   postpone <fecha> --reason=M [--override]
   pin <fecha> | unpin <fecha>
   veto work|artist <id> --reason=M  | unveto work|artist <id> --reason=M
-  link <grabacion> --spotify=<url o ID> [--override]   (solo registra: no llama a Spotify)
+  works [--query=T --status=S --artist=A] | work <id>  (API protegida)
+  work-add --title=T --artist=A [--album=D --year=N] --reason=M   (API protegida)
+  work-correct <id> --field=title|album|year|genre|work-mbid --value=V --source=S --expected-version=N --reason=M
+  work-enrich <id> --expected-version=N --reason=M   (MusicBrainz, ListenBrainz y Wikidata)
+  link <grabacion> --spotify=<url o ID> [--override]   (API: --work=W --expected-version=N --expected-link-version=L)
   revalidate   (reproyecta lo programado con el catálogo actual)
   entries | show <entrada> | calendar --from=F --to=F | why <fecha>
-  history [--date=F] [--work=W] [--entry=E]
+  history [--date=F] [--work=W] [--entry=E] [--year=N]
   load --file=programacion.json [--run=R] [--accept-file=revisiones.json] [--x-notes=notas.json]
       (catálogo, importación y enlaces de la sesión 05 en --dir; no llama a Spotify)
   x-note <entrada|fecha> [--text=T] [--approve] [--expected-x-revision=N]
   x-text <fecha>   (post de X completo, con peso y estado; también fechas futuras)
   x-next [--from=F] [--count=10]   (desde mañana en Buenos Aires; no publica nada)
   rollback --file=programacion.json [--run=R] --reason=M
+${ALERTS_USAGE}
+${BANK_CLI_USAGE}
 Opciones: --write  --reason=M  --request-id=ID  --expected-revision=N  --json
 Destino: --local [--dir=.tmp/catalog] | --dynamodb-endpoint=http://127.0.0.1:8000 | AWS_PROFILE
+API protegida: ADMIN_API_URL (salida AdminApiUrl). Para modificar un día: --expected-version=N.
+Aprobación/rechazo/corrección: --expected-revision=N. Las decisiones requieren --reason.
+Carga, reversión y mantenimiento de infraestructura usan un perfil separado con acceso a DynamoDB.
 Sin --write no se guarda nada (dry-run).`;
 
 export interface EditorialBackend {
@@ -50,10 +74,18 @@ export interface EditorialCliDependencies {
   now?: () => Date;
   /** Para pruebas y para la tabla desplegada (la compone el script). */
   backend?: (dynamodbEndpoint: string | undefined) => Promise<EditorialBackend>;
+  remote?: AdminTransport;
 }
 
 const options = {
   work: { type: 'string' },
+  title: { type: 'string' },
+  album: { type: 'string' },
+  field: { type: 'string' },
+  value: { type: 'string' },
+  source: { type: 'string' },
+  query: { type: 'string' },
+  artist: { type: 'string' },
   recording: { type: 'string' },
   'notes-es': { type: 'string' },
   'notes-en': { type: 'string' },
@@ -73,6 +105,12 @@ const options = {
   reason: { type: 'string' },
   'request-id': { type: 'string' },
   'expected-revision': { type: 'string' },
+  'expected-version': { type: 'string' },
+  'expected-link-version': { type: 'string' },
+  year: { type: 'string' },
+  'expected-entry-id': { type: 'string' },
+  'source-date': { type: 'string' },
+  'expected-source-version': { type: 'string' },
   json: { type: 'boolean', default: false },
   write: { type: 'boolean', default: false },
   local: { type: 'boolean', default: false },
@@ -85,7 +123,13 @@ const options = {
   text: { type: 'string' },
   count: { type: 'string' },
   'expected-x-revision': { type: 'string' },
+  level: { type: 'string' },
+  status: { type: 'string' },
 } as const;
+
+export type EditorialCliValues = ReturnType<
+  typeof parseArgs<{ options: typeof options }>
+>['values'];
 
 class UsageError extends Error {}
 
@@ -144,6 +188,22 @@ export async function runEditorialCli(
       return value;
     };
 
+    if (
+      dependencies.remote &&
+      !values.local &&
+      !values['dynamodb-endpoint'] &&
+      usesEditorialApi(name, first)
+    ) {
+      if (!env.AWS_PROFILE) throw new UsageError('Indicar un AWS_PROFILE autorizado');
+      const request = editorialRequest([name, first, second], values);
+      const response = await dependencies.remote(request);
+      if (!values.json && name === 'x-text')
+        log(renderXPost((response as { data: XPostView }).data));
+      else if (!values.json && name === 'x-next')
+        log(renderXNext((response as { data: XSchedule }).data));
+      else log(JSON.stringify(response, null, 2));
+      return 0;
+    }
     let backend: EditorialBackend;
     let persist = async () => {};
     if (values.local) {
@@ -155,6 +215,16 @@ export async function runEditorialCli(
       }
       if (!dependencies.backend) throw new UsageError('Sin acceso a DynamoDB desde esta llamada');
       backend = await dependencies.backend(values['dynamodb-endpoint']);
+    }
+    if (name === 'alerts' || name === 'tick') {
+      const code = await runOperationsCommand(name, [first, second], {
+        store: backend.store,
+        ...(now && { now }),
+        values,
+        log,
+      });
+      if (values.write) await persist();
+      return code;
     }
     const service = createEditorialService({ ...backend, ...(now && { now }) });
 
@@ -235,14 +305,20 @@ export async function runEditorialCli(
           command,
         );
       },
-      'x-text': () => service.xPost(need(first, 'la fecha')),
-      'x-next': () =>
-        service.xNext({
-          ...(values.from !== undefined && { from: values.from }),
-          ...(values.count !== undefined && { count: integer(values.count, '--count') }),
-        }),
+      'x-text': () => service.xPost(need(first ?? values.date, 'la fecha')),
+      'x-next': async () =>
+        withProtection(
+          await service.xNext({
+            ...(values.from !== undefined && { from: values.from }),
+            ...(values.count !== undefined && { count: integer(values.count, '--count') }),
+          }),
+          await xProtection(backend, now),
+        ),
+      bank: () => runBankCommand({ ...backend, ...(now && { now }) }, [first, second], command),
+      availability: () => availabilityReport({ ...backend, ...(now && { now }) }),
       history: () =>
         service.history({
+          ...(values.year !== undefined && { year: integer(values.year, '--year') }),
           ...(values.date !== undefined && { date: values.date }),
           ...(values.work !== undefined && { workId: values.work }),
           ...(values.entry !== undefined && { entryId: values.entry }),
@@ -325,11 +401,16 @@ export async function runEditorialCli(
     const result = await operation();
     if (values.write) await persist();
     if (!values.json && name === 'x-text') log(renderXPost(result as XPostView));
-    else if (!values.json && name === 'x-next') log(renderXNext(result as XNext));
+    else if (!values.json && name === 'x-next') log(renderXNext(result as XSchedule));
     else if (values.json || !isOutcome(result)) log(JSON.stringify(result, null, 2));
     else print(result, log);
     return 0;
   } catch (error) {
+    if (error instanceof AdminRequestError) {
+      log(JSON.stringify(error.body, null, 2));
+      if (error.status === 409 && error.code === 'VERSION_CONFLICT') return 3;
+      return [409, 410, 422, 423].includes(error.status) ? 2 : 1;
+    }
     if (error instanceof EditorialError) {
       log(`${error.code}: ${error.message}`);
       if (error.evaluation) printEvaluation(error.evaluation, log);
@@ -378,7 +459,20 @@ function print(outcome: Outcome<unknown>, log: (line: string) => void) {
   log(`requestId ${outcome.requestId}`);
 }
 
-type XNext = Awaited<ReturnType<ReturnType<typeof createEditorialService>['xNext']>>;
+const PROTECTION: Record<ScheduledXPost['protection'], string> = {
+  visible: 'fecha visible',
+  protected: 'fecha protegida',
+  provisional: 'fecha provisoria',
+  unknown: 'protección sin leer',
+};
+
+/** Protección de las fechas según el cierre semanal; sin lectura, `unknown`. */
+async function xProtection(
+  backend: EditorialBackend,
+  now?: () => Date,
+): Promise<ProtectionView | undefined> {
+  return createProtectionReader({ store: backend.store, ...(now && { now }) })();
+}
 
 const X_STATUS: Record<XPostView['status'], string> = {
   approved: 'aprobada',
@@ -388,12 +482,13 @@ const X_STATUS: Record<XPostView['status'], string> = {
 };
 
 /** Post de una fecha, legible para programarlo a mano. */
-export function renderXPost(post: XPostView): string {
+export function renderXPost(post: XPostView | ScheduledXPost): string {
   const who = post.title ? `${post.title} · ${post.artist}` : 'sin edición';
   const facts = [
     X_STATUS[post.status],
     post.ready ? 'lista para programar' : 'NO programar',
     post.weight !== undefined && `peso ${post.weight}/${X_POST_MAX_WEIGHT}`,
+    'protection' in post && PROTECTION[post.protection],
   ].filter(Boolean);
   const lines = [`${post.date} · ${post.folio} · ${who}`, facts.join(' · ')];
   if (post.issues.length > 0) lines.push(`problemas: ${post.issues.join('; ')}`);
@@ -402,12 +497,15 @@ export function renderXPost(post: XPostView): string {
   return lines.join('\n');
 }
 
-export function renderXNext(next: XNext): string {
+export function renderXNext(next: XSchedule): string {
   const s = next.summary;
+  const protection = next.protectedThrough
+    ? `Protegidas hasta ${next.protectedThrough} (último cierre semanal): ${s.protected} protegidas · ${s.provisional} provisorias${s.visible > 0 ? ` · ${s.visible} visibles` : ''}`
+    : 'Protección de las fechas: sin lectura del cierre semanal.';
   return [
     `Próximas publicaciones de X: ${next.from} → ${next.to} (${next.timeZone})`,
     `${next.posts.length} fechas · ${s.ready} listas para programar · ${s.approved} aprobadas · ${s.pending} pendientes · ${s.invalid} inválidas · ${s.incomplete} incompletas`,
-    'Todavía no se distinguen fechas protegidas y provisorias: llega con el cierre semanal (06b).',
+    protection,
     'Solo consulta: nada se publica ni cambia la visibilidad pública.',
     ...next.posts.flatMap((post) => ['', '────────', renderXPost(post)]),
   ].join('\n');

@@ -18,12 +18,15 @@ Serverless backend for **365 Tracks**: a public app that publishes one song per 
 Client ──► API Gateway (HTTP API) ──► api Lambda ──► DynamoDB
 EventBridge Scheduler ──► generate-daily-track Lambda ──► DynamoDB
 EventBridge Scheduler ──► sync-playlist Lambda ──► Spotify playlist
+Operator (SigV4) ──► admin HTTP API (IAM) ──► admin Lambda ──► DynamoDB
+EventBridge Scheduler ──► editorial Lambda (hourly tick) ──► DynamoDB, SNS alerts
 ```
 
 - `src/api`: HTTP handler, contracts, errors and pagination.
 - `src/tracks`: `DailyTrack` entity, repository and track preparation.
 - `src/music-selection`, `src/spotify`, `src/playlist`: track selection, Spotify integration and the annual playlist.
 - `src/catalog`, `src/links`: [canonical music catalog](docs/catalog.md) and playback references (local CLI).
+- `src/editorial`, `src/admin`: [editorial model](docs/editorial.md), weekly operation and the protected admin API.
 - `src/config`: Parameter Store access. `src/jobs`: scheduled handlers.
 - `infra`: CDK stack `Tracks365ApiStack`.
 
@@ -31,7 +34,7 @@ A date becomes public at 00:00 in the requested time zone (`timezone`, IANA, UTC
 
 ## API
 
-Public, read-only, unauthenticated API. Explicit routes, no wildcards.
+Public, read-only, unauthenticated API. Explicit routes, no wildcards. Editorial operations go through a separate API with IAM authorization ([editorial model](docs/editorial.md#protected-admin-api)).
 
 | Method | Path                | Description                             |
 | ------ | ------------------- | --------------------------------------- |

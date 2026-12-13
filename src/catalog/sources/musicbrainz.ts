@@ -117,7 +117,8 @@ function parseRelease(
   };
 }
 
-export function createMusicBrainz(http: SourceHttp) {
+/** `maxPages` acota la búsqueda de grabaciones (la API tiene poco tiempo; la CLI usa todas). */
+export function createMusicBrainz(http: SourceHttp, { maxPages = MAX_PAGES } = {}) {
   const get = <T>(path: string, params: Record<string, string>) =>
     http.get<T>(`${MUSICBRAINZ_URL}${path}?${new URLSearchParams({ ...params, fmt: 'json' })}`);
 
@@ -131,7 +132,7 @@ export function createMusicBrainz(http: SourceHttp) {
     const found = new Map<string, RecordingCandidate>();
     let total = 0;
     let last: SourceResult<{ count?: number; recordings?: RawRecording[] }>;
-    for (let page = 0; page < MAX_PAGES; page += 1) {
+    for (let page = 0; page < maxPages; page += 1) {
       last = await get('/recording', { query, limit: String(PAGE), offset: String(page * PAGE) });
       if (last.status !== 'ok') return last;
       total = last.data.count ?? 0;
@@ -157,7 +158,7 @@ export function createMusicBrainz(http: SourceHttp) {
           url,
           retrievedAt,
           total,
-          truncated: total > MAX_PAGES * PAGE,
+          truncated: total > maxPages * PAGE,
         };
   }
 

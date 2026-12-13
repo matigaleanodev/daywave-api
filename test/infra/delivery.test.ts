@@ -8,6 +8,7 @@ import {
   BUCKET,
   BOUNDARY_NAMES,
   ceilingPolicy,
+  EDITORIAL_WRITE_PARTITIONS,
   foundationCloudformationPolicy,
   foundationPipelinePolicy,
   GITHUB_SUBJECT_PREFIX,
@@ -60,7 +61,7 @@ describe('modelo de entrega', () => {
       expect(grants(statements(ceilingPolicy(group)))).toEqual(grants(union));
       expect(groupRoles.sort()).toEqual(
         group === 'runtime'
-          ? ['generate', 'http', 'playlist', 'scheduler', 'xpost']
+          ? ['admin', 'editorial', 'generate', 'http', 'playlist', 'scheduler', 'xpost']
           : ['cloudformation', 'execute', 'prepare', 'secrets'],
       );
     }
@@ -206,6 +207,45 @@ describe('modelo de entrega', () => {
     ).toBe(false);
   });
 
+  it('acota la configuración asíncrona de Lambda a la versión editorial del Scheduler', () => {
+    const actions = [
+      'lambda:PutFunctionEventInvokeConfig',
+      'lambda:GetFunctionEventInvokeConfig',
+      'lambda:UpdateFunctionEventInvokeConfig',
+      'lambda:DeleteFunctionEventInvokeConfig',
+    ];
+    const grants = (rolePolicies().cloudformation as Statement[]).filter((grant) =>
+      grant.Action.some((action) => actions.includes(action)),
+    );
+    expect(grants).toEqual([
+      expect.objectContaining({
+        Action: actions,
+        Resource: [
+          'arn:aws:lambda:us-east-1:650387442642:function:tracks365-api-editorial:$LATEST',
+        ],
+      }),
+    ]);
+  });
+
+  it('CloudFormation tiene lo que el proveedor de AWS::SNS::Topic usa para crear y leer', () => {
+    const granted = (rolePolicies().cloudformation as unknown as Statement[])
+      .filter(({ Resource }) => Resource.some((r) => r.endsWith(':tracks365-editorial-alerts')))
+      .flatMap(({ Action }) => Action);
+    // Handlers create, read y delete del esquema del registro (sin suscripciones en el stack).
+    for (const action of [
+      'sns:CreateTopic',
+      'sns:TagResource',
+      'sns:GetTopicAttributes',
+      'sns:PutDataProtectionPolicy',
+      'sns:ListTagsForResource',
+      'sns:ListSubscriptionsByTopic',
+      'sns:GetDataProtectionPolicy',
+      'sns:DeleteTopic',
+    ]) {
+      expect(granted).toContain(action);
+    }
+  });
+
   it('el boundary de ejecución carece de operaciones de entrega y administración', () => {
     const actions = statements(ceilingPolicy('runtime')).flatMap((s) => s.Action);
     expect(actions).not.toContain('sts:AssumeRole');
@@ -257,8 +297,37 @@ describe('modelo de entrega', () => {
       },
     ]);
     expect(dynamo('generate').flatMap((s) => s.Action)).toContain('dynamodb:ConditionCheckItem');
-    expect(JSON.stringify(roles)).not.toContain('dynamodb:DeleteItem');
+    // Solo la operación editorial (API protegida y tick) borra, y solo en sus particiones.
+    const { admin, editorial, ...others } = roles;
+    expect(JSON.stringify(others)).not.toContain('dynamodb:DeleteItem');
     expect(JSON.stringify(roles)).not.toContain('dynamodb:Scan');
+    const deleteKeys = (name: string) =>
+      dynamo(name).filter((statement) => statement.Action.includes('dynamodb:DeleteItem'));
+    expect(deleteKeys('editorial')[0]?.Condition).toEqual({
+      'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': [...EDITORIAL_WRITE_PARTITIONS] },
+      Null: { 'dynamodb:LeadingKeys': 'false' },
+    });
+    expect(deleteKeys('admin')[0]?.Condition).toEqual({
+      'ForAllValues:StringEquals': { 'dynamodb:LeadingKeys': ['TRACK', 'CLAIM'] },
+      Null: { 'dynamodb:LeadingKeys': 'false' },
+    });
+    const adminWrites = dynamo('admin').filter((statement) =>
+      statement.Action.includes('dynamodb:PutItem'),
+    );
+    expect(adminWrites).toHaveLength(1);
+    expect(JSON.stringify(adminWrites)).not.toMatch(/"CONFIG"|"JOB"|"ALERT"|"OUTBOX"/);
+    // El catálogo canónico (obra, artista y referencias) solo lo escribe la API protegida.
+    const adminKeys = (adminWrites[0]?.Condition as Record<string, Record<string, string[]>>)[
+      'ForAllValues:StringLike'
+    ]!['dynamodb:LeadingKeys'];
+    expect(adminKeys).toEqual(expect.arrayContaining(['WORK', 'CATART', 'XREF']));
+    expect(JSON.stringify(deleteKeys('admin'))).not.toMatch(/"WORK"|"CATART"|"XREF"/);
+    // La API protegida no lee secretos; el tick solo lee las credenciales de la app de Spotify.
+    expect(JSON.stringify(admin)).not.toContain('ssm:');
+    expect(JSON.stringify(editorial)).not.toMatch(/refresh-token|openai|\/x\//);
+    expect(EDITORIAL_WRITE_PARTITIONS).not.toContain('WORK');
+    // La API pública no ve particiones editoriales: sigue con GetItem/Query sobre TRACK.
+    expect(JSON.stringify(roles.http)).not.toContain('PutItem');
   });
 
   it('los documentos de administración versionados están al día (npm run admin:policies)', () => {

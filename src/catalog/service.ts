@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { coreTitle } from '../shared/text.ts';
 import { randomId, titleKeyOf, xrefKeys, type IdFactory } from './ids.ts';
 import type { CatalogRepository, XrefWrite } from './repository.ts';
-import { PROVISIONAL, type Draft } from './resolve.ts';
+import { PROVISIONAL, type Draft, type SongInput } from './resolve.ts';
 import type { Artist, Recording, ReviewCase, Sourced, Work } from './types.ts';
 
 export type SaveOutcome = 'created' | 'updated' | 'unchanged';
@@ -72,6 +72,43 @@ function keep<T>(current: Sourced<T> | undefined, next: Sourced<T> | undefined) 
   if (current.reference?.startsWith('correct:')) return current;
   if (current.source === 'editorial' && next.source !== 'editorial') return current;
   return isDeepStrictEqual(withoutTimestamps(current), withoutTimestamps(next)) ? current : next;
+}
+
+/** Campos de la obra que cambian entre dos versiones, sin contar consultas repetidas. */
+export function changedFields(before: Work, after: Work): string[] {
+  const ignored = new Set(['log', 'version']);
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+  return [...keys]
+    .filter((key) => !ignored.has(key))
+    .filter(
+      (key) =>
+        !isDeepStrictEqual(
+          withoutTimestamps(before[key as keyof Work]),
+          withoutTimestamps(after[key as keyof Work]),
+        ),
+    )
+    .sort();
+}
+
+/** Lo que se pregunta a las fuentes al volver a enriquecer: lo aprobado se contrasta, no se pide. */
+export function enrichmentInput(work: Work, artist: Artist | null): SongInput {
+  const recording = work.recordings.find((r) => r.id === work.preferredRecordingId);
+  const album = editorialOnly(recording?.album);
+  const year = editorialOnly(recording?.year);
+  const approved = editorialOnly(recording?.mbid);
+  return {
+    title: work.title.value,
+    artist: artist?.name.value ?? work.credit.value,
+    editorial: {
+      album: album?.value,
+      albumReference: album?.reference,
+      year: year?.value,
+      yearReference: year?.reference,
+      recordingMbid: approved?.value,
+      reference: work.title.reference,
+    },
+    known: { artistMbid: artist?.mbid?.value, recordingMbid: recording?.mbid?.value },
+  };
 }
 
 const optional = <K extends string, V>(key: K, value: V | undefined) =>
