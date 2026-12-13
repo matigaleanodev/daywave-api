@@ -1,0 +1,128 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createAlertService } from '../../src/editorial/alerts.ts';
+import { InMemoryEditorialStore, type Item } from '../../src/editorial/store.ts';
+import {
+  TICK_CONFIG,
+  type EditorialTickStep,
+  type TickDependencies,
+} from '../../src/editorial/tick.ts';
+import {
+  createEditorialTickDependencies,
+  TICK_LOCK_TTL_MS,
+} from '../../src/jobs/editorial-dependencies.ts';
+import { createEditorialHandler, jsonLog } from '../../src/jobs/editorial-handler.ts';
+import { createTimeBudget } from '../../src/shared/time-budget.ts';
+import { EDITORIAL_MARKER } from '../../src/tracks/legacy-guard.ts';
+
+const NOW = new Date('2027-01-09T23:00:00Z');
+const active: Item[] = [
+  { ...EDITORIAL_MARKER, version: 1, data: {} },
+  { ...TICK_CONFIG, version: 1, data: { enabled: true, actor: 'mati', reason: 'x', at: 'x' } },
+];
+const context = { getRemainingTimeInMillis: () => 300_000 };
+
+function deps(
+  items: Item[],
+  steps: EditorialTickStep[] = [],
+  publish = vi.fn(() => Promise.resolve()),
+) {
+  const store = new InMemoryEditorialStore(items);
+  return (_: unknown, log: NonNullable<TickDependencies['log']>): TickDependencies => ({
+    store,
+    alerts: createAlertService({ store, now: () => NOW }),
+    notifier: { publish },
+    steps,
+    budget: createTimeBudget({ deadlineMs: Date.now() + 300_000, reserveMs: 30_000 }),
+    lockTtlMs: TICK_LOCK_TTL_MS,
+    now: () => NOW,
+    log,
+  });
+}
+
+afterEach(() => vi.restoreAllMocks());
+
+describe('Lambda del tick editorial', () => {
+  it('sin modelo editorial termina sin hacer nada', async () => {
+    const records: Record<string, unknown>[] = [];
+    const handler = createEditorialHandler(deps([]), (r) => records.push(r));
+    expect(await handler({ scheduledTime: '2027-01-09T23:00:00Z' }, context)).toMatchObject({
+      status: 'inactive',
+      steps: [],
+    });
+    expect(records).toEqual([
+      expect.objectContaining({ event: 'tick.finished', status: 'inactive' }),
+    ]);
+  });
+
+  it('un tick fallido lanza un error genérico para la alarma, después de avisar', async () => {
+    const publish = vi.fn(() => Promise.resolve());
+    const failing: EditorialTickStep = {
+      name: 'close',
+      run: () => Promise.reject(new Error('Título de una canción futura')),
+    };
+    const records: Record<string, unknown>[] = [];
+    const handler = createEditorialHandler(deps(active, [failing], publish), (r) =>
+      records.push(r),
+    );
+    await expect(handler(undefined, context)).rejects.toThrow(/^Editorial tick failed$/);
+    expect(publish).toHaveBeenCalledOnce();
+    expect(JSON.stringify(records)).not.toContain('Título');
+  });
+
+  it('un error antes de los pasos se registra solo por nombre', async () => {
+    const records: Record<string, unknown>[] = [];
+    const handler = createEditorialHandler(
+      () => {
+        throw new RangeError('secreto');
+      },
+      (r) => records.push(r),
+    );
+    await expect(handler({}, context)).rejects.toThrow('Editorial tick failed');
+    expect(records).toEqual([
+      { event: 'tick.error', tickId: 'none', scheduledTime: 'manual', error: 'RangeError' },
+    ]);
+  });
+
+  it('completa y resume los pasos', async () => {
+    const ok: EditorialTickStep = { name: 'bank', run: () => Promise.resolve({ status: 'ok' }) };
+    const handler = createEditorialHandler(deps(active, [ok]), () => {});
+    expect(await handler({}, context)).toMatchObject({
+      status: 'completed',
+      steps: [{ name: 'bank', status: 'ok' }],
+    });
+  });
+
+  it('el log es JSON de una línea y los errores van a stderr', () => {
+    const out = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    jsonLog({ event: 'tick.finished', tickId: 't', status: 'completed' });
+    jsonLog({ event: 'step.failed', tickId: 't', step: 'close', error: 'Error' });
+    expect(JSON.parse(out.mock.calls[0]![0] as string)).toEqual({
+      source: 'editorial-tick',
+      event: 'tick.finished',
+      tickId: 't',
+      status: 'completed',
+    });
+    expect(err).toHaveBeenCalledOnce();
+  });
+
+  it('exige la tabla y el tópico, y reparte el tiempo de la invocación', () => {
+    const remaining = { remainingMs: () => 200_000 };
+    expect(() => createEditorialTickDependencies({}, remaining, () => {})).toThrow(
+      'Missing editorial tick configuration',
+    );
+    const built = createEditorialTickDependencies(
+      {
+        TRACKS_TABLE_NAME: 'tracks365-tracks',
+        ALERTS_TOPIC_ARN: 'arn:aws:sns:us-east-1:123456789012:tracks365-editorial-alerts',
+        AWS_REGION: 'us-east-1',
+      },
+      remaining,
+      () => {},
+    );
+    expect(built.lockTtlMs).toBeGreaterThan(300_000);
+    expect(built.budget.remainingMs()).toBeGreaterThan(190_000);
+    expect(built.budget.remainingMs()).toBeLessThanOrEqual(200_000);
+    expect(built.steps).toEqual([]);
+  });
+});
