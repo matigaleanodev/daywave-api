@@ -126,7 +126,9 @@ export type EventAction =
   | 'published'
   | 'withdrawn'
   | 'x-noted'
-  | 'x-approved';
+  | 'x-approved'
+  | 'close-configured'
+  | 'closed';
 
 export interface EditorialEvent {
   id: string;
