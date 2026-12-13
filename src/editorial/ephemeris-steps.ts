@@ -10,7 +10,7 @@
  *   versión leída y, si Mati cambió algo en el medio, se descarta y se reintenta otro tick.
  * - Los avisos llevan fechas, ids y códigos; nunca títulos ni artistas.
  */
-import type { Ephemeris } from '../ephemeris/model.ts';
+import type { Ephemeris, EphemerisSource } from '../ephemeris/model.ts';
 import type { EphemerisRepository } from '../ephemeris/repository.ts';
 import { addDays, type IsoDate } from '../shared/dates.ts';
 import { isPublicSomewhere } from '../tracks/publication.ts';
@@ -49,16 +49,23 @@ export type RecheckOutcome = 'confirmed' | 'contradicted' | 'unavailable' | 'ins
  * Reverificación de una efeméride contra sus proveedores (hilo 2). Consulta fuera de toda
  * transacción y no escribe. `unavailable` = proveedor caído o sin tiempo: nunca invalida.
  */
+/** Resultado de consultar las fuentes; las fuentes quedan como procedencia del chequeo. */
+export interface RecheckResult {
+  outcome: RecheckOutcome;
+  detail?: string;
+  sources?: EphemerisSource[];
+}
+
 export type EphemerisRecheck = (
   eph: Ephemeris,
   options: { deadline: number },
-) => Promise<{ outcome: RecheckOutcome; detail?: string }>;
+) => Promise<RecheckResult>;
 
 /** Lo que el paso necesita del servicio de efemérides (hilo 1). */
 export interface EphemerisChecks {
   recordCheck(
     id: string,
-    check: { outcome: RecheckOutcome; detail?: string },
+    check: RecheckResult,
     command: { actor: 'system'; requestId: string; expectedVersion: number; reason?: string },
   ): Promise<{ data: Ephemeris }>;
 }
@@ -195,9 +202,9 @@ export function createReverifyStep({
             hasTimeFor(ctx.budget, REVERIFY_CHECK_MS, 'reverificación de efeméride')
           ) {
             counts.checked += 1;
-            const result = await recheck(eph, { deadline: Date.now() + REVERIFY_CHECK_MS }).catch(
-              () => ({ outcome: 'unavailable' as const, detail: 'error' }),
-            );
+            const result: RecheckResult = await recheck(eph, {
+              deadline: Date.now() + REVERIFY_CHECK_MS,
+            }).catch(() => ({ outcome: 'unavailable', detail: 'error' }));
             try {
               eph = (
                 await ephemerides.recordCheck(id, result, {

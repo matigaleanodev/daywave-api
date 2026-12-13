@@ -18,8 +18,12 @@ import {
   createRevalidateStep,
 } from '../editorial/editorial-steps.ts';
 import { DynamoEditorialStore } from '../editorial/dynamo-store.ts';
-import { createReserveStep } from '../editorial/ephemeris-steps.ts';
-import { createEphemerisRepository } from '../ephemeris/repository.ts';
+import { createReserveStep, createReverifyStep } from '../editorial/ephemeris-steps.ts';
+import { createCollectStep } from '../ephemeris/collect/step.ts';
+import { recheckEphemeris } from '../ephemeris/collect/recheck.ts';
+import { createCollectorSources } from '../ephemeris/collect/sources.ts';
+import { createEphemerisService } from '../ephemeris/service.ts';
+import type { CollectorSources } from '../ephemeris/collect/probe.ts';
 import { createSnsNotifier } from '../editorial/sns-notifier.ts';
 import { createEditorialService } from '../editorial/service.ts';
 import type { EditorialStore } from '../editorial/store.ts';
@@ -42,6 +46,8 @@ export interface EditorialStepsInput {
   tableName: string;
   /** Credenciales de Spotify (Client Credentials) solo para el paso de disponibilidad. */
   spotifyTokens: AccessTokenProvider;
+  /** Fuentes de efemérides (MusicBrainz y Wikidata) que dejan de pedir en el plazo dado. */
+  ephemerisSources?: (deadlineMs: number) => CollectorSources;
 }
 
 /**
@@ -85,19 +91,38 @@ export function lazySpotifyTokens({
 
 /**
  * Pasos del tick. Los aportan los casos de uso del cierre, la revalidación, la contingencia
- * (hilo 2), la disponibilidad y el banco (hilo 3), y las reservas de efemérides (sesión 08);
- * sin pasos, el tick solo envía los avisos.
+ * (hilo 2), la disponibilidad y el banco (hilo 3), y la reverificación, las reservas y la
+ * recopilación de efemérides (sesión 08); sin pasos, el tick solo envía los avisos. Las fuentes
+ * de efemérides se identifican con `DAYWAVE_CONTACT`: sin esa variable, la reverificación y la
+ * recopilación no consultan nada (cada chequeo queda como no disponible).
  */
 export function editorialSteps({
+  env,
   store,
   dynamo,
   tableName,
   spotifyTokens,
+  ephemerisSources,
 }: EditorialStepsInput): EditorialTickStep[] {
   const catalog = new DynamoCatalogRepository(dynamo, tableName);
   const service = createEditorialService({ store, catalog });
   const contingency = createContingency({ store, service, catalog, now: () => new Date() });
-  return [
+  const ephemerides = createEphemerisService({ store, catalog });
+  const contact = env.DAYWAVE_CONTACT?.trim();
+  const sourcesUntil =
+    ephemerisSources ??
+    (contact ? (deadlineMs: number) => createCollectorSources(contact, deadlineMs) : undefined);
+  const steps: EditorialTickStep[] = [
+    createReverifyStep({
+      store,
+      service,
+      repository: ephemerides.repository,
+      ephemerides,
+      recheck: async (eph, { deadline }) =>
+        sourcesUntil
+          ? recheckEphemeris(eph, { catalog, sources: sourcesUntil(deadline) })
+          : { outcome: 'unavailable', detail: 'no-contact' },
+    }),
     createCloseStep({ store, contingency }),
     createRevalidateStep({ store, service }),
     createContingencyStep({ store, contingency }),
@@ -107,8 +132,21 @@ export function editorialSteps({
       now: () => new Date(),
     }),
     createBankStep({ store, catalog }),
-    createReserveStep({ store, service, repository: createEphemerisRepository(store) }),
+    createReserveStep({ store, service, repository: ephemerides.repository }),
   ];
+  if (sourcesUntil) {
+    steps.push({
+      name: 'collect',
+      run: createCollectStep({
+        store,
+        catalog,
+        listEphemerides: () => ephemerides.repository.listAll(),
+        ingest: (observations, command) => ephemerides.ingest(observations, command),
+        sourcesUntil,
+      }),
+    });
+  }
+  return steps;
 }
 
 export function createEditorialTickDependencies(
