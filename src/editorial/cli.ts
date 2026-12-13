@@ -54,6 +54,9 @@ export const EDITORIAL_USAGE = `Uso: node scripts/editorial.ts <orden>
   x-text <fecha>   (post de X completo, con peso y estado; también fechas futuras)
   x-next [--from=F] [--count=10]   (desde mañana en Buenos Aires; no publica nada)
   rollback --file=programacion.json [--run=R] --reason=M
+  extra-add <fecha> --work=W [--recording=R] --publish-at=2027-03-10T15:00:00Z --notes-es=T --notes-en=T --reason=M
+      [--ephemeris=EF] [--exception=E-3 --exception-reason=M --evidence=E] [--accept=...]   (API protegida; solo por pedido de Mati)
+  extras [--year=N | --from=F --to=F] | extra <fecha> <id>   (API protegida; incluye futuras)
 ${ALERTS_USAGE}
 ${BANK_CLI_USAGE}
 Opciones: --write  --reason=M  --request-id=ID  --expected-revision=N  --json
@@ -123,6 +126,8 @@ const options = {
   text: { type: 'string' },
   count: { type: 'string' },
   'expected-x-revision': { type: 'string' },
+  'publish-at': { type: 'string' },
+  ephemeris: { type: 'string' },
   level: { type: 'string' },
   status: { type: 'string' },
 } as const;
