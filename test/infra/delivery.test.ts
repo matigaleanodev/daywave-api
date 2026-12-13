@@ -349,9 +349,11 @@ describe('modelo de entrega', () => {
     expect(writesTo('admin', 'EXTRA')).toBe(true);
     const adminDeletes = dynamo('admin').filter((s) => s.Action.includes('dynamodb:DeleteItem'));
     expect(JSON.stringify(adminDeletes)).not.toContain('"EXTRA"');
-    // El tick editorial nunca crea extraordinarias.
+    // El tick editorial nunca crea extraordinarias; solo las lee para D-1 y D-2 al asignar.
     expect(EDITORIAL_WRITE_PARTITIONS).not.toContain('EXTRA');
     expect(writesTo('editorial', 'EXTRA')).toBe(false);
+    const editorialReads = dynamo('editorial').filter((s) => s.Action.includes('dynamodb:Query'));
+    expect(JSON.stringify(editorialReads)).toContain('"EXTRA"');
     expect(JSON.stringify(roles.xpost)).not.toContain('EXTRA');
   });
 

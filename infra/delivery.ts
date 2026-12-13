@@ -202,6 +202,11 @@ export const EDITORIAL_WRITE_PARTITIONS = [
 ] as const;
 /** Lectura del catálogo canónico: se lee y se condiciona en las transacciones, no se escribe. */
 export const CATALOG_READ_PARTITIONS = ['WORK', 'CATART', 'XREF'] as const;
+/**
+ * Extraordinarias: el tick las lee para D-1 y D-2 al asignar ordinarias, pero nunca las crea
+ * (solo existen por pedido explícito de Mati en la API protegida, D-12).
+ */
+export const EXTRA_READ_PARTITIONS = ['EXTRA'] as const;
 
 /**
  * Admin y editorial usan los mismos casos de uso. Las transacciones condicionales piden cada acción
@@ -211,7 +216,11 @@ const editorialData = () => [
   allow(
     ['dynamodb:ConditionCheckItem', 'dynamodb:GetItem', 'dynamodb:Query'],
     [tableArn],
-    leadingKeysLike([...EDITORIAL_WRITE_PARTITIONS, ...CATALOG_READ_PARTITIONS]),
+    leadingKeysLike([
+      ...EDITORIAL_WRITE_PARTITIONS,
+      ...CATALOG_READ_PARTITIONS,
+      ...EXTRA_READ_PARTITIONS,
+    ]),
   ),
   allow(
     ['dynamodb:DeleteItem', 'dynamodb:PutItem'],

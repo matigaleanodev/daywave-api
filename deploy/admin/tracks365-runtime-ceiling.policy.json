@@ -250,7 +250,8 @@
             "EVENT#*",
             "WORK",
             "CATART",
-            "XREF"
+            "XREF",
+            "EXTRA"
           ]
         },
         "Null": {
