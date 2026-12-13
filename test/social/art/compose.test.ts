@@ -28,7 +28,7 @@ describe('composeSocialArt', () => {
     expect(art.svg).toContain('>Under the Bridge<');
     expect(art.svg).toContain('>Red Hot Chili Peppers<');
     expect(art.svg).toContain('>Blood Sugar Sex Magik · 1991<');
-    expect(art.svg).toContain('DAYWAVE · EDITION 001 · JANUARY 1, 2027 ·');
+    expect(art.svg.match(/>001</g)).toHaveLength(1);
     expect(art.svg).toContain('>One day. One song. One world.<');
     expect(art.svg).toContain('>daywave.matiasgaleano.dev<');
     expect(art.degraded).toBeUndefined();
@@ -43,36 +43,34 @@ describe('composeSocialArt', () => {
     expect(composeSocialArt({ ...daily, date: '2027-12-31' }, tools).svg).toContain('>365<');
     const other = composeSocialArt({ ...daily, date: '2028-02-01' }, tools).svg;
     expect(other).not.toContain('EDITION 0');
-    expect(other).toContain('DAYWAVE · FEBRUARY 1, 2028 ·');
-    expect(other).toContain('>2028<');
+    expect(other).toContain('>FEBRUARY 1, 2028<');
+    expect(other).not.toContain('>2028<');
   });
 
   it('la extraordinaria no tiene número y se identifica como Special edition', () => {
     const art = composeSocialArt({ kind: 'extra', date: '2027-01-08', ...song }, tools).svg;
     expect(art).toContain('>SPECIAL EDITION<');
     expect(art).toContain('>JANUARY 8, 2027<');
-    expect(art).toContain('>EXTRA<');
-    expect(art).toContain('DAYWAVE · SPECIAL EDITION · JANUARY 8, 2027 ·');
+    expect(art).toContain('#e4ddeb');
     expect(art).not.toContain('>008<');
     expect(art).not.toContain('DAILY EDITION');
   });
 
   it('la prueba con formato diario se marca como prelanzamiento y no usa número ni fecha reales', () => {
     const art = composeSocialArt({ kind: 'prelaunch-daily-test', ...song }, tools).svg;
-    expect(art).toContain('>PRELAUNCH TEST<');
-    expect(art).toContain('>LAUNCHING JANUARY 1, 2027<');
-    expect(art).toContain('>000<');
-    expect(art).toContain('DAYWAVE · PRELAUNCH TEST · LAUNCHING JANUARY 1, 2027 ·');
-    expect(art).not.toMatch(/>00[1-9]<|DAILY EDITION|EDITION 0/);
+    expect(art).toContain('>PREVIEW EDITION<');
+    expect(art).toContain('>DAILY EDITION · LAUNCHING JANUARY 1, 2027<');
+    expect(art.match(/>000</g)).toHaveLength(1);
+    expect(art).not.toMatch(/>00[1-9]<|EDITION 0/);
   });
 
   it('la prueba con formato extraordinario se marca como prelanzamiento', () => {
     const art = composeSocialArt({ kind: 'prelaunch-extra-test', ...song }, tools).svg;
-    expect(art).toContain('>PRELAUNCH TEST<');
-    expect(art).toContain('>SPECIAL EDITION FORMAT · LAUNCHING JANUARY 1, 2027<');
-    expect(art).toContain('>EXTRA<');
-    expect(art).toContain('DAYWAVE · PRELAUNCH TEST · SPECIAL EDITION FORMAT ·');
-    expect(art).not.toMatch(/>\d{3}<|DAILY EDITION/);
+    expect(art).toContain('>PREVIEW EDITION<');
+    expect(art).toContain('>SPECIAL EDITION · LAUNCHING JANUARY 1, 2027<');
+    expect(art).toContain('>000<');
+    expect(art.match(/>000</g)).toHaveLength(1);
+    expect(art).not.toMatch(/>(?!000)\d{3}<|DAILY EDITION/);
   });
 
   it('el anuncio de prelanzamiento reproduce la portada editorial en inglés', () => {

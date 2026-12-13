@@ -43,7 +43,10 @@ export async function currentThreadsToken(
   try {
     await deps.store.write(renewed);
   } catch (error) {
-    return { accessToken: renewed, refreshed: false, refreshError: errorName(error) };
+    const refreshError = errorName(error);
+    const accessToken =
+      refreshError === 'TokenReplaced' ? (await deps.store.read()).accessToken : renewed;
+    return { accessToken, refreshed: false, refreshError };
   }
   return { accessToken: renewed, refreshed: true };
 }

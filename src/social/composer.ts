@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 /**
  * Compositor real: texto en inglés por canal y alt (hilo 4), imagen propia de Daywave renderizada
  * una sola vez por edición y subida a un `SocialImageHost` que devuelve una URL HTTPS que Meta
@@ -29,7 +30,7 @@ export function socialImageKey(editionKey: string): string {
 
 export function createSocialComposer(deps: SocialComposerDependencies): SocialComposer {
   let renderer: Promise<SocialArtRenderer> | undefined;
-  const images = new Map<string, Promise<string>>();
+  const images = new Map<string, Promise<string | undefined>>();
 
   const imageUrl = (edition: SocialEdition) => {
     let url = images.get(edition.key);
@@ -41,7 +42,9 @@ export function createSocialComposer(deps: SocialComposerDependencies): SocialCo
           throw error;
         });
         const image = loaded.render(socialArtInputOf(edition));
-        const key = socialImageKey(edition.key);
+        if (image.degraded) return undefined;
+        const digest = createHash('sha256').update(image.bytes).digest('hex');
+        const key = socialImageKey(edition.key).replace(/\.jpg$/, `-${digest}.jpg`);
         return (await deps.host.publish(key, image.bytes, image.contentType)).url;
       })();
       images.set(edition.key, url);
@@ -60,6 +63,7 @@ export function createSocialComposer(deps: SocialComposerDependencies): SocialCo
       }
       if (!text.ok) return { ok: false, reason: text.reason };
       const url = await imageUrl(edition);
+      if (!url) return { ok: false, reason: 'IMAGE_TEXT_UNRENDERABLE' };
       return {
         ok: true,
         post: { text: text.text, image: { url, alt: composeSocialAltText(edition) } },

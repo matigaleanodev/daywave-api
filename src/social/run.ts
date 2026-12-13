@@ -9,6 +9,7 @@ import {
   type ChannelDependencies,
   type ChannelResult,
 } from './distribute.ts';
+import { extraPlaylistCutoff } from '../editorial/extra.ts';
 import { dueEditions, type EditionSources } from './edition.ts';
 import { reconcileChannel } from './reconcile.ts';
 import type { DistributionScope } from './store.ts';
@@ -29,10 +30,11 @@ export async function deliver(
   client: SocialChannelClient,
   edition: SocialEdition,
   scope: DistributionScope,
+  cutoff?: number,
 ): Promise<RunResult> {
   const reconciled = await reconcileChannel(deps, client, edition, scope);
   if (reconciled.status === 'POSTING' || reconciled.status === 'UNKNOWN') return reconciled;
-  return publishToChannel(deps, client, edition, scope);
+  return publishToChannel(deps, client, edition, scope, cutoff);
 }
 
 export async function distributeDue(deps: RunDependencies): Promise<RunResult[]> {
@@ -43,7 +45,13 @@ export async function distributeDue(deps: RunDependencies): Promise<RunResult[]>
       try {
         results.push(
           item.ok
-            ? await deliver(deps, client, item.edition, 'official')
+            ? await deliver(
+                deps,
+                client,
+                item.edition,
+                'official',
+                Date.parse(extraPlaylistCutoff(item.edition.editionDate)),
+              )
             : await blockChannel(
                 deps,
                 { scope: 'official', key: item.key, channel: client.channel },

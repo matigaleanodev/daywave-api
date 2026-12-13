@@ -16,6 +16,7 @@ export const PARAMETER_KEYS = {
   xAccessToken: 'x/access-token',
   xAccessTokenSecret: 'x/access-token-secret',
   // Distribución en Meta (10): Facebook e Instagram con Facebook Login comparten el token de página.
+  metaAppId: 'meta/app-id',
   metaAppSecret: 'meta/app-secret',
   metaPageId: 'meta/page-id',
   metaPageAccessToken: 'meta/page-access-token',
@@ -88,9 +89,13 @@ export class SsmParameterStore implements ParameterStore {
     return values;
   }
 
-  async put(name: string, value: string): Promise<void> {
+  async put(
+    name: string,
+    value: string,
+    type: 'SecureString' | 'String' = 'SecureString',
+  ): Promise<void> {
     await this.#client.send(
-      new PutParameterCommand({ Name: name, Value: value, Type: 'SecureString', Overwrite: true }),
+      new PutParameterCommand({ Name: name, Value: value, Type: type, Overwrite: true }),
     );
   }
 }

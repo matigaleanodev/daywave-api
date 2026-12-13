@@ -8,7 +8,13 @@
 export const SOCIAL_FONTS_DIR = 'assets/social/fonts';
 
 export const FONT_FILES = ['NR520', 'NR600', 'SS400', 'SS600', 'SS650', 'SS700'] as const;
-export type FontFamily = (typeof FONT_FILES)[number];
+export const CJK_FILE = 'NotoSansCJKjp-Regular.otf';
+export const CJK_FAMILY = 'Noto Sans CJK JP';
+export type FontFamily = (typeof FONT_FILES)[number] | typeof CJK_FAMILY;
+
+export const usesCjk = (text: string) =>
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(text);
+export const titleFamily = (text: string): FontFamily => (usesCjk(text) ? CJK_FAMILY : 'NR520');
 
 /**
  * Ascendente y descendente (em) con que el navegador ubica la línea base en una caja de línea.

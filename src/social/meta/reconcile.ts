@@ -51,9 +51,10 @@ export async function findByMarker(
     }
     for (const raw of body.data as Record<string, unknown>[]) {
       const text = raw?.[input.text];
-      if (typeof raw?.id !== 'string' || typeof text !== 'string' || !text.includes(input.marker)) {
-        continue;
+      if (typeof raw?.id !== 'string' || (text !== undefined && typeof text !== 'string')) {
+        throw new MetaRequestError('AMBIGUOUS', true, { operation: `GET ${path} reconcile` });
       }
+      if (!text?.split(/\s+/u).includes(input.marker)) continue;
       const time = Date.parse(String(raw.timestamp ?? raw.created_time).replace(/\+0000$/, 'Z'));
       const link = raw[input.link];
       matches.push({

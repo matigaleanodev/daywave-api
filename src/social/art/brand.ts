@@ -2,7 +2,7 @@
  * Piezas de la identidad de la web (DESIGN.md del front) en SVG: paleta clara, isotipo, vinilo
  * decorativo y funda de Daywave. Medidas en px CSS de la web; la composición las escala.
  */
-import { baseline, type FontFamily } from './fonts.ts';
+import { baseline, CJK_FAMILY, type FontFamily } from './fonts.ts';
 import type { MeasureText } from './layout.ts';
 
 /** Tema claro («papel editorial»): el único aprobado para redes. */
@@ -42,7 +42,7 @@ export function svgText(x: number, y: number, value: string, options: TextOption
   const spacing = options.letterSpacing ? ` letter-spacing="${num(options.letterSpacing)}"` : '';
   const anchor =
     options.anchor && options.anchor !== 'start' ? ` text-anchor="${options.anchor}"` : '';
-  return `<text x="${num(x)}" y="${num(y)}" font-family="${options.family}" font-size="${num(options.size)}" fill="${options.fill}"${spacing}${anchor}>${escapeXml(value)}</text>`;
+  return `<text x="${num(x)}" y="${num(y)}" font-family="${options.family === CJK_FAMILY ? CJK_FAMILY : `${options.family}, ${CJK_FAMILY}`}" font-size="${num(options.size)}" fill="${options.fill}"${spacing}${anchor}>${escapeXml(value)}</text>`;
 }
 
 export const rect = (x: number, y: number, width: number, height: number, fill: string) =>
@@ -99,7 +99,7 @@ export interface VinylOptions {
   y: number;
   size: number;
   label: string;
-  number: string;
+  number?: string | undefined;
   measure: MeasureText;
   rotate?: number;
 }
@@ -120,7 +120,7 @@ export function vinyl(options: VinylOptions): string {
 <text font-family="SS700" font-size="3.6" letter-spacing="1.1" fill="${C.label}"><textPath href="#${id}-rim">${RIM}</textPath></text>
 <circle cx="60" cy="60" r="22" fill="${C.label}"/>
 <text font-family="SS700" font-size="${fine(label.size)}" letter-spacing="${fine(label.letterSpacing)}" fill="${C.labelInk}"><textPath href="#${id}-label">${escapeXml(options.label)}</textPath></text>
-<text font-family="NR600" font-size="7.5" x="60" y="56" text-anchor="middle" fill="${C.labelInk}">${escapeXml(options.number)}</text>
+${options.number ? `<text font-family="NR600" font-size="7.5" x="60" y="56" text-anchor="middle" fill="${C.labelInk}">${escapeXml(options.number)}</text>` : ''}
 <circle cx="60" cy="60" r="3.5" fill="${C.record}"/>
 </g></g>`;
 }
@@ -130,9 +130,10 @@ export interface SleeveOptions {
   y: number;
   /** Ancho de la caja del arte; la funda ocupa el 70 % y el vinilo asoma a la derecha. */
   width: number;
-  number: string;
+  number?: string;
   label: string;
-  numberSize: number;
+  numberSize?: number;
+  special?: boolean;
   measure: MeasureText;
 }
 
@@ -142,12 +143,13 @@ export interface SleeveOptions {
  */
 export function sleeve(options: SleeveOptions): { svg: string; height: number } {
   const { x, y, width } = options;
-  const side = 0.7 * width;
+  const side = (options.special ? 0.59 : 0.68) * width;
   const rem = 16;
   const record = vinyl({
-    x: x + 0.34 * width,
-    y: y + 0.02 * side,
-    size: 0.66 * width,
+    x: x + (options.special ? 0.33 : 0.34) * width,
+    y: y + (options.special ? -0.04 : 0.02) * side,
+    size: (options.special ? 0.67 : 0.66) * width,
+    ...(options.special && { rotate: 112 }),
     label: options.label,
     number: options.number,
     measure: options.measure,
@@ -155,13 +157,23 @@ export function sleeve(options: SleeveOptions): { svg: string; height: number } 
   const wordmark = 1.7 * rem;
   const wordmarkTop = y + side - 1 - 1.1 * rem - wordmark;
   const jacket =
-    `<rect x="${num(x + 0.5)}" y="${num(y + 0.5)}" width="${num(side - 1)}" height="${num(side - 1)}" fill="${C.surface}" stroke="${C.rule}" stroke-width="1"/>` +
-    svgText(x + 1 + 1.1 * rem, wordmarkTop + baseline('SS600', wordmark, 1), 'daywave', {
-      family: 'SS600',
-      size: wordmark,
-      fill: C.foreground,
-      letterSpacing: -0.02 * wordmark,
-    });
+    `<rect x="${num(x + 0.5)}" y="${num(y + 0.5)}" width="${num(side - 1)}" height="${num(side - 1)}" fill="${options.special ? '#e4ddeb' : C.surface}" stroke="${C.rule}" stroke-width="1"/>` +
+    svgText(
+      x + (options.number ? 1 : 12) + 1.1 * rem,
+      wordmarkTop + baseline('SS600', wordmark, 1),
+      'daywave',
+      {
+        family: 'SS600',
+        size: wordmark,
+        fill: C.foreground,
+        letterSpacing: -0.02 * wordmark,
+      },
+    );
+  if (!options.number || !options.numberSize) {
+    const imprint = options.special ? C.accent : C.editionLine;
+    const spine = rect(x + 12, y + 12, 2, side - 24, imprint);
+    return { svg: record + jacket + spine, height: side };
+  }
   // El número no puede salirse de la funda: «EXTRA» es más ancho que «001».
   const room = side - 2 - 2 * 1.1 * rem;
   const natural = options.measure(

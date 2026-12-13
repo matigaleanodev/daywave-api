@@ -42,14 +42,16 @@ describe('renderizador con resvg', () => {
     expect(image.degraded).toBeUndefined();
   });
 
-  it('avisa cuando no tiene glifos para los nombres', () => {
+  it('conserva los nombres CJK en el JPEG', () => {
     const image = renderer.render({
       kind: 'extra',
       date: '2027-03-10',
       ...song,
       title: '真夜中のドア〜stay with me',
+      artist: '王菲 · 松原みき · 김광석',
+      album: '天空',
     });
-    expect(image.degraded).toBe('glyph-coverage');
+    expect(image.degraded).toBeUndefined();
     expect(jpegSize(image.bytes)).toEqual({ width: 1080, height: 1350 });
   });
 

@@ -35,6 +35,10 @@ const results = await Promise.all([
   build({
     ...options,
     entryPoints: { 'social/index': 'src/jobs/social-handler.ts' },
+    // El SDK empaquetado resuelve algunos módulos nativos con require().
+    banner: {
+      js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);",
+    },
     // S3 y el firmador de URLs van empaquetados con la versión fijada en package.json: la
     // distribución no depende de qué paquetes del SDK trae el runtime. El resto lo trae Lambda.
     external: ['@aws-sdk/client-dynamodb', '@aws-sdk/lib-dynamodb', '@aws-sdk/client-ssm'],
@@ -46,10 +50,14 @@ const results = await Promise.all([
 await mkdir('dist/social/fonts', { recursive: true });
 await cp('node_modules/@resvg/resvg-wasm/index_bg.wasm', 'dist/social/index_bg.wasm');
 for (const file of await readdir('assets/social/fonts')) {
-  if (file.endsWith('.ttf') || file.endsWith('-OFL.txt')) {
+  if (/\.[ot]tf$/.test(file) || file.endsWith('-OFL.txt')) {
     await cp(`assets/social/fonts/${file}`, `dist/social/fonts/${file}`);
   }
 }
+
+// Verifica la entrada ESM que cargará Lambda, además de compilarla.
+const { handler } = await import('../dist/social/index.mjs');
+if (typeof handler !== 'function') throw new Error('El paquete social no exporta handler');
 
 for (const result of results) {
   for (const [file, info] of Object.entries(result.metafile.outputs)) {

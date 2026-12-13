@@ -4,9 +4,10 @@
  * (folio, antetítulo y fecha), canción en el orden de la página y, abajo, la funda de Daywave con
  * el vinilo de la edición. Todo en inglés y en el tema claro.
  */
+import { PREVIEW_EDITION_LABEL } from '../types.ts';
 import { isIsoDate, type IsoDate } from '../../shared/dates.ts';
 import { lockup, PALETTE as C, rect, ruleDouble, sleeve, svgText } from './brand.ts';
-import { baseline, type FontFamily } from './fonts.ts';
+import { baseline, CJK_FAMILY, titleFamily, type FontFamily } from './fonts.ts';
 import { wrapText, type MeasureText } from './layout.ts';
 import {
   SOCIAL_ART_HEIGHT,
@@ -55,48 +56,28 @@ export function folioOf(date: IsoDate): string | undefined {
 }
 
 interface EditionHead {
-  folio?: string;
+  folio?: string | undefined;
   kicker: string;
   dateLine: string;
-  /** Número de la funda y del vinilo. */
-  number: string;
-  label: string;
+  special: boolean;
 }
 
 function headOf(input: Exclude<SocialArtInput, { kind: 'prelaunch' }>): EditionHead {
-  if (input.kind === 'prelaunch-daily-test') {
+  if (input.kind === 'prelaunch-daily-test' || input.kind === 'prelaunch-extra-test') {
+    const special = input.kind === 'prelaunch-extra-test';
     return {
       folio: '000',
-      kicker: 'PRELAUNCH TEST',
-      dateLine: LAUNCH,
-      number: '000',
-      label: `DAYWAVE · PRELAUNCH TEST · ${LAUNCH} · `,
+      kicker: PREVIEW_EDITION_LABEL,
+      dateLine: `${special ? 'SPECIAL' : 'DAILY'} EDITION · ${LAUNCH}`,
+      special,
     };
   }
-  if (input.kind === 'prelaunch-extra-test') {
-    return {
-      kicker: 'PRELAUNCH TEST',
-      dateLine: `SPECIAL EDITION FORMAT · ${LAUNCH}`,
-      number: 'EXTRA',
-      label: `DAYWAVE · PRELAUNCH TEST · SPECIAL EDITION FORMAT · `,
-    };
-  }
-  const date = formatEditionDate(input.date);
-  if (input.kind === 'extra') {
-    return {
-      kicker: 'SPECIAL EDITION',
-      dateLine: date,
-      number: 'EXTRA',
-      label: `DAYWAVE · SPECIAL EDITION · ${date} · `,
-    };
-  }
-  const folio = folioOf(input.date);
+  const special = input.kind === 'extra';
   return {
-    folio,
-    kicker: 'DAILY EDITION',
-    dateLine: date,
-    number: folio ?? input.date.slice(0, 4),
-    label: `DAYWAVE · ${folio ? `EDITION ${folio} · ` : ''}${date} · `,
+    folio: special ? undefined : folioOf(input.date),
+    kicker: special ? 'SPECIAL EDITION' : 'DAILY EDITION',
+    dateLine: formatEditionDate(input.date),
+    special,
   };
 }
 
@@ -128,35 +109,22 @@ function masthead(): { svg: string; bottom: number } {
 
 const caps = { family: 'SS650' as const, size: 13, letterSpacing: 13 * 0.12 };
 
-function editionHeader(head: EditionHead, top: number, measure: MeasureText) {
-  const folioSize = 92;
-  const folioBox = folioSize * 0.78;
-  const lines = 2 * 13 * 1.5 + 4;
-  let svg = '';
-  let textX = M;
-  let boxHeight = lines;
-  if (head.folio) {
-    svg += svgText(M, top + baseline('NR520', folioSize, 0.78), head.folio, {
-      family: 'NR520',
-      size: folioSize,
-      fill: C.editionAccent,
-      letterSpacing: -0.045 * folioSize,
-    });
-    textX = M + measure(head.folio, 'NR520', folioSize, -0.045 * folioSize) + 22;
-    boxHeight = folioBox;
-  }
-  const textTop = top + (boxHeight - lines) / 2;
-  svg += svgText(textX, textTop + baseline('SS650', 13, 1.5), head.kicker, {
-    ...caps,
-    fill: C.editionAccent,
-  });
-  svg += svgText(textX, textTop + 19.5 + 4 + baseline('SS650', 13, 1.5), head.dateLine, {
-    ...caps,
-    fill: C.muted,
-  });
-  const ruleY = top + boxHeight + 16;
-  svg += rect(M, ruleY, CW, 1, C.editionLine);
-  return { svg, bottom: ruleY + 1 };
+function editionHeader(head: EditionHead, top: number) {
+  const accent = head.special ? C.accent : C.editionAccent;
+  const line = head.special ? C.accent : C.editionLine;
+  const svg =
+    svgText(M, top + 12, head.kicker, { ...caps, fill: accent }) +
+    svgText(M, top + 34, head.dateLine, { ...caps, fill: C.muted }) +
+    (head.folio
+      ? svgText(W - M, top + 32, head.folio, {
+          family: 'NR520',
+          size: 39,
+          fill: accent,
+          anchor: 'end',
+        })
+      : '') +
+    rect(M, top + 52, CW, head.special ? 3 : 1, line);
+  return { svg, bottom: top + 55 };
 }
 
 interface SongLayout {
@@ -181,11 +149,13 @@ function layoutSong(
 ): SongLayout | undefined {
   const albumLine = `${song.album.trim()} · ${song.releaseYear}`;
   const albumLines = wrapText(albumLine, { width: CW, family: 'SS400', size: 17, measure });
+  const family = titleFamily(song.title);
+  const leading = family === CJK_FAMILY ? 1.14 : 0.99;
   for (const titleSize of TITLE_SIZES) {
-    const tracking = -0.034 * titleSize;
+    const tracking = (family === CJK_FAMILY ? -0.018 : -0.034) * titleSize;
     const titleLines = wrapText(song.title, {
       width: CW,
-      family: 'NR520',
+      family,
       size: titleSize,
       letterSpacing: tracking,
       measure,
@@ -200,7 +170,7 @@ function layoutSong(
       });
       if (artistLines.length > 2 || albumLines.length > 2) continue;
       const height =
-        titleLines.length * 0.99 * titleSize +
+        titleLines.length * leading * titleSize +
         14 +
         artistLines.length * 1.16 * artistSize +
         8 +
@@ -210,13 +180,13 @@ function layoutSong(
       let y = top;
       let svg = '';
       for (const line of titleLines) {
-        svg += svgText(M, y + baseline('NR520', titleSize, 0.99), line, {
-          family: 'NR520',
+        svg += svgText(M, y + baseline(family, titleSize, leading), line, {
+          family,
           size: titleSize,
           fill: C.foreground,
           letterSpacing: tracking,
         });
-        y += 0.99 * titleSize;
+        y += leading * titleSize;
       }
       y += 14;
       for (const line of artistLines) {
@@ -244,7 +214,7 @@ function layoutSong(
 
 function coverage(song: SocialSong, covers: ArtTools['covers']) {
   return (
-    covers(song.title, 'NR520') &&
+    covers(song.title, titleFamily(song.title)) &&
     covers(song.artist, 'SS650') &&
     covers(`${song.album} · ${song.releaseYear}`, 'SS400')
   );
@@ -252,14 +222,14 @@ function coverage(song: SocialSong, covers: ArtTools['covers']) {
 
 const CLOSING = 836;
 const ART_MIN = 300;
-const ART_MAX = 420;
+const ART_MAX = 445;
 const ART_GAP = 32;
 
 /** Pie bajo el filete de cierre: lema a la izquierda y dominio a la derecha. */
-function footer(withSlogan: boolean): string {
+function footer(withSlogan: boolean, special = false): string {
   const y = CLOSING + 3 + 34;
   return (
-    rect(M, CLOSING, CW, 3, C.editionLine) +
+    rect(M, CLOSING, CW, 3, special ? C.accent : C.editionLine) +
     (withSlogan ? svgText(M, y, SLOGAN, { family: 'SS600', size: 16, fill: C.accent }) : '') +
     svgText(W - M, y, SOCIAL_DOMAIN, { family: 'SS400', size: 15, fill: C.muted, anchor: 'end' })
   );
@@ -275,7 +245,7 @@ function composeEdition(
 ): ComposedArt {
   const head = headOf(input);
   const top = masthead();
-  const header = editionHeader(head, top.bottom + 24, tools.measure);
+  const header = editionHeader(head, top.bottom + 21);
   const textTop = header.bottom + 26;
 
   let degraded: SocialArtDegradation | undefined;
@@ -288,17 +258,18 @@ function composeEdition(
   }
 
   const artWidth = artWidthFor(song?.bottom ?? textTop);
+  const visualTop = (song?.bottom ?? textTop) + ART_GAP;
+  const visualBottom = CLOSING - ART_GAP;
   const art = sleeve({
-    x: M,
-    y: CLOSING - ART_GAP - 0.7 * artWidth,
+    x: head.special ? W - M - artWidth : (W - artWidth) / 2,
+    y: (visualTop + visualBottom - 0.7 * artWidth) / 2,
     width: artWidth,
-    number: head.number,
-    label: head.label,
-    numberSize: 0.26 * artWidth,
+    special: head.special,
+    label: 'DAYWAVE · ONE DAY. ONE SONG. ONE WORLD. · ',
     measure: tools.measure,
   });
 
-  const inner = art.svg + top.svg + header.svg + (song?.svg ?? '') + footer(true);
+  const inner = art.svg + top.svg + header.svg + (song?.svg ?? '') + footer(true, head.special);
   return {
     svg: canvas(inner),
     ...(degraded ? { degraded } : {}),

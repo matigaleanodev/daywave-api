@@ -207,7 +207,11 @@ export function createThreadsClient(
         retryAfter && /^\d+$/.test(retryAfter)
           ? Math.ceil(now() / 1000) + Number(retryAfter)
           : undefined;
-      throw new CallFailure(classifyMetaError(response.status, detail), {
+      const kind =
+        method === 'POST' && !detail && response.status < 500
+          ? 'INVALID_RESPONSE'
+          : classifyMetaError(response.status, detail);
+      throw new CallFailure(kind, {
         status: response.status,
         ...(detail && { detail }),
         ...(retryAt !== undefined && { retryAt }),
@@ -343,7 +347,7 @@ export function createThreadsClient(
       }
       const paging = body.paging as { next?: unknown; cursors?: { after?: unknown } } | undefined;
       const cursor = paging?.cursors?.after;
-      if (body.data.length === 0 || paging?.next === undefined) return null;
+      if (paging?.next === undefined) return null;
       if (typeof cursor !== 'string' || cursor === '' || seen.has(cursor)) {
         throw new CallFailure('INVALID_RESPONSE');
       }
@@ -480,7 +484,10 @@ export function createThreadsClient(
     try {
       const body = await read(versioned('debug_token'), { input_token: credentials.accessToken });
       const data = body.data as Record<string, unknown> | undefined;
-      if (data?.user_id !== undefined && data.user_id !== identity.id) {
+      if (
+        data?.is_valid === false ||
+        (data?.user_id !== undefined && data.user_id !== identity.id)
+      ) {
         throw new SocialRequestError('AUTH', { beforeWrite: true });
       }
       if (typeof data?.expires_at === 'number' && data.expires_at > 0) {

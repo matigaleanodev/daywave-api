@@ -46,6 +46,8 @@ export interface SocialEnvironment {
 export interface SocialDependencyOptions {
   /** Donde se suben las imágenes para que Meta las descargue. Sin host, nada se publica. */
   imageHost?: SocialImageHost;
+  renderer?: Parameters<typeof createSocialComposer>[0]['renderer'];
+  renewThreadsToken?: boolean;
 }
 
 /** Sin host de imágenes ningún canal puede publicar: queda bloqueado localmente y se corrige. */
@@ -92,25 +94,15 @@ export function createSocialDependencies(
   const parameters = new SsmParameterStore(ssm);
   const now = () => new Date();
 
-  let meta: Promise<{ graph: GraphClient; pageId: string; instagramUserId: string }> | undefined;
+  let meta: Promise<GraphClient> | undefined;
   const loadMeta = () =>
     (meta ??= (async () => {
-      const { metaAppSecret, metaPageId, metaPageAccessToken, metaInstagramUserId } =
-        PARAMETER_KEYS;
-      const read = await readParameters(parameters, prefix, [
-        metaAppSecret,
-        metaPageId,
-        metaPageAccessToken,
-        metaInstagramUserId,
-      ]);
-      return {
-        graph: createGraphClient({
-          accessToken: read.require(metaPageAccessToken),
-          appSecret: read.require(metaAppSecret),
-        }),
-        pageId: read.require(metaPageId),
-        instagramUserId: read.require(metaInstagramUserId),
-      };
+      const { metaAppSecret, metaPageAccessToken } = PARAMETER_KEYS;
+      const read = await readParameters(parameters, prefix, [metaAppSecret, metaPageAccessToken]);
+      return createGraphClient({
+        accessToken: read.require(metaPageAccessToken),
+        appSecret: read.require(metaAppSecret),
+      });
     })().catch((error: unknown) => {
       meta = undefined;
       throw error;
@@ -118,16 +110,24 @@ export function createSocialDependencies(
 
   const loaders: Record<SocialChannel, () => Promise<SocialChannelClient>> = {
     instagram: async () => {
-      const { graph, instagramUserId } = await loadMeta();
+      const { metaInstagramUserId } = PARAMETER_KEYS;
+      const read = await readParameters(parameters, prefix, [metaInstagramUserId]);
       return createInstagramChannel({
-        graph,
-        instagramUserId,
+        graph: await loadMeta(),
+        instagramUserId: read.require(metaInstagramUserId),
         expectedUsername: OFFICIAL_SOCIAL_USERNAME,
       });
     },
     facebook: async () => {
-      const { graph, pageId, instagramUserId } = await loadMeta();
-      return createFacebookChannel({ graph, pageId, instagramUserId });
+      const { metaPageId, metaInstagramUserId } = PARAMETER_KEYS;
+      const read = await readParameters(parameters, prefix, [metaPageId, metaInstagramUserId]);
+      return createFacebookChannel({
+        graph: await loadMeta(),
+        pageId: read.require(metaPageId),
+        ...(read.optional(metaInstagramUserId) && {
+          instagramUserId: read.optional(metaInstagramUserId)!,
+        }),
+      });
     },
     threads: async () => {
       const username = OFFICIAL_SOCIAL_USERNAME;
@@ -135,9 +135,14 @@ export function createSocialDependencies(
       const userId = (await readParameters(parameters, prefix, [threadsUserId])).require(
         threadsUserId,
       );
+      const store = ssmThreadsTokenStore(ssm, prefix);
+      if (options.renewThreadsToken === false) {
+        const { accessToken } = await store.read();
+        return createThreadsClient({ accessToken, userId, username });
+      }
       const token = await currentThreadsToken({
         now,
-        store: ssmThreadsTokenStore(ssm, prefix),
+        store,
         refresh: (accessToken) =>
           createThreadsClient({ accessToken, userId, username }).refreshAccessToken(),
       });
@@ -160,11 +165,13 @@ export function createSocialDependencies(
   const composer = options.imageHost
     ? createSocialComposer({
         host: options.imageHost,
-        renderer: () =>
-          loadSocialArtRendererFromDisk({
-            wasmPath: join(artDir, 'index_bg.wasm'),
-            fontsDir: join(artDir, 'fonts'),
-          }),
+        renderer:
+          options.renderer ??
+          (() =>
+            loadSocialArtRendererFromDisk({
+              wasmPath: join(artDir, 'index_bg.wasm'),
+              fontsDir: join(artDir, 'fonts'),
+            })),
       })
     : IMAGE_HOST_MISSING;
 

@@ -122,17 +122,20 @@ export async function publishToChannel(
   client: SocialChannelClient,
   edition: SocialEdition,
   scope: DistributionScope,
+  cutoff = Infinity,
 ): Promise<ChannelResult> {
   const ref: DistributionRef = { scope, key: edition.key, channel: client.channel };
   const base = { key: ref.key, channel: ref.channel };
   const current = await deps.store.read(ref);
   if (current && !attemptable(current, deps.now())) return { ...base, ...current };
 
+  if (deps.now().getTime() >= cutoff) return { ...base, status: 'NOT_FOUND' };
   const draft = await draftFor(deps.composer, edition, client.channel);
   if (!draft.ok) return blockChannel(deps, ref, draft.reason);
 
   const attemptId = randomUUID();
   const at = deps.now().toISOString();
+  if (Date.parse(at) >= cutoff) return { ...base, status: 'NOT_FOUND' };
   const corrected = current && isLocalBlock(current) ? current : undefined;
   if (!(await deps.store.reserve(ref, attemptId, at, corrected))) {
     return { ...base, status: 'RESERVED' };
@@ -141,7 +144,7 @@ export async function publishToChannel(
   let outcome: Omit<DistributionOutcome, 'updatedAt'>;
   try {
     const published = await client.publish(draft.post, {
-      deadline: Date.parse(at) + RESERVATION_MS,
+      deadline: Math.min(Date.parse(at) + RESERVATION_MS, cutoff),
     });
     outcome = {
       status: 'POSTED',

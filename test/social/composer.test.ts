@@ -52,11 +52,13 @@ describe('createSocialComposer', () => {
     expect(result.post.text).toContain(edition.permalink);
     expect(result.post.text).toContain('Daily edition 002');
     expect(result.post.image).toEqual({
-      url: 'https://images.test/2027-01-02.jpg',
+      url: expect.stringMatching(/^https:\/\/images\.test\/2027-01-02-[a-f0-9]{64}\.jpg$/),
       alt: expect.stringContaining('Daywave daily edition 002'),
     });
     expect(inputs).toEqual([expect.objectContaining({ kind: 'daily', date: '2027-01-02' })]);
-    expect(host.uploads).toEqual([{ key: '2027-01-02.jpg', contentType: 'image/jpeg' }]);
+    expect(host.uploads).toEqual([
+      { key: expect.stringMatching(/^2027-01-02-[a-f0-9]{64}\.jpg$/), contentType: 'image/jpeg' },
+    ]);
   });
 
   it('renderiza y sube la imagen una sola vez para los tres canales de una edición', async () => {

@@ -45,6 +45,33 @@ const prelaunch: SocialEdition = {
 const lines = (text: string) => text.split('\n');
 
 describe('composeSocialText', () => {
+  it('conserva los nombres originales y añade la romanización al texto y los temas', () => {
+    const edition = {
+      key: 'pre_romanized',
+      kind: 'prelaunch' as const,
+      editionDate: '2026-12-13' as const,
+      title: '真夜中のドア〜stay with me',
+      artist: '松原みき',
+      album: 'Pocket Park',
+      releaseYear: 1979,
+      note: 'Listen for how the backing voices answer the chorus.',
+      permalink: 'https://daywave.matiasgaleano.dev/en#prelaunch-romanized',
+      romanized: { title: 'Mayonaka no Door', artist: 'Miki Matsubara' },
+    };
+    const instagram = composeSocialText('instagram', edition);
+    const threads = composeSocialText('threads', edition);
+    expect(instagram).toMatchObject({
+      ok: true,
+      text: expect.stringContaining(
+        '真夜中のドア〜stay with me (Mayonaka no Door) · 松原みき (Miki Matsubara)',
+      ),
+    });
+    expect(instagram.ok && instagram.text).toContain(
+      '#松原みき #真夜中のドアStayWithMe #MikiMatsubara #MayonakaNoDoor',
+    );
+    expect(threads.ok && threads.text.split('\n').at(-1)).toBe('#MikiMatsubara');
+  });
+
   it('Instagram: edición, canción, nota completa, enlace permanente y hashtags', () => {
     expect(composeSocialText('instagram', daily)).toEqual({
       ok: true,
@@ -126,7 +153,7 @@ describe('composeSocialText', () => {
       expect(result.ok).toBe(true);
       if (!result.ok) continue;
       expect(lines(result.text)[0]).toBe(
-        'Prelaunch test · Daywave launches January 1, 2027. This post previews the daily edition format.',
+        'PREVIEW EDITION · 000 · daily edition. Daywave launches January 1, 2027.',
       );
       expect(result.text).toContain(prelaunch.permalink);
       expect(result.text).not.toMatch(/edition 0\d\d|December 20/i);
@@ -136,7 +163,7 @@ describe('composeSocialText', () => {
       prelaunch: { format: 'extra', label: 'Prelaunch test' },
     });
     expect(asExtra.ok && lines(asExtra.text)[0]).toBe(
-      'Prelaunch test · Daywave launches January 1, 2027. This post previews the special edition format.',
+      'PREVIEW EDITION · 000 · special edition. Daywave launches January 1, 2027.',
     );
   });
 
@@ -185,7 +212,7 @@ describe('composeSocialAltText', () => {
     );
     expect(composeSocialAltText(extra)).toMatch(/^Daywave special edition, January 8, 2027: /);
     expect(composeSocialAltText(prelaunch)).toMatch(
-      /^Daywave prelaunch test of the daily edition format: /,
+      /^Daywave preview of the daily edition format: /,
     );
     expect(composeSocialAltText(daily).length).toBeLessThanOrEqual(1000);
   });

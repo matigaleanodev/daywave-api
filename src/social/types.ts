@@ -8,6 +8,14 @@
  */
 import type { IsoDate } from '../shared/dates.ts';
 
+export const PREVIEW_EDITION_LABEL = 'PREVIEW EDITION';
+
+export interface RomanizedNames {
+  title?: string;
+  artist?: string;
+  album?: string;
+}
+
 export const SOCIAL_CHANNELS = ['instagram', 'threads', 'facebook'] as const;
 export type SocialChannel = (typeof SOCIAL_CHANNELS)[number];
 
@@ -33,6 +41,7 @@ export interface SocialEdition {
   title: string;
   artist: string;
   album: string;
+  romanized?: RomanizedNames;
   releaseYear: number;
   /** Nota editorial en inglés (`descriptionEn`), completa y sin recortes. */
   note: string;

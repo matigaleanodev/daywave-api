@@ -9,7 +9,7 @@ import { initWasm, Resvg } from '@resvg/resvg-wasm';
 import jpeg from 'jpeg-js';
 import { escapeXml } from './brand.ts';
 import { composeSocialArt, type ArtTools } from './compose.ts';
-import { cmapCoverage, FONT_FILES, type FontFamily } from './fonts.ts';
+import { cmapCoverage, CJK_FAMILY, CJK_FILE, FONT_FILES } from './fonts.ts';
 import type { MeasureText } from './layout.ts';
 import {
   SOCIAL_ART_HEIGHT,
@@ -25,7 +25,8 @@ const JPEG_QUALITY = 90;
 export interface SocialArtAssets {
   /** Contenido de `@resvg/resvg-wasm/index_bg.wasm`. */
   wasm: Uint8Array;
-  fonts: Record<FontFamily, Uint8Array>;
+  fonts: Record<(typeof FONT_FILES)[number], Uint8Array>;
+  cjk: Uint8Array;
 }
 
 // initWasm solo puede ejecutarse una vez por proceso.
@@ -35,7 +36,8 @@ export async function loadSocialArtRenderer(assets: SocialArtAssets): Promise<So
   wasmReady ??= initWasm(assets.wasm);
   await wasmReady;
 
-  const fontBuffers = FONT_FILES.map((family) => assets.fonts[family]);
+  const fontBuffers = [...FONT_FILES.map((family) => assets.fonts[family]), assets.cjk];
+  const fallbackCoverage = cmapCoverage(assets.cjk);
   const coverage = new Map(
     FONT_FILES.map((family) => [family, cmapCoverage(assets.fonts[family])]),
   );
@@ -46,7 +48,7 @@ export async function loadSocialArtRenderer(assets: SocialArtAssets): Promise<So
     const key = `${family}|${size}|${letterSpacing}|${text}`;
     const cached = widths.get(key);
     if (cached !== undefined) return cached;
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="8000" height="600"><text x="0" y="300" font-family="${family}" font-size="${size}" letter-spacing="${letterSpacing}">${escapeXml(text)}</text></svg>`;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="8000" height="600"><text x="0" y="300" font-family="${family === CJK_FAMILY ? CJK_FAMILY : `${family}, ${CJK_FAMILY}`}" font-size="${size}" letter-spacing="${letterSpacing}">${escapeXml(text)}</text></svg>`;
     const resvg = new Resvg(svg, options);
     const box = resvg.getBBox();
     resvg.free();
@@ -55,11 +57,12 @@ export async function loadSocialArtRenderer(assets: SocialArtAssets): Promise<So
     widths.set(key, width);
     return width;
   };
-  const covers = (text: string, family: FontFamily) => {
-    const glyphs = coverage.get(family)!;
+  const covers = (text: string, family: Parameters<MeasureText>[1]) => {
+    const glyphs = family === CJK_FAMILY ? fallbackCoverage : coverage.get(family)!;
     for (const char of text) {
       if (/\s/u.test(char)) continue;
-      if (!glyphs.has(char.codePointAt(0)!)) return false;
+      const code = char.codePointAt(0)!;
+      if (!glyphs.has(code) && !fallbackCoverage.has(code)) return false;
     }
     return true;
   };
@@ -106,13 +109,14 @@ export async function loadSocialArtRendererFromDisk(paths: {
   wasmPath: string;
   fontsDir: string;
 }): Promise<SocialArtRenderer> {
-  const [wasm, ...fonts] = await Promise.all([
+  const [wasm, cjk, ...fonts] = await Promise.all([
     readFile(paths.wasmPath),
+    readFile(join(paths.fontsDir, CJK_FILE)),
     ...FONT_FILES.map((family) => readFile(join(paths.fontsDir, `${family}.ttf`))),
   ]);
-  const byFamily = {} as Record<FontFamily, Uint8Array>;
+  const byFamily = {} as SocialArtAssets['fonts'];
   FONT_FILES.forEach((family, i) => {
     byFamily[family] = fonts[i]!;
   });
-  return loadSocialArtRenderer({ wasm: wasm!, fonts: byFamily });
+  return loadSocialArtRenderer({ wasm: wasm!, fonts: byFamily, cjk: cjk! });
 }

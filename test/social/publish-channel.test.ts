@@ -28,6 +28,27 @@ describe('publishToChannel', () => {
     });
   });
 
+  it('no reserva ni publica si componer la imagen cruza el cierre editorial', async () => {
+    let now = new Date('2027-01-03T11:59:59Z');
+    const { deps, client, composer, store } = setup(() => now);
+    deps.composer = {
+      async compose(edition, channel) {
+        now = new Date('2027-01-03T12:00:00Z');
+        return composer.compose(edition, channel);
+      },
+      calls: composer.calls,
+    };
+    await publishToChannel(
+      deps,
+      client,
+      socialEdition(),
+      'official',
+      Date.parse('2027-01-03T12:00:00Z'),
+    );
+    expect(client.publishCalls).toBe(0);
+    expect(await store.read(ref)).toBeUndefined();
+  });
+
   it('publica una sola vez con dos ejecuciones concurrentes', async () => {
     const { deps, client } = setup();
     const results = await Promise.all([

@@ -133,6 +133,17 @@ describe('Facebook Page client', () => {
     });
   });
 
+  it('no atribuye una publicación con un marcador que solo comparte el prefijo', async () => {
+    const { client, deadline } = setup();
+    await client.publish(
+      { ...post, caption: `Other edition ${MARKER}-long` },
+      { deadline: deadline() },
+    );
+    await expect(
+      client.reconcile({ since: new Date('2027-01-01T00:00:00Z'), marker: MARKER }),
+    ).resolves.toEqual({ status: 'ABSENT' });
+  });
+
   it('la verificación informa la página y la cuenta de Instagram vinculada', async () => {
     const { meta, client } = setup();
     await expect(client.check()).resolves.toEqual({

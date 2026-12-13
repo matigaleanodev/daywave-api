@@ -269,6 +269,7 @@ describe('Threads client: publicación', () => {
 
     it.each([
       ['un timeout', { kind: 'timeout' } as const],
+      ['un 400 sin error estructurado', { kind: 'http', status: 400 } as const],
       ['un 503', { kind: 'http', status: 503 } as const],
       ['un error transitorio de Meta', { kind: 'graph-error', status: 500, code: 2 } as const],
       ['un duplicado', { kind: 'graph-error', code: 506 } as const],

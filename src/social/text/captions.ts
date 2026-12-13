@@ -22,7 +22,7 @@
  */
 import { buildHashtags, hasAdditionalUrl, toHashtag } from '../../x-posts/post-text.ts';
 import { folioOf } from '../art/compose.ts';
-import type { SocialChannel, SocialEdition } from '../types.ts';
+import { PREVIEW_EDITION_LABEL, type SocialChannel, type SocialEdition } from '../types.ts';
 
 /** Límite del texto de una publicación de Instagram (caption). */
 export const INSTAGRAM_CAPTION_MAX = 2200;
@@ -65,12 +65,19 @@ const formatName = (format: 'daily' | 'extra') =>
 function header(edition: SocialEdition): string {
   if (edition.kind === 'prelaunch') {
     const format = formatName(edition.prelaunch?.format ?? 'daily');
-    return `Prelaunch test · ${LAUNCH} This post previews the ${format} format.`;
+    return `${PREVIEW_EDITION_LABEL} · 000 · ${format}. ${LAUNCH}`;
   }
   const date = formatEnglishDate(edition.editionDate);
   if (edition.kind === 'extra') return `Special edition · ${date}`;
   const folio = folioOf(edition.editionDate);
   return `Daily edition${folio ? ` ${folio}` : ''} · ${date}`;
+}
+
+function withRomanized(original: string, romanized?: string) {
+  const name = romanized?.trim();
+  return name && name.toLocaleLowerCase('und') !== original.toLocaleLowerCase('und')
+    ? `${original} (${name})`
+    : original;
 }
 
 const length = (text: string) => [...text].length;
@@ -105,24 +112,41 @@ export function composeSocialText(
   ) {
     return { ok: false, reason: 'INCOMPLETE_TRACK' };
   }
-  const fields = [title, artist, album, note];
+  const { romanized } = edition;
+  const fields = [title, artist, album, note, ...Object.values(romanized ?? {})];
   if (fields.some((value) => /\p{RGI_Emoji}/v.test(value))) {
     return { ok: false, reason: 'EMOJI_NOT_ALLOWED' };
   }
   if (fields.some(hasAdditionalUrl)) return { ok: false, reason: 'ADDITIONAL_URL' };
 
-  const body = [`${title} · ${artist} (${edition.releaseYear})`, '', note, '', edition.permalink];
+  const body = [
+    `${withRomanized(title, romanized?.title)} · ${withRomanized(artist, romanized?.artist)} (${edition.releaseYear})`,
+    '',
+    note,
+    '',
+    edition.permalink,
+  ];
   const head = header(edition);
 
   if (channel !== 'threads') {
-    const text = assemble({ head, body, tags: buildHashtags({ artist, album, title }).join(' ') });
+    const tags = romanized
+      ? [artist, title, romanized.artist, romanized.title, album, romanized.album]
+          .flatMap((name) => (name ? [toHashtag(name)] : []))
+          .filter((tag): tag is string => Boolean(tag))
+          .filter(
+            (tag, i, all) =>
+              all.findIndex((other) => other.toLowerCase() === tag.toLowerCase()) === i,
+          )
+          .slice(0, channel === 'instagram' ? 5 : undefined)
+      : buildHashtags({ artist, album, title });
+    const text = assemble({ head, body, tags: tags.join(' ') });
     const size = length(text);
     return size > LIMITS[channel]
       ? { ok: false, reason: 'TOO_LONG', text, length: size }
       : { ok: true, text };
   }
 
-  const topic = toHashtag(artist);
+  const topic = toHashtag(romanized?.artist ?? artist);
   const tags = topic && topic.length - 1 <= THREADS_TOPIC_MAX ? topic : undefined;
   const candidates = [
     assemble({ head, body, tags }),
@@ -137,10 +161,10 @@ export function composeSocialText(
 
 /** Texto alternativo de la imagen: la edición y una descripción de la ilustración. */
 export function composeSocialAltText(edition: SocialEdition): string {
-  const song = `${edition.title.trim()} by ${edition.artist.trim()}, from ${edition.album.trim()} (${edition.releaseYear})`;
+  const song = `${withRomanized(edition.title.trim(), edition.romanized?.title)} by ${withRomanized(edition.artist.trim(), edition.romanized?.artist)}, from ${withRomanized(edition.album.trim(), edition.romanized?.album)} (${edition.releaseYear})`;
   let subject: string;
   if (edition.kind === 'prelaunch') {
-    subject = `Daywave prelaunch test of the ${formatName(edition.prelaunch?.format ?? 'daily')} format`;
+    subject = `Daywave preview of the ${formatName(edition.prelaunch?.format ?? 'daily')} format`;
   } else {
     const date = formatEnglishDate(edition.editionDate);
     const folio = folioOf(edition.editionDate);
