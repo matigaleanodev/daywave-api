@@ -20,6 +20,11 @@ export const STACK = 'tracks365-api';
 export const FOUNDATION_STACK = 'tracks365-foundation';
 /** Nombre de la API HTTP: lo usa el stack y la condición IAM `apigateway:Request/ApiName`. */
 export const API_NAME = '365-tracks-api';
+/**
+ * API protegida, separada de la pública: su CORS (que es de toda la API en HTTP API) no la alcanza
+ * y su throttle es propio. Todas sus rutas exigen SigV4 (autorización IAM).
+ */
+export const ADMIN_API_NAME = '365-tracks-admin-api';
 export const BUCKET = `tracks365-assets-${ACCOUNT}-${REGION}`;
 export const ASSET_PREFIX = `${STACK}/`;
 export const TABLE_NAME = 'tracks365-tracks';
@@ -27,12 +32,20 @@ export const TABLE_NAME = 'tracks365-tracks';
 export const SCHEDULE_NAME = 'tracks365-daily-track';
 export const PLAYLIST_SCHEDULE_NAME = 'tracks365-playlist-sync';
 export const X_POST_SCHEDULE_NAME = 'tracks365-x-post';
+/** Tick horario de la Lambda editorial; se sintetiza siempre deshabilitado salvo autorización. */
+export const EDITORIAL_SCHEDULE_NAME = 'tracks365-editorial-tick';
+/** Avisos operativos de la operación editorial (correo por suscripción confirmada a mano). */
+export const ALERTS_TOPIC_NAME = 'tracks365-editorial-alerts';
+/** Prefijo de las alarmas de CloudWatch del stack (las crea el stack de la API). */
+export const ALARM_PREFIX = 'tracks365-api-';
 
 export const FUNCTIONS = {
   http: `${STACK}-http`,
   generate: `${STACK}-generate`,
   playlist: `${STACK}-playlist`,
   xpost: `${STACK}-xpost`,
+  admin: `${STACK}-admin`,
+  editorial: `${STACK}-editorial`,
 } as const;
 
 /**
@@ -62,7 +75,7 @@ const parameterArn = (name: string) => `arn:aws:ssm:${REGION}:${ACCOUNT}:paramet
 
 /** Roles que crea la fundación y que el stack de la API solo importa. */
 const BOUNDARY_ROLES = {
-  runtime: ['http', 'generate', 'playlist', 'scheduler', 'xpost'],
+  runtime: ['http', 'generate', 'playlist', 'scheduler', 'xpost', 'admin', 'editorial'],
   delivery: ['cloudformation', 'prepare', 'execute', 'secrets'],
 } as const;
 export const ROLE_NAMES = [...BOUNDARY_ROLES.runtime, ...BOUNDARY_ROLES.delivery] as const;
@@ -103,6 +116,9 @@ type Json = Record<string, unknown>;
 const stackArn = (stack: string) => `arn:aws:cloudformation:${REGION}:${ACCOUNT}:stack/${stack}/*`;
 const assetArn = `arn:aws:s3:::${BUCKET}/${ASSET_PREFIX}*`;
 const tableArn = `arn:aws:dynamodb:${REGION}:${ACCOUNT}:table/${TABLE_NAME}`;
+export const alertsTopicArn = `arn:aws:sns:${REGION}:${ACCOUNT}:${ALERTS_TOPIC_NAME}`;
+const scheduleArn = (name: string) =>
+  `arn:aws:scheduler:${REGION}:${ACCOUNT}:schedule/default/${name}`;
 const functionArn = (name: string) => `arn:aws:lambda:${REGION}:${ACCOUNT}:function:${name}`;
 const logGroupArn = (name: string) =>
   `arn:aws:logs:${REGION}:${ACCOUNT}:log-group:/aws/lambda/${name}`;
@@ -157,9 +173,55 @@ const leadingKeys = (...keys: string[]) => ({
   Null: { 'dynamodb:LeadingKeys': 'false' },
 });
 
+/** Como `leadingKeys`, con prefijos (`EVENT#*`): el historial lleva el año en la partición. */
+const leadingKeysLike = (keys: readonly string[]) => ({
+  'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': [...keys] },
+  Null: { 'dynamodb:LeadingKeys': 'false' },
+});
+
+/**
+ * Particiones que escriben los casos de uso editoriales (src/editorial y la operación de la 06b).
+ * Quedan fuera las de la playlist, el bot de X, el catálogo canónico y el curador.
+ */
+export const EDITORIAL_WRITE_PARTITIONS = [
+  'TRACK',
+  'DAY',
+  'ENTRY',
+  'CLAIM',
+  'ARTIST',
+  'VETO',
+  'GUARD',
+  'LINK',
+  'REQ',
+  'WORKREF',
+  'CONFIG',
+  'BANK',
+  'ALERT',
+  'JOB',
+  'EVENT#*',
+] as const;
+/** Lectura del catálogo canónico: se lee y se condiciona en las transacciones, no se escribe. */
+export const CATALOG_READ_PARTITIONS = ['WORK', 'CATART', 'XREF'] as const;
+
+/**
+ * Admin y editorial usan los mismos casos de uso. Las transacciones condicionales piden cada acción
+ * por ítem (Put, Delete y ConditionCheck); no hay Scan ni UpdateItem.
+ */
+const editorialData = () => [
+  allow(
+    ['dynamodb:ConditionCheckItem', 'dynamodb:GetItem', 'dynamodb:Query'],
+    [tableArn],
+    leadingKeysLike([...EDITORIAL_WRITE_PARTITIONS, ...CATALOG_READ_PARTITIONS]),
+  ),
+  allow(
+    ['dynamodb:DeleteItem', 'dynamodb:PutItem'],
+    [tableArn],
+    leadingKeysLike(EDITORIAL_WRITE_PARTITIONS),
+  ),
+];
+
 /** Permisos de cada rol precreado. Cada uno es la unión mínima de lo que su función necesita. */
 export function rolePolicies(): Record<RoleName, Json[]> {
-  const functionArns = Object.values(FUNCTIONS).map(functionArn);
   return {
     // La API pública solo lee la proyección: propuestas, vetos e historial quedan fuera de su alcance.
     http: [
@@ -207,6 +269,19 @@ export function rolePolicies(): Record<RoleName, Json[]> {
       allow(['dynamodb:UpdateItem'], [tableArn], leadingKeys('xpost')),
       allow(['ssm:GetParameters'], X_SSM_PARAMETERS.map(parameterArn)),
     ],
+    // API protegida: responde a Mati con los casos de uso editoriales. Sin credenciales de terceros.
+    admin: [lambdaLogs(FUNCTIONS.admin), ...editorialData()],
+    // Tick editorial: casos de uso, avisos por SNS y lectura de disponibilidad en Spotify con la
+    // app (client credentials). No ve OpenAI ni el refresh token de la playlist.
+    editorial: [
+      lambdaLogs(FUNCTIONS.editorial),
+      ...editorialData(),
+      allow(['sns:Publish'], [alertsTopicArn]),
+      allow(
+        ['ssm:GetParameters'],
+        [SSM_PARAMETERS.spotifyClientId, SSM_PARAMETERS.spotifyClientSecret].map(parameterArn),
+      ),
+    ],
     // Sincroniza los parámetros exactos y respeta el refresh token de Spotify si ya rotó.
     secrets: [
       // Historial solo del refresh token: detecta un valor de la fuente que ya fue reemplazado.
@@ -229,6 +304,7 @@ export function rolePolicies(): Record<RoleName, Json[]> {
           functionArn(FUNCTIONS.generate),
           functionArn(FUNCTIONS.playlist),
           functionArn(FUNCTIONS.xpost),
+          functionArn(FUNCTIONS.editorial),
         ],
       ),
     ],
@@ -294,11 +370,12 @@ export function rolePolicies(): Record<RoleName, Json[]> {
           'lambda:UntagResource',
           'lambda:ListTags',
         ],
-        functionArns,
+        // Mismo criterio que los grupos de logs: solo las funciones con el prefijo del stack.
+        [functionArn(`${STACK}-*`)],
       ),
       allow(
         ['iam:PassRole'],
-        [roleArn('http'), roleArn('generate'), roleArn('playlist'), roleArn('xpost')],
+        ['http', 'generate', 'playlist', 'xpost', 'admin', 'editorial'].map(roleArn),
         {
           StringEquals: { 'iam:PassedToService': 'lambda.amazonaws.com' },
         },
@@ -313,9 +390,33 @@ export function rolePolicies(): Record<RoleName, Json[]> {
           'scheduler:UpdateSchedule',
           'scheduler:DeleteSchedule',
         ],
-        [SCHEDULE_NAME, PLAYLIST_SCHEDULE_NAME, X_POST_SCHEDULE_NAME].map(
-          (name) => `arn:aws:scheduler:${REGION}:${ACCOUNT}:schedule/default/${name}`,
+        [SCHEDULE_NAME, PLAYLIST_SCHEDULE_NAME, X_POST_SCHEDULE_NAME, EDITORIAL_SCHEDULE_NAME].map(
+          scheduleArn,
         ),
+      ),
+      allow(
+        [
+          'sns:CreateTopic',
+          'sns:DeleteTopic',
+          'sns:GetTopicAttributes',
+          'sns:SetTopicAttributes',
+          'sns:TagResource',
+          'sns:UntagResource',
+          'sns:ListTagsForResource',
+        ],
+        [alertsTopicArn],
+      ),
+      // Alarmas de las Lambdas de jobs; solo con el prefijo del stack.
+      allow(
+        [
+          'cloudwatch:PutMetricAlarm',
+          'cloudwatch:DeleteAlarms',
+          'cloudwatch:DescribeAlarms',
+          'cloudwatch:TagResource',
+          'cloudwatch:UntagResource',
+          'cloudwatch:ListTagsForResource',
+        ],
+        [`arn:aws:cloudwatch:${REGION}:${ACCOUNT}:alarm:${ALARM_PREFIX}*`],
       ),
       allow(
         [
@@ -328,14 +429,16 @@ export function rolePolicies(): Record<RoleName, Json[]> {
           'logs:ListTagsForResource',
           'logs:GetDataProtectionPolicy',
         ],
-        Object.values(FUNCTIONS).flatMap((name) => [logGroupArn(name), `${logGroupArn(name)}:*`]),
+        // Prefijo del stack en vez de dos ARN por función: cubre exactamente los grupos de las
+        // Lambdas del stack (todas se llaman `tracks365-api-*`) y entra en la cuota del techo.
+        [`${logGroupArn(`${STACK}-`)}*`],
       ),
       allow(['logs:DescribeLogGroups'], ['*'], {
         StringEquals: { 'aws:RequestedRegion': REGION },
       }),
-      // La API HTTP se crea con este nombre fijo; el resto de acciones se limita a APIs HTTP.
+      // Las APIs HTTP se crean con estos nombres fijos; el resto de acciones se limita a APIs HTTP.
       allow(['apigateway:POST'], [`arn:aws:apigateway:${REGION}::/apis`], {
-        StringEquals: { 'apigateway:Request/ApiName': API_NAME },
+        StringEquals: { 'apigateway:Request/ApiName': [API_NAME, ADMIN_API_NAME] },
       }),
       allow(
         [
@@ -360,6 +463,8 @@ export const roleTrust = (name: RoleName): Json => {
     case 'generate':
     case 'playlist':
     case 'xpost':
+    case 'admin':
+    case 'editorial':
       return serviceTrust('lambda.amazonaws.com');
     case 'scheduler':
       return serviceTrust('scheduler.amazonaws.com');

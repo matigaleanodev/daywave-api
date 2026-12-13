@@ -1,16 +1,22 @@
 import { fileURLToPath } from 'node:url';
 import { CfnOutput, Duration, RemovalPolicy, Stack, type StackProps } from 'aws-cdk-lib';
 import * as apigwv2 from 'aws-cdk-lib/aws-apigatewayv2';
+import { HttpIamAuthorizer } from 'aws-cdk-lib/aws-apigatewayv2-authorizers';
 import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as scheduler from 'aws-cdk-lib/aws-scheduler';
+import * as sns from 'aws-cdk-lib/aws-sns';
 import type { Construct } from 'constructs';
+import { ADMIN_ROUTES, adminPath } from '../src/admin/route-table.ts';
 import type { StackConfig } from './config.ts';
 import {
+  ADMIN_API_NAME,
+  ALERTS_TOPIC_NAME,
   API_NAME,
+  EDITORIAL_SCHEDULE_NAME,
   FUNCTIONS,
   PLAYLIST_SCHEDULE_NAME,
   roleArn,
@@ -26,6 +32,8 @@ export interface LambdaCode {
   generateDailyTrack: lambda.Code;
   syncPlaylist: lambda.Code;
   xPost: lambda.Code;
+  admin: lambda.Code;
+  editorial: lambda.Code;
 }
 
 export interface Tracks365ApiStackProps extends StackProps {
@@ -36,6 +44,8 @@ export interface Tracks365ApiStackProps extends StackProps {
 
 const API_ROUTES = ['/api/tracks/today', '/api/tracks/{date}', '/api/tracks'] as const;
 const THROTTLE = { rateLimit: 50, burstLimit: 100 };
+/** La API protegida la usa una sola persona desde la CLI: un tope bajo limita abuso y errores. */
+const ADMIN_THROTTLE = { rateLimit: 2, burstLimit: 5 };
 
 function builtCode(directory: string): lambda.Code {
   return lambda.Code.fromAsset(fileURLToPath(new URL(`../dist/${directory}`, import.meta.url)));
@@ -50,6 +60,8 @@ export class Tracks365ApiStack extends Stack {
       generateDailyTrack: builtCode('generate-daily-track'),
       syncPlaylist: builtCode('sync-playlist'),
       xPost: builtCode('x-post'),
+      admin: builtCode('admin'),
+      editorial: builtCode('editorial'),
     };
 
     // Un ítem por fecha: pk constante + sk = fecha. Permite GetItem por fecha, Query ordenado
@@ -146,6 +158,65 @@ export class Tracks365ApiStack extends Stack {
       throttle: THROTTLE,
     });
 
+    // Operación editorial (06b): casos de uso con escritura, separados de la Lambda pública,
+    // que sigue siendo de solo lectura. Admin responde a la API protegida; editorial es el tick.
+    const adminFunction = new lambda.Function(this, 'AdminFunction', {
+      ...commonFunctionProps,
+      functionName: FUNCTIONS.admin,
+      code: code.admin,
+      memorySize: 512,
+      // Por debajo del límite de integración de API Gateway (30 s).
+      timeout: Duration.seconds(25),
+      role: this.importRole('AdminRole', 'admin'),
+      logGroup: this.logGroup('AdminLogs', FUNCTIONS.admin),
+    });
+
+    // Destino de los avisos operativos. La suscripción de correo se confirma a mano (no va acá).
+    const alertsTopic = new sns.Topic(this, 'EditorialAlertsTopic', {
+      topicName: ALERTS_TOPIC_NAME,
+      displayName: 'Daywave: avisos editoriales',
+    });
+
+    const editorialFunction = new lambda.Function(this, 'EditorialFunction', {
+      ...commonFunctionProps,
+      functionName: FUNCTIONS.editorial,
+      code: code.editorial,
+      memorySize: 512,
+      // El tick reparte un presupuesto de tiempo entre sus pasos y corta antes de vencer.
+      timeout: Duration.seconds(300),
+      environment: {
+        ...commonFunctionProps.environment,
+        SSM_PARAMETER_PREFIX: SSM_PREFIX,
+        ALERTS_TOPIC_ARN: alertsTopic.topicArn,
+      },
+      role: this.importRole('EditorialRole', 'editorial'),
+      logGroup: this.logGroup('EditorialLogs', FUNCTIONS.editorial),
+    });
+
+    // API protegida: otra API HTTP para que el CORS de la pública no la alcance (en HTTP API el
+    // CORS es de toda la API) y con su propio throttle. Todas las rutas exigen SigV4: solo una
+    // identidad con execute-api:Invoke sobre ellas (el perfil de Mati) puede llamarlas.
+    const adminApi = new apigwv2.HttpApi(this, 'AdminHttpApi', {
+      apiName: ADMIN_API_NAME,
+      description: 'Operación editorial de Daywave (solo SigV4).',
+      createDefaultStage: false,
+      defaultAuthorizer: new HttpIamAuthorizer(),
+    });
+    const adminIntegration = new HttpLambdaIntegration('AdminIntegration', adminFunction);
+    for (const [method, path] of ADMIN_ROUTES) {
+      adminApi.addRoutes({
+        path: adminPath(path),
+        methods: [apigwv2.HttpMethod[method]],
+        integration: adminIntegration,
+      });
+    }
+    const adminStage = new apigwv2.HttpStage(this, 'AdminStage', {
+      httpApi: adminApi,
+      stageName: '$default',
+      autoDeploy: true,
+      throttle: ADMIN_THROTTLE,
+    });
+
     const { hour, minute } = config.publishTime;
     new scheduler.CfnSchedule(this, 'DailyTrackSchedule', {
       name: SCHEDULE_NAME,
@@ -197,7 +268,27 @@ export class Tracks365ApiStack extends Stack {
       },
     });
 
+    // Tick editorial: cada hora en punto. Cada paso decide si le toca (cierre del sábado,
+    // controles de disponibilidad, revalidación); el propio tick tiene además su guarda en CONFIG.
+    new scheduler.CfnSchedule(this, 'EditorialTickSchedule', {
+      name: EDITORIAL_SCHEDULE_NAME,
+      description: 'Tick horario de la operación editorial (cierre, revalidación, banco, avisos).',
+      scheduleExpression: 'cron(0 * * * ? *)',
+      scheduleExpressionTimezone: 'UTC',
+      flexibleTimeWindow: { mode: 'OFF' },
+      state: config.editorialScheduleEnabled ? 'ENABLED' : 'DISABLED',
+      target: {
+        arn: editorialFunction.functionArn,
+        roleArn: roleArn('scheduler'),
+        input: JSON.stringify({ scheduledTime: '<aws.scheduler.scheduled-time>' }),
+        // El siguiente tick retoma: no se reintenta uno vencido.
+        retryPolicy: { maximumRetryAttempts: 1, maximumEventAgeInSeconds: 900 },
+      },
+    });
+
     new CfnOutput(this, 'ApiUrl', { value: stage.url });
+    new CfnOutput(this, 'AdminApiUrl', { value: adminStage.url });
+    new CfnOutput(this, 'EditorialAlertsTopicArn', { value: alertsTopic.topicArn });
     new CfnOutput(this, 'TracksTableName', { value: table.tableName });
   }
 

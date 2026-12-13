@@ -8,6 +8,7 @@ import {
   BUCKET,
   BOUNDARY_NAMES,
   ceilingPolicy,
+  EDITORIAL_WRITE_PARTITIONS,
   foundationCloudformationPolicy,
   foundationPipelinePolicy,
   GITHUB_SUBJECT_PREFIX,
@@ -60,7 +61,7 @@ describe('modelo de entrega', () => {
       expect(grants(statements(ceilingPolicy(group)))).toEqual(grants(union));
       expect(groupRoles.sort()).toEqual(
         group === 'runtime'
-          ? ['generate', 'http', 'playlist', 'scheduler', 'xpost']
+          ? ['admin', 'editorial', 'generate', 'http', 'playlist', 'scheduler', 'xpost']
           : ['cloudformation', 'execute', 'prepare', 'secrets'],
       );
     }
@@ -257,8 +258,24 @@ describe('modelo de entrega', () => {
       },
     ]);
     expect(dynamo('generate').flatMap((s) => s.Action)).toContain('dynamodb:ConditionCheckItem');
-    expect(JSON.stringify(roles)).not.toContain('dynamodb:DeleteItem');
+    // Solo la operación editorial (API protegida y tick) borra, y solo en sus particiones.
+    const { admin, editorial, ...others } = roles;
+    expect(JSON.stringify(others)).not.toContain('dynamodb:DeleteItem');
     expect(JSON.stringify(roles)).not.toContain('dynamodb:Scan');
+    for (const name of ['admin', 'editorial']) {
+      const deletes = dynamo(name).filter((s) => s.Action.includes('dynamodb:DeleteItem'));
+      expect(deletes, name).toHaveLength(1);
+      expect(deletes[0]?.Condition, name).toEqual({
+        'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': [...EDITORIAL_WRITE_PARTITIONS] },
+        Null: { 'dynamodb:LeadingKeys': 'false' },
+      });
+    }
+    // La API protegida no lee secretos; el tick solo lee las credenciales de la app de Spotify.
+    expect(JSON.stringify(admin)).not.toContain('ssm:');
+    expect(JSON.stringify(editorial)).not.toMatch(/refresh-token|openai|\/x\//);
+    expect(EDITORIAL_WRITE_PARTITIONS).not.toContain('WORK');
+    // La API pública no ve particiones editoriales: sigue con GetItem/Query sobre TRACK.
+    expect(JSON.stringify(roles.http)).not.toContain('PutItem');
   });
 
   it('los documentos de administración versionados están al día (npm run admin:policies)', () => {

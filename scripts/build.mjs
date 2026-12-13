@@ -10,6 +10,8 @@ const result = await build({
     'generate-daily-track/index': 'src/jobs/generate-daily-track-handler.ts',
     'sync-playlist/index': 'src/jobs/sync-playlist-handler.ts',
     'x-post/index': 'src/jobs/x-post-handler.ts',
+    'admin/index': 'src/jobs/admin-handler.ts',
+    'editorial/index': 'src/jobs/editorial-handler.ts',
   },
   outdir: 'dist',
   outExtension: { '.js': '.mjs' },

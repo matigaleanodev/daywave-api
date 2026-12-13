@@ -12,7 +12,9 @@
         "arn:aws:iam::650387442642:role/tracks365-generate",
         "arn:aws:iam::650387442642:role/tracks365-playlist",
         "arn:aws:iam::650387442642:role/tracks365-scheduler",
-        "arn:aws:iam::650387442642:role/tracks365-xpost"
+        "arn:aws:iam::650387442642:role/tracks365-xpost",
+        "arn:aws:iam::650387442642:role/tracks365-admin",
+        "arn:aws:iam::650387442642:role/tracks365-editorial"
       ],
       "Condition": {
         "StringEquals": {
@@ -48,6 +50,8 @@
         "arn:aws:iam::650387442642:role/tracks365-generate",
         "arn:aws:iam::650387442642:role/tracks365-playlist",
         "arn:aws:iam::650387442642:role/tracks365-scheduler",
+        "arn:aws:iam::650387442642:role/tracks365-admin",
+        "arn:aws:iam::650387442642:role/tracks365-editorial",
         "arn:aws:iam::650387442642:role/tracks365-cloudformation",
         "arn:aws:iam::650387442642:role/tracks365-prepare",
         "arn:aws:iam::650387442642:role/tracks365-execute",
@@ -79,6 +83,8 @@
         "arn:aws:iam::650387442642:role/tracks365-playlist",
         "arn:aws:iam::650387442642:role/tracks365-scheduler",
         "arn:aws:iam::650387442642:role/tracks365-xpost",
+        "arn:aws:iam::650387442642:role/tracks365-admin",
+        "arn:aws:iam::650387442642:role/tracks365-editorial",
         "arn:aws:iam::650387442642:role/tracks365-cloudformation",
         "arn:aws:iam::650387442642:role/tracks365-prepare",
         "arn:aws:iam::650387442642:role/tracks365-execute",

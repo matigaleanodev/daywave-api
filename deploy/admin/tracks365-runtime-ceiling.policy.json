@@ -11,7 +11,9 @@
         "arn:aws:logs:us-east-1:650387442642:log-group:/aws/lambda/tracks365-api-http:*",
         "arn:aws:logs:us-east-1:650387442642:log-group:/aws/lambda/tracks365-api-generate:*",
         "arn:aws:logs:us-east-1:650387442642:log-group:/aws/lambda/tracks365-api-playlist:*",
-        "arn:aws:logs:us-east-1:650387442642:log-group:/aws/lambda/tracks365-api-xpost:*"
+        "arn:aws:logs:us-east-1:650387442642:log-group:/aws/lambda/tracks365-api-xpost:*",
+        "arn:aws:logs:us-east-1:650387442642:log-group:/aws/lambda/tracks365-api-admin:*",
+        "arn:aws:logs:us-east-1:650387442642:log-group:/aws/lambda/tracks365-api-editorial:*"
       ]
     },
     {
@@ -81,7 +83,8 @@
       "Resource": [
         "arn:aws:lambda:us-east-1:650387442642:function:tracks365-api-generate",
         "arn:aws:lambda:us-east-1:650387442642:function:tracks365-api-playlist",
-        "arn:aws:lambda:us-east-1:650387442642:function:tracks365-api-xpost"
+        "arn:aws:lambda:us-east-1:650387442642:function:tracks365-api-xpost",
+        "arn:aws:lambda:us-east-1:650387442642:function:tracks365-api-editorial"
       ]
     },
     {
@@ -122,6 +125,87 @@
           "dynamodb:LeadingKeys": "false"
         }
       }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:ConditionCheckItem",
+        "dynamodb:GetItem",
+        "dynamodb:Query"
+      ],
+      "Resource": [
+        "arn:aws:dynamodb:us-east-1:650387442642:table/tracks365-tracks"
+      ],
+      "Condition": {
+        "ForAllValues:StringLike": {
+          "dynamodb:LeadingKeys": [
+            "TRACK",
+            "DAY",
+            "ENTRY",
+            "CLAIM",
+            "ARTIST",
+            "VETO",
+            "GUARD",
+            "LINK",
+            "REQ",
+            "WORKREF",
+            "CONFIG",
+            "BANK",
+            "ALERT",
+            "JOB",
+            "EVENT#*",
+            "WORK",
+            "CATART",
+            "XREF"
+          ]
+        },
+        "Null": {
+          "dynamodb:LeadingKeys": "false"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:DeleteItem",
+        "dynamodb:PutItem"
+      ],
+      "Resource": [
+        "arn:aws:dynamodb:us-east-1:650387442642:table/tracks365-tracks"
+      ],
+      "Condition": {
+        "ForAllValues:StringLike": {
+          "dynamodb:LeadingKeys": [
+            "TRACK",
+            "DAY",
+            "ENTRY",
+            "CLAIM",
+            "ARTIST",
+            "VETO",
+            "GUARD",
+            "LINK",
+            "REQ",
+            "WORKREF",
+            "CONFIG",
+            "BANK",
+            "ALERT",
+            "JOB",
+            "EVENT#*"
+          ]
+        },
+        "Null": {
+          "dynamodb:LeadingKeys": "false"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "sns:Publish"
+      ],
+      "Resource": [
+        "arn:aws:sns:us-east-1:650387442642:tracks365-editorial-alerts"
+      ]
     }
   ]
 }

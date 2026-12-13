@@ -60,10 +60,7 @@
         "lambda:UpdateFunctionConfiguration"
       ],
       "Resource": [
-        "arn:aws:lambda:us-east-1:650387442642:function:tracks365-api-http",
-        "arn:aws:lambda:us-east-1:650387442642:function:tracks365-api-generate",
-        "arn:aws:lambda:us-east-1:650387442642:function:tracks365-api-playlist",
-        "arn:aws:lambda:us-east-1:650387442642:function:tracks365-api-xpost"
+        "arn:aws:lambda:us-east-1:650387442642:function:tracks365-api-*"
       ]
     },
     {
@@ -75,7 +72,9 @@
         "arn:aws:iam::650387442642:role/tracks365-http",
         "arn:aws:iam::650387442642:role/tracks365-generate",
         "arn:aws:iam::650387442642:role/tracks365-playlist",
-        "arn:aws:iam::650387442642:role/tracks365-xpost"
+        "arn:aws:iam::650387442642:role/tracks365-xpost",
+        "arn:aws:iam::650387442642:role/tracks365-admin",
+        "arn:aws:iam::650387442642:role/tracks365-editorial"
       ],
       "Condition": {
         "StringEquals": {
@@ -108,7 +107,37 @@
       "Resource": [
         "arn:aws:scheduler:us-east-1:650387442642:schedule/default/tracks365-daily-track",
         "arn:aws:scheduler:us-east-1:650387442642:schedule/default/tracks365-playlist-sync",
-        "arn:aws:scheduler:us-east-1:650387442642:schedule/default/tracks365-x-post"
+        "arn:aws:scheduler:us-east-1:650387442642:schedule/default/tracks365-x-post",
+        "arn:aws:scheduler:us-east-1:650387442642:schedule/default/tracks365-editorial-tick"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "sns:CreateTopic",
+        "sns:DeleteTopic",
+        "sns:GetTopicAttributes",
+        "sns:ListTagsForResource",
+        "sns:SetTopicAttributes",
+        "sns:TagResource",
+        "sns:UntagResource"
+      ],
+      "Resource": [
+        "arn:aws:sns:us-east-1:650387442642:tracks365-editorial-alerts"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "cloudwatch:DeleteAlarms",
+        "cloudwatch:DescribeAlarms",
+        "cloudwatch:ListTagsForResource",
+        "cloudwatch:PutMetricAlarm",
+        "cloudwatch:TagResource",
+        "cloudwatch:UntagResource"
+      ],
+      "Resource": [
+        "arn:aws:cloudwatch:us-east-1:650387442642:alarm:tracks365-api-*"
       ]
     },
     {
@@ -124,14 +153,7 @@
         "logs:UntagResource"
       ],
       "Resource": [
-        "arn:aws:logs:us-east-1:650387442642:log-group:/aws/lambda/tracks365-api-http",
-        "arn:aws:logs:us-east-1:650387442642:log-group:/aws/lambda/tracks365-api-http:*",
-        "arn:aws:logs:us-east-1:650387442642:log-group:/aws/lambda/tracks365-api-generate",
-        "arn:aws:logs:us-east-1:650387442642:log-group:/aws/lambda/tracks365-api-generate:*",
-        "arn:aws:logs:us-east-1:650387442642:log-group:/aws/lambda/tracks365-api-playlist",
-        "arn:aws:logs:us-east-1:650387442642:log-group:/aws/lambda/tracks365-api-playlist:*",
-        "arn:aws:logs:us-east-1:650387442642:log-group:/aws/lambda/tracks365-api-xpost",
-        "arn:aws:logs:us-east-1:650387442642:log-group:/aws/lambda/tracks365-api-xpost:*"
+        "arn:aws:logs:us-east-1:650387442642:log-group:/aws/lambda/tracks365-api-*"
       ]
     },
     {
@@ -158,7 +180,10 @@
       ],
       "Condition": {
         "StringEquals": {
-          "apigateway:Request/ApiName": "365-tracks-api"
+          "apigateway:Request/ApiName": [
+            "365-tracks-api",
+            "365-tracks-admin-api"
+          ]
         }
       }
     },
