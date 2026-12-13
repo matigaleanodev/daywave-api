@@ -2,6 +2,12 @@
 
 [Español](CHANGELOG.es.md)
 
+## 1.3.0
+
+- Adds Instagram, Facebook, and Threads distribution with original artwork and independent per-channel records.
+- Adds a CLI for account checks, previews, and isolated publication rehearsals.
+- Separates credential synchronization and allows the foundation to be prepared independently of API deployment.
+
 ## 1.2.0
 
 - Published edition details can include the optional English editorial note, `descriptionEn`.

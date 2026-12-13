@@ -2,6 +2,12 @@
 
 [English](CHANGELOG.md)
 
+## 1.3.0
+
+- Agrega distribución en Instagram, Facebook y Threads, con arte propio y registros independientes por canal.
+- Agrega una CLI para comprobar cuentas, previsualizar y ensayar publicaciones de manera aislada.
+- Separa la sincronización de credenciales y permite preparar la fundación sin desplegar la API.
+
 ## 1.2.0
 
 - El detalle de una edición publicada puede incluir la nota editorial en inglés opcional, `descriptionEn`.
