@@ -237,7 +237,11 @@ describe('createAvailabilityService', () => {
     const run = await w.availability(probe, 1).run();
     expect((await w.link(1)).availability).toMatchObject({ status: 'unknown', attempts: 3 });
     expect(run.incidents).toEqual([
-      expect.objectContaining({ key: 'link-unknown#2027-01-04', level: 'decision', attempts: 3 }),
+      expect.objectContaining({
+        key: 'link-unavailable#2027-01-04',
+        level: 'decision',
+        attempts: 3,
+      }),
     ]);
   });
 
@@ -291,7 +295,7 @@ describe('createAvailabilityService', () => {
     }).run();
     expect(probe.calls).toEqual([]);
     expect(run.incidents).toEqual([
-      expect.objectContaining({ key: 'link-unknown#2027-01-04', level: 'decision' }),
+      expect.objectContaining({ key: 'link-unavailable#2027-01-04', level: 'decision' }),
     ]);
   });
 });

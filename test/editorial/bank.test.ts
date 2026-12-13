@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { createAlertService } from '../../src/editorial/alerts.ts';
 import { createAvailabilityStep, createBankStep } from '../../src/editorial/bank-steps.ts';
 import { BANK_KEY, BANK_SIZE, createBankService, type BankData } from '../../src/editorial/bank.ts';
 import { EditorialError } from '../../src/editorial/service.ts';
+import type { EditorialStore } from '../../src/editorial/store.ts';
+import { createTimeBudget } from '../../src/shared/time-budget.ts';
 import type { EditorialEvent, Entry } from '../../src/editorial/types.ts';
 import { NOTES, spotify, work, world } from '../support/editorial.ts';
 
@@ -212,68 +215,102 @@ describe('banco de reservas', () => {
 });
 
 describe('pasos del tick', () => {
-  const ctx = (now: Date) => {
-    const synced: [string, unknown[]][] = [];
+  function context(store: EditorialStore, now: Date, remainingMs = 60_000) {
     const logs: string[] = [];
+    const alerts = createAlertService({ store, now: () => now });
     return {
-      synced,
       logs,
-      context: {
+      alerts,
+      ctx: {
         now,
         tickId: 'tick-2027010210',
-        alerts: {
-          sync: async (kind: string, inputs: unknown[]) => void synced.push([kind, inputs]),
-        },
+        budget: createTimeBudget({ deadlineMs: remainingMs, reserveMs: 0, now: () => 0 }),
+        alerts,
         log: (event: string) => void logs.push(event),
       },
     };
-  };
+  }
 
   it('el paso del banco repone después de la contingencia y avisa si queda corto', async () => {
     const w = setup();
     await w.approved(1);
     const step = createBankStep({ store: w.store, catalog: w.catalog });
     expect(step).toMatchObject({ name: 'bank', requires: ['contingency'] });
-    const { context, synced } = ctx(w.clock.now);
-    expect(await step.run(context)).toEqual({
+    const { ctx, alerts } = context(w.store, w.clock.now);
+    expect(await step.run(ctx)).toEqual({
       status: 'ok',
       counts: { removed: 0, added: 1, missing: 6 },
     });
-    expect(synced).toEqual([
-      [
-        'bank-short',
-        [
-          expect.objectContaining({
-            key: 'bank-short',
-            level: 'decision',
-            detail: { missing: 6, size: 7 },
-          }),
-        ],
-      ],
+    expect(await alerts.list()).toEqual([
+      expect.objectContaining({
+        key: 'bank-short',
+        level: 'decision',
+        detail: { missing: 6, size: 7 },
+      }),
     ]);
     // El mismo tick no repite la reposición.
-    expect((await step.run(context)).counts).toEqual({ removed: 0, added: 1, missing: 6 });
+    expect((await step.run(ctx)).counts).toEqual({ removed: 0, added: 1, missing: 6 });
     expect(await w.store.get('REQ', 'tick-2027010210-bank')).not.toBeNull();
   });
 
-  it('el paso de disponibilidad sincroniza los avisos y queda parcial si no terminó', async () => {
+  it('el paso de disponibilidad avisa, corta con el 429 y no empieza sin tiempo', async () => {
     const w = setup(3);
     const a = await w.approved(1);
     const b = await w.approved(2);
     await w.service.assign('2027-01-04', a);
     await w.service.assign('2027-01-05', b);
-    const now = new Date('2027-01-02T10:30:00Z');
+    const calls: string[] = [];
     const probe = {
-      check: async () => ({ kind: 'rate-limited' as const, retryAfterMs: 3_600_000 }),
+      check: async (trackId: string) => {
+        calls.push(trackId);
+        return { kind: 'rate-limited' as const, retryAfterMs: 3_600_000 };
+      },
     };
     const step = createAvailabilityStep({ store: w.store, probe });
-    const { context, synced, logs } = ctx(now);
-    expect(await step.run(context)).toEqual({
+
+    const short = context(w.store, new Date('2027-01-02T10:30:00Z'), 5_000);
+    expect(await step.run(short.ctx)).toMatchObject({
+      status: 'partial',
+      counts: { requests: 0, pending: 2 },
+    });
+    expect(calls).toEqual([]);
+
+    const { ctx, logs, alerts } = context(w.store, new Date('2027-01-02T10:30:00Z'));
+    expect(await step.run(ctx)).toEqual({
       status: 'partial',
       more: true,
       counts: { checked: 1, requests: 1, pending: 1, unavailable: 0 },
     });
-    expect(synced).toEqual([['link-unavailable', []]]);
     expect(logs).toEqual(['spotify-blocked']);
+    expect(await alerts.list()).toEqual([]);
+
+    // Sin poder comprobar a menos de un día: lo decide Mati.
+    const late = context(w.store, new Date('2027-01-03T00:00:00Z'));
+    for (let i = 0; i < 2; i += 1) {
+      const link = (await w.store.get('LINK', 'spotify#rec_1'))!;
+      const data = link.data as { availability: { attempts: number } };
+      await w.store.transact([
+        {
+          type: 'put',
+          item: {
+            ...link,
+            version: (link.version ?? 0) + 1,
+            data: {
+              ...data,
+              availability: { ...data.availability, attempts: data.availability.attempts + 1 },
+            },
+          },
+          expect: link.version ?? 0,
+        },
+      ]);
+    }
+    await step.run(late.ctx);
+    expect(await late.alerts.list()).toEqual([
+      expect.objectContaining({
+        key: 'link-unavailable#2027-01-04',
+        level: 'decision',
+        date: '2027-01-04',
+      }),
+    ]);
   });
 });

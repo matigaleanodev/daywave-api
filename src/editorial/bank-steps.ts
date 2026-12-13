@@ -1,44 +1,14 @@
-/**
- * Pasos del tick editorial para disponibilidad (`availability`) y banco (`bank`).
- *
- * Los tipos del tick y de los avisos son estructurales (iguales a los de tick.ts y alerts.ts):
- * así este archivo no depende del orden en que se integren los hilos.
- */
+/** Pasos del tick editorial para disponibilidad (`availability`) y banco (`bank`). */
 import type { CatalogRepository } from '../catalog/repository.ts';
 import type { AvailabilityProbe } from '../spotify/availability-probe.ts';
+import type { AlertInput } from './alerts.ts';
 import { createAvailabilityService } from './availability.ts';
 import { createBankService } from './bank.ts';
 import type { EditorialStore } from './store.ts';
+import type { EditorialTickStep } from './tick.ts';
 
-type Fields = Record<string, string | number | boolean>;
-
-interface StepAlertInput {
-  kind: 'link-unavailable' | 'bank-short';
-  key: string;
-  level: 'operational' | 'decision' | 'critical';
-  summary: string;
-  date?: string;
-  detail?: Fields;
-}
-
-export interface StepContext {
-  now: Date;
-  tickId: string;
-  alerts: { sync(kind: StepAlertInput['kind'], inputs: StepAlertInput[]): Promise<unknown> };
-  log(event: string, fields?: Fields): void;
-}
-
-export interface StepResult {
-  status: 'ok' | 'partial' | 'skipped';
-  counts?: Record<string, number>;
-  more?: boolean;
-}
-
-export interface EditorialStep {
-  name: 'availability' | 'bank';
-  requires?: string[];
-  run(ctx: StepContext): Promise<StepResult>;
-}
+/** Margen para no empezar un pedido a Spotify que no alcanzaría a terminar (timeout de la sonda). */
+const PROBE_MARGIN_MS = 20_000;
 
 /**
  * Comprueba los enlaces de las fechas próximas (72 h y 24 h antes de que se vean) con el
@@ -52,7 +22,7 @@ export function createAvailabilityStep({
   store: EditorialStore;
   probe: AvailabilityProbe;
   maxRequests?: number;
-}): EditorialStep {
+}): EditorialTickStep {
   return {
     name: 'availability',
     async run(ctx) {
@@ -62,11 +32,13 @@ export function createAvailabilityStep({
         now: () => ctx.now,
         ...(maxRequests !== undefined && { maxRequests }),
       });
-      const run = await service.run();
+      const run = await service.run({
+        hasTime: () => ctx.budget.remainingMs() > PROBE_MARGIN_MS,
+      });
       await ctx.alerts.sync(
         'link-unavailable',
-        run.incidents.map((i) => ({
-          kind: 'link-unavailable' as const,
+        run.incidents.map((i): AlertInput => ({
+          kind: 'link-unavailable',
           key: i.key,
           level: i.level,
           date: i.date,
@@ -102,7 +74,7 @@ export function createBankStep({
 }: {
   store: EditorialStore;
   catalog: CatalogRepository;
-}): EditorialStep {
+}): EditorialTickStep {
   return {
     name: 'bank',
     requires: ['contingency'],

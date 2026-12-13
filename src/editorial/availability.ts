@@ -412,7 +412,8 @@ export function createAvailabilityService({
         // Sin enlace o sin poder comprobarlo a menos de un día: lo decide Mati.
         incidents.push({
           kind: 'link-unavailable',
-          key: `link-unknown#${m.date}`,
+          // Misma clave que la caída confirmada: es la misma incidencia de esa fecha, con otro nivel.
+          key: `link-unavailable#${m.date}`,
           level: 'decision',
           date: m.date,
           entryId: m.entryId,
@@ -425,7 +426,10 @@ export function createAvailabilityService({
     return incidents;
   }
 
-  async function run(): Promise<AvailabilityRun> {
+  /** `hasTime`: el tick corta antes de un pedido que no alcanzaría a terminar. */
+  async function run({
+    hasTime = () => true,
+  }: { hasTime?: () => boolean } = {}): Promise<AvailabilityRun> {
     const checks = await due();
     const checked: CheckOutcome[] = [];
     const pending: DueCheck[] = [];
@@ -436,7 +440,7 @@ export function createAvailabilityService({
         pending.push(check);
         continue;
       }
-      if (requests >= maxRequests) {
+      if (requests >= maxRequests || !hasTime()) {
         pending.push(check);
         continue;
       }
