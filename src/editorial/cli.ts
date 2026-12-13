@@ -13,6 +13,7 @@ import { createEditorialService, EditorialError, type Command, type Outcome } fr
 import { InMemoryEditorialStore, type EditorialStore, type Item } from './store.ts';
 import type { EditorialException, Evaluation, Notes } from './types.ts';
 import { X_POST_MAX_WEIGHT } from '../x-posts/post-text.ts';
+import { ALERTS_USAGE, runOperationsCommand } from './alerts-cli.ts';
 import type { XPostView } from './x-note.ts';
 
 export const EDITORIAL_USAGE = `Uso: node scripts/editorial.ts <orden>
@@ -35,6 +36,7 @@ export const EDITORIAL_USAGE = `Uso: node scripts/editorial.ts <orden>
   x-text <fecha>   (post de X completo, con peso y estado; también fechas futuras)
   x-next [--from=F] [--count=10]   (desde mañana en Buenos Aires; no publica nada)
   rollback --file=programacion.json [--run=R] --reason=M
+${ALERTS_USAGE}
 Opciones: --write  --reason=M  --request-id=ID  --expected-revision=N  --json
 Destino: --local [--dir=.tmp/catalog] | --dynamodb-endpoint=http://127.0.0.1:8000 | AWS_PROFILE
 Sin --write no se guarda nada (dry-run).`;
@@ -85,6 +87,8 @@ const options = {
   text: { type: 'string' },
   count: { type: 'string' },
   'expected-x-revision': { type: 'string' },
+  level: { type: 'string' },
+  status: { type: 'string' },
 } as const;
 
 class UsageError extends Error {}
@@ -155,6 +159,16 @@ export async function runEditorialCli(
       }
       if (!dependencies.backend) throw new UsageError('Sin acceso a DynamoDB desde esta llamada');
       backend = await dependencies.backend(values['dynamodb-endpoint']);
+    }
+    if (name === 'alerts' || name === 'tick') {
+      const code = await runOperationsCommand(name, [first, second], {
+        store: backend.store,
+        ...(now && { now }),
+        values,
+        log,
+      });
+      if (values.write) await persist();
+      return code;
     }
     const service = createEditorialService({ ...backend, ...(now && { now }) });
 
