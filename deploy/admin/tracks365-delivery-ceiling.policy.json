@@ -116,8 +116,11 @@
       "Action": [
         "sns:CreateTopic",
         "sns:DeleteTopic",
+        "sns:GetDataProtectionPolicy",
         "sns:GetTopicAttributes",
+        "sns:ListSubscriptionsByTopic",
         "sns:ListTagsForResource",
+        "sns:PutDataProtectionPolicy",
         "sns:SetTopicAttributes",
         "sns:TagResource",
         "sns:UntagResource"

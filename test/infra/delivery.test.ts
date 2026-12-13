@@ -207,6 +207,25 @@ describe('modelo de entrega', () => {
     ).toBe(false);
   });
 
+  it('CloudFormation tiene lo que el proveedor de AWS::SNS::Topic usa para crear y leer', () => {
+    const granted = (rolePolicies().cloudformation as unknown as Statement[])
+      .filter(({ Resource }) => Resource.some((r) => r.endsWith(':tracks365-editorial-alerts')))
+      .flatMap(({ Action }) => Action);
+    // Handlers create, read y delete del esquema del registro (sin suscripciones en el stack).
+    for (const action of [
+      'sns:CreateTopic',
+      'sns:TagResource',
+      'sns:GetTopicAttributes',
+      'sns:PutDataProtectionPolicy',
+      'sns:ListTagsForResource',
+      'sns:ListSubscriptionsByTopic',
+      'sns:GetDataProtectionPolicy',
+      'sns:DeleteTopic',
+    ]) {
+      expect(granted).toContain(action);
+    }
+  });
+
   it('el boundary de ejecución carece de operaciones de entrega y administración', () => {
     const actions = statements(ceilingPolicy('runtime')).flatMap((s) => s.Action);
     expect(actions).not.toContain('sts:AssumeRole');

@@ -403,6 +403,10 @@ export function rolePolicies(): Record<RoleName, Json[]> {
           'sns:TagResource',
           'sns:UntagResource',
           'sns:ListTagsForResource',
+          // El proveedor del registro de AWS::SNS::Topic las usa al crear y al leer el tópico.
+          'sns:ListSubscriptionsByTopic',
+          'sns:GetDataProtectionPolicy',
+          'sns:PutDataProtectionPolicy',
         ],
         [alertsTopicArn],
       ),
