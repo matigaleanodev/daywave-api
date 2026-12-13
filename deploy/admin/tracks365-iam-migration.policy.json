@@ -1,0 +1,67 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "iam:GetPolicy",
+        "iam:GetPolicyVersion",
+        "iam:ListPolicyVersions",
+        "iam:CreatePolicyVersion"
+      ],
+      "Resource": [
+        "arn:aws:iam::650387442642:policy/tracks365-runtime-ceiling",
+        "arn:aws:iam::650387442642:policy/tracks365-distribution-ceiling",
+        "arn:aws:iam::650387442642:policy/tracks365-delivery-ceiling",
+        "arn:aws:iam::650387442642:policy/tracks365-deploy-ceiling"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "iam:CreatePolicy"
+      ],
+      "Resource": [
+        "arn:aws:iam::650387442642:policy/tracks365-distribution-ceiling",
+        "arn:aws:iam::650387442642:policy/tracks365-deploy-ceiling"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "iam:GetRolePolicy",
+        "iam:PutRolePolicy"
+      ],
+      "Resource": [
+        "arn:aws:iam::650387442642:role/tracks365-foundation-cloudformation"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "iam:UpdateAssumeRolePolicy"
+      ],
+      "Resource": [
+        "arn:aws:iam::650387442642:role/tracks365-foundation"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "iam:GetRole"
+      ],
+      "Resource": [
+        "arn:aws:iam::650387442642:role/tracks365-*"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "cloudformation:GetTemplate"
+      ],
+      "Resource": [
+        "arn:aws:cloudformation:us-east-1:650387442642:stack/tracks365-foundation/*"
+      ]
+    }
+  ]
+}

@@ -30,6 +30,8 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   plan:
+    # Permite integrar tooling de infraestructura sin ejecutar ni publicar el release.
+    if: vars.DAYWAVE_PAUSE_API_DEPLOY != 'true'
     needs: validate
     runs-on: ubuntu-24.04
     environment: plan

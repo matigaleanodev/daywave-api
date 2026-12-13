@@ -43,6 +43,7 @@ export const SOCIAL_SCHEDULE_NAME = 'tracks365-social';
  */
 export const SOCIAL_BUCKET = `tracks365-social-${ACCOUNT}-${REGION}`;
 export const SOCIAL_IMAGE_PREFIX = 'social/';
+export const META_APP_ID_PARAMETER = '/tracks365/meta/app-id';
 /** Avisos operativos de la operación editorial (correo por suscripción confirmada a mano). */
 export const ALERTS_TOPIC_NAME = 'tracks365-editorial-alerts';
 /** Prefijo de las alarmas de CloudWatch del stack (las crea el stack de la API). */
@@ -104,7 +105,7 @@ const parameterArn = (name: string) => `arn:aws:ssm:${REGION}:${ACCOUNT}:paramet
  */
 const BOUNDARY_ROLES = {
   runtime: ['http', 'generate', 'playlist', 'scheduler', 'xpost', 'admin', 'editorial'],
-  distribution: ['social'],
+  distribution: ['social', 'meta-secrets', 'social-operator'],
   delivery: ['prepare', 'execute', 'secrets'],
   deploy: ['cloudformation'],
 } as const;
@@ -407,13 +408,39 @@ export function rolePolicies(): Record<RoleName, Json[]> {
         [SSM_PARAMETERS.spotifyClientId, SSM_PARAMETERS.spotifyClientSecret].map(parameterArn),
       ),
     ],
+    // El ensayo opera sobre la misma tabla y bucket, con claves DISTPRE e imágenes pre_.
+    'social-operator': [
+      allow(
+        ['dynamodb:GetItem', 'dynamodb:Query'],
+        [tableArn],
+        leadingKeys('TRACK', 'EXTRA', 'DISTPRE'),
+      ),
+      allow(['dynamodb:UpdateItem'], [tableArn], leadingKeys('DISTPRE')),
+      allow(
+        ['s3:GetObject', 's3:PutObject'],
+        [`arn:aws:s3:::${SOCIAL_BUCKET}/${SOCIAL_IMAGE_PREFIX}pre_*`],
+      ),
+      allow(['ssm:GetParameters'], META_SSM_PARAMETERS.map(parameterArn)),
+      allow(
+        ['ssm:GetParameter'],
+        [META_APP_ID_PARAMETER, ...SOCIAL_ROTATING_PARAMETERS].map(parameterArn),
+      ),
+    ],
+    'meta-secrets': [
+      allow(
+        ['ssm:GetParameters', 'ssm:PutParameter'],
+        [
+          ...META_SSM_PARAMETERS,
+          META_APP_ID_PARAMETER,
+          ...SOCIAL_ROTATING_PARAMETERS.map((name) => `${name}-seed-sha256`),
+        ].map(parameterArn),
+      ),
+      allow(['ssm:GetParameterHistory'], SOCIAL_ROTATING_PARAMETERS.map(parameterArn)),
+    ],
     // Sincroniza los parámetros exactos y respeta el refresh token de Spotify si ya rotó.
     secrets: [
       // Historial solo del refresh token: detecta un valor de la fuente que ya fue reemplazado.
-      allow(
-        ['ssm:GetParameterHistory'],
-        [SSM_PARAMETERS.spotifyRefreshToken, ...SOCIAL_ROTATING_PARAMETERS].map(parameterArn),
-      ),
+      allow(['ssm:GetParameterHistory'], [SSM_PARAMETERS.spotifyRefreshToken].map(parameterArn)),
       allow(
         ['ssm:GetParameters', 'ssm:PutParameter'],
         [
@@ -422,8 +449,6 @@ export function rolePolicies(): Record<RoleName, Json[]> {
           SSM_PARAMETERS.spotifyRefreshToken,
           SSM_PARAMETERS.spotifyRefreshTokenSeed,
           ...X_SSM_PARAMETERS,
-          ...META_SSM_PARAMETERS,
-          ...SOCIAL_ROTATING_PARAMETERS.map((name) => `${name}-seed-sha256`),
         ].map(parameterArn),
       ),
     ],
@@ -624,7 +649,10 @@ export const roleTrust = (name: RoleName): Json => {
     case 'execute':
       return githubTrust(ENVIRONMENTS.production);
     case 'secrets':
+    case 'meta-secrets':
       return githubTrust(ENVIRONMENTS.secrets);
+    case 'social-operator':
+      return githubTrust(ENVIRONMENTS.foundation);
   }
 };
 

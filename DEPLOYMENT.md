@@ -1,6 +1,6 @@
 # Deployment
 
-How to set up and deploy the project. Merging into `main` deploys automatically: that merge is the authorization. Running a workflow by hand is the exception. The repository needs no CDK bootstrap.
+Merging into `main` starts the usual deployment. Set the repository variable `DAYWAVE_PAUSE_API_DEPLOY=true` to integrate workflow changes with validation while skipping the application jobs and release publication. Resume or dispatch deployment only after separate approval. The repository needs no CDK bootstrap.
 
 ## Model
 
@@ -8,7 +8,7 @@ How to set up and deploy the project. Merging into `main` deploys automatically:
 - Two stacks: **`tracks365-foundation`** (assets bucket and roles) and **`tracks365-api`** (the application).
 - The API stack **neither creates nor modifies IAM**: it imports the roles the foundation creates. Assets go to the foundation bucket (`CliCredentialsStackSynthesizer`).
 - Each role uses its group’s boundary: `tracks365-runtime-ceiling` (application), `tracks365-distribution-ceiling` (social distribution), `tracks365-delivery-ceiling` (pipeline and secrets), and `tracks365-deploy-ceiling` (API CloudFormation). An administrator manages each boundary, which is the union of its group’s permissions.
-- GitHub OIDC authentication with an immutable subject (owner and repository id). No long-lived keys and no GitHub variables.
+- GitHub OIDC authentication with an immutable subject (owner and repository id). No long-lived keys.
 
 | Role                                                                                                                                             | Assumed by                                       | Purpose                                                   |
 | ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------ | --------------------------------------------------------- |
@@ -17,7 +17,7 @@ How to set up and deploy the project. Merging into `main` deploys automatically:
 | `tracks365-prepare`                                                                                                                              | `plan` job (environment `plan`)                  | Uploads assets and creates the change set                 |
 | `tracks365-execute`                                                                                                                              | `deploy` job (environment `production`)          | Executes the reviewed change set                          |
 | `tracks365-cloudformation`                                                                                                                       | CloudFormation                                   | Creates the API resources                                 |
-| `tracks365-secrets`                                                                                                                              | `sync-secrets` workflow (environment `secrets`)  | Writes Spotify, X, Meta, and Threads parameters           |
+| `tracks365-secrets`                                                                                                                              | `sync-secrets` workflow (environment `secrets`)  | Writes Spotify and X parameters                           |
 | `tracks365-http`, `tracks365-generate`, `tracks365-playlist`, `tracks365-xpost`, `tracks365-admin`, `tracks365-editorial`, `tracks365-scheduler` | Lambda / Scheduler                               | Runtime, minimum permissions                              |
 | `tracks365-social`                                                                                                                               | Lambda                                           | Distribution to Instagram, Threads, and Facebook          |
 
@@ -109,15 +109,14 @@ Once the release is on `main`, the **foundation** workflow would find nothing to
 
 ### Migrating to four boundaries
 
-Social distribution (`tracks365-social`) and the API CloudFormation role (`tracks365-cloudformation`) get their own boundaries because `runtime` and `delivery` would exceed the 6,144-character quota. Order matters: the new `tracks365-delivery-ceiling` version no longer includes CloudFormation permissions.
+Run only through GitHub Actions on `main`, with reviewers on `foundation`. Its `FOUNDATION_IAM_ROLE_ARN` environment variable identifies an OIDC role delegated through the central IAM pipeline. The `tracks365-iam-migration.{trust,policy}.json` documents set its scope. The regular foundation role cannot administer boundaries.
 
-1. Save the deployed `tracks365-foundation` template, its CloudFormation role’s `project` policy, and the active versions of `tracks365-runtime-ceiling` and `tracks365-delivery-ceiling`.
-2. Create `tracks365-distribution-ceiling` and `tracks365-deploy-ceiling`, and publish the new `tracks365-runtime-ceiling` version (it only adds permissions). Do not publish the new `tracks365-delivery-ceiling` version yet.
-3. Apply `deploy/admin/tracks365-foundation-cloudformation-transition.policy.json` as the `project` policy: besides creating the new roles, it lets the role give `tracks365-cloudformation` the delivery boundary back for a rollback.
-4. Review and execute the foundation change set from the release branch (see above): it creates `tracks365-social` and the image bucket, and moves `tracks365-cloudformation` to `tracks365-deploy-ceiling` without replacement. Check each role’s boundary ARN.
-5. Publish the new `tracks365-delivery-ceiling` version and apply `deploy/admin/tracks365-foundation-cloudformation.policy.json` as the `project` policy. Then merge the API release.
+1. `foundation / backup-iam` saves the previous template, the CloudFormation service role policy, the foundation pipeline role trust, and the active versions of `runtime` and `delivery`.
+2. `foundation / prepare-iam` creates `distribution` and `deploy`, updates `runtime`, and applies the transition policy and updates the foundation pipeline role’s OIDC trust in place. `delivery` still carries the CloudFormation permissions.
+3. `foundation / plan` creates a change set. Review the resources and pass the exact ARN to `foundation / apply` from the same SHA. The workflow rejects removals, confirmed or conditional replacements, changes outside IAM/S3, and mismatches with the synthesized template.
+4. `foundation / finalize-iam` checks every role's boundary, publishes the reduced `delivery` policy, and applies the steady-state policy.
 
-Rollback: with the transition policy in place, return to the saved template (which gives `tracks365-cloudformation` the delivery boundary back) and restore the previous `tracks365-delivery-ceiling` version before deleting the new boundaries.
+For recovery after finalization, retain the stage 1 backup. Use the authorized IAM pipeline to restore the previous `delivery` version and the transition policy first. CloudFormation can then return the API role to its previous boundary without changing its identity. Retain the new boundaries until no roles use them.
 
 ### Renaming the repository
 
@@ -216,13 +215,11 @@ Load the four OAuth 1.0a secrets by following the [X posting procedure](docs/x-p
 
 #### Meta and Threads credentials
 
-Source: the GitHub `secrets` environment, loaded with `bash scripts/setup-github-secrets.sh --meta` (`META_APP_SECRET`, `META_PAGE_ID`, `META_PAGE_ACCESS_TOKEN`, `META_INSTAGRAM_USER_ID`) and `--threads` (`THREADS_USER_ID`, `THREADS_ACCESS_TOKEN`). **sync-secrets** copies them to Parameter Store, never to Secrets Manager.
+Use the GitHub `secrets` environment variable `META_APP_ID` and secrets `META_APP_SECRET`, `META_PAGE_ID`, `META_PAGE_ACCESS_TOKEN`, `META_INSTAGRAM_USER_ID`, `THREADS_USER_ID`, and `THREADS_ACCESS_TOKEN`. Manually dispatch **sync-secrets** from `main` with `scope=meta-threads` to write only those groups under `/tracks365` in `us-east-1`. The App ID is a `String`; the remaining values and the seed fingerprint are `SecureString`. The `spotify-x` option keeps the previous flow.
 
-- Each group is all or nothing: if any secret in a group is missing or invalid, nothing is written. A group with no secrets at all is skipped (`skipped`), so one channel can be enabled before another.
-- The Threads token lasts 60 days and the social Lambda renews it. It is seeded with a fingerprint, like the Spotify refresh token: a later sync never restores an old token.
-- The sync does not call Meta. Account identity, permissions, and connectivity are checked with `node scripts/social.ts check` before enabling a channel.
+With `replace_threads_authorization=false`, a different Threads token already stored is preserved even when the seed fingerprint or history is unavailable. Use `replace_threads_authorization=true` only for a specifically approved new authorization and with no running social Lambda invocations. The history and fingerprint reject previously seeded values in that path. Parameter Store has no conditional writes.
 
-Social images are uploaded to `tracks365-social-650387442642-us-east-1` (private, TLS only, expire after 30 days) and Meta downloads them from a one-hour signed URL.
+**Preview rehearsal**. From `main`, `foundation / check-social` checks all three channels using read-only permissions. For an approved publication, store the approved public-facing sample JSON in the temporary `SOCIAL_PREVIEW_SAMPLE_JSON` secret in the `foundation` environment (fields `title`, `artist`, `album`, `releaseYear`, English `note`, and optional `romanized`). Run `publish-social` with the format, preview ID, and one explicit channel, then `reconcile-social` with the same ID and channel. The operator can write only to `DISTPRE` and `social/pre_*` in the private production bucket. The social Lambda continues to write only to `DIST`. The rehearsal requires the foundation, and runs without deploying the API or enabling Schedulers.
 
 ### Spotify Developer setup (manual)
 

@@ -1,4 +1,11 @@
 import {
+  ACCOUNT,
+  REGION,
+  FOUNDATION_STACK,
+  roleArn,
+  allow,
+  policy,
+  githubTrust,
   ceilingPolicy,
   BOUNDARY_GROUPS,
   BOUNDARY_NAMES,
@@ -17,6 +24,31 @@ export function adminDocuments(): Record<string, unknown> {
         ceilingPolicy(group),
       ]),
     ),
+    [`${PREFIX}iam-migration.trust.json`]: githubTrust('foundation'),
+    [`${PREFIX}iam-migration.policy.json`]: policy([
+      allow(
+        [
+          'iam:GetPolicy',
+          'iam:GetPolicyVersion',
+          'iam:ListPolicyVersions',
+          'iam:CreatePolicyVersion',
+        ],
+        Object.values(BOUNDARY_NAMES).map((name) => `arn:aws:iam::${ACCOUNT}:policy/${name}`),
+      ),
+      allow(
+        ['iam:CreatePolicy'],
+        [BOUNDARY_NAMES.distribution, BOUNDARY_NAMES.deploy].map(
+          (name) => `arn:aws:iam::${ACCOUNT}:policy/${name}`,
+        ),
+      ),
+      allow(['iam:GetRolePolicy', 'iam:PutRolePolicy'], [roleArn('foundation-cloudformation')]),
+      allow(['iam:UpdateAssumeRolePolicy'], [roleArn('foundation')]),
+      allow(['iam:GetRole'], [`arn:aws:iam::${ACCOUNT}:role/${PREFIX}*`]),
+      allow(
+        ['cloudformation:GetTemplate'],
+        [`arn:aws:cloudformation:${REGION}:${ACCOUNT}:stack/${FOUNDATION_STACK}/*`],
+      ),
+    ]),
     [`${PREFIX}foundation.policy.json`]: foundationPipelinePolicy(),
     [`${PREFIX}foundation.trust.json`]: foundationTrust('foundation'),
     [`${PREFIX}foundation-cloudformation.policy.json`]: foundationCloudformationPolicy(),

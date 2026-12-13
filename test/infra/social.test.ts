@@ -8,6 +8,7 @@ import {
   foundationCloudformationPolicy,
   FUNCTIONS,
   MANAGED_POLICY_MAX_CHARS,
+  META_APP_ID_PARAMETER,
   META_SSM_PARAMETERS,
   roleArn,
   roleBoundary,
@@ -86,8 +87,18 @@ describe('distribución en Meta (sesión 10): rol social', () => {
     }
   });
 
-  it('ningún rol de la cuenta toca DISTPRE: las pruebas de prelanzamiento las escribe solo el CLI local', () => {
-    expect(JSON.stringify(roles())).not.toContain('DISTPRE');
+  it('solo el operador ensaya en DISTPRE y usa las imágenes de prueba del bucket productivo', () => {
+    const { 'social-operator': operator, ...other } = roles();
+    expect(JSON.stringify(other)).not.toContain('DISTPRE');
+    const allowed = grants(operator!);
+    const writes = allowed.filter(({ action }) => action === 'dynamodb:UpdateItem');
+    expect(writes).toHaveLength(1);
+    expect(leadingKeys(writes[0]?.Condition)).toEqual(['DISTPRE']);
+    expect(
+      allowed.filter(({ action }) => action.startsWith('s3:')).map(({ resource }) => resource),
+    ).toEqual(Array(2).fill(`arn:aws:s3:::${SOCIAL_BUCKET}/${SOCIAL_IMAGE_PREFIX}pre_*`));
+    expect(allowed.some(({ action }) => action === 'ssm:PutParameter')).toBe(false);
+    expect(JSON.stringify(operator)).not.toMatch(/"DIST"|spotify|openai|\/x\//);
   });
 
   it('lee solo los parámetros de Meta y reescribe solo los tokens que rotan', () => {
@@ -126,7 +137,7 @@ describe('distribución en Meta (sesión 10): rol social', () => {
 
   it('ningún otro rol de ejecución ve DIST ni las credenciales de Meta', () => {
     for (const [name, list] of Object.entries(roles())) {
-      if (name === 'social' || name === 'secrets') continue;
+      if (['social', 'social-operator', 'meta-secrets'].includes(name)) continue;
       expect(JSON.stringify(list), name).not.toMatch(/"DIST"|\/tracks365\/(meta|threads)\//);
       expect(JSON.stringify(list), name).not.toContain(SOCIAL_BUCKET);
     }
@@ -151,18 +162,21 @@ describe('distribución en Meta (sesión 10): rol social', () => {
     );
   });
 
-  it('el rol de secretos sincroniza los parámetros de Meta exactos', () => {
-    const synced = grants(roles().secrets!)
+  it('el rol dedicado sincroniza exclusivamente los parámetros de Meta y Threads', () => {
+    const synced = grants(roles()['meta-secrets']!)
       .filter(({ action }) => action === 'ssm:PutParameter')
       .map((g) => g.resource);
+    expect(synced).toContain(parameterArn(META_APP_ID_PARAMETER));
+    expect(synced).toHaveLength(8);
+    expect(synced.every((arn) => /\/tracks365\/(meta|threads)\//u.test(arn))).toBe(true);
     for (const name of META_SSM_PARAMETERS) expect(synced).toContain(parameterArn(name));
     // Huellas de los tokens que rota la Lambda: evitan que una sincronización pise uno ya renovado.
     for (const name of SOCIAL_ROTATING_PARAMETERS) {
       expect(synced).toContain(parameterArn(`${name}-seed-sha256`));
     }
     expect(
-      grants(roles().secrets!).filter(({ action }) => action === 'ssm:GetParameterHistory'),
-    ).toHaveLength(1 + SOCIAL_ROTATING_PARAMETERS.length);
+      grants(roles()['meta-secrets']!).filter(({ action }) => action === 'ssm:GetParameterHistory'),
+    ).toHaveLength(SOCIAL_ROTATING_PARAMETERS.length);
   });
 
   it('las boundaries y la política de la fundación siguen dentro de las cuotas de IAM', () => {
@@ -337,7 +351,7 @@ describe('distribución en Meta (sesión 10): stack de la API', () => {
 
 describe('distribución en Meta (sesión 10): secretos', () => {
   const workflow = readFileSync(
-    new URL('../../.github/workflows/sync-secrets.yml', import.meta.url),
+    new URL('../../.github/workflows/sync-meta-threads.yml', import.meta.url),
     'utf8',
   );
 
@@ -353,6 +367,15 @@ describe('distribución en Meta (sesión 10): secretos', () => {
       expect(workflow).toContain(`${secret}: \${{ secrets.${secret} }}`);
     }
     expect(workflow).toContain('node scripts/sync-meta-secrets.ts');
+    expect(workflow).toContain('META_APP_ID: ${{ secrets.meta-app-id }}');
+    expect(workflow).not.toMatch(/SPOTIFY_|X_CONSUMER_|sync-(spotify|x)-secrets/);
+    const dispatch = readFileSync(
+      new URL('../../.github/workflows/sync-secrets.yml', import.meta.url),
+      'utf8',
+    );
+    expect(dispatch).toContain("inputs.scope == 'meta-threads'");
+    expect(dispatch).toContain("inputs.scope == 'spotify-x'");
+    expect(dispatch).toContain('app-id: ${{ vars.META_APP_ID }}');
     expect(workflow.toLowerCase()).not.toContain('secretsmanager');
     // Ningún paso del workflow imprime secretos en el resumen: solo nombres y acciones.
     expect(workflow).not.toMatch(/echo .*secrets\./);

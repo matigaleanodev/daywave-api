@@ -88,11 +88,14 @@ fi
 # Meta y Threads: grupos independientes y todo o nada (ver src/config/meta-secrets-sync.ts). Se
 # piden todos los valores antes de guardar ninguno.
 if [[ ${1:-} == --meta ]]; then
-  say 'Credenciales de Meta: secreto de la app, id de la página de Facebook, token de página de larga duración e id de la cuenta profesional de Instagram vinculada.'
+  say 'Credenciales de Meta: ID y secreto de la app, id de la página de Facebook, token de página de larga duración e id de la cuenta profesional de Instagram vinculada.'
+  meta_app_id=$(read_secret 'META_APP_ID')
+  [[ "$meta_app_id" =~ ^[0-9]{1,32}$ ]] || { echo 'META_APP_ID debe ser numérico.' >&2; exit 1; }
   meta_app_secret=$(read_secret 'META_APP_SECRET')
   meta_page_id=$(read_secret 'META_PAGE_ID')
   meta_page_token=$(read_secret 'META_PAGE_ACCESS_TOKEN')
   meta_ig_user=$(read_secret 'META_INSTAGRAM_USER_ID')
+  printf '%s' "$meta_app_id" | gh variable set META_APP_ID --env secrets --repo "$REPO"
   set_secret META_APP_SECRET "$meta_app_secret"
   set_secret META_PAGE_ID "$meta_page_id"
   set_secret META_PAGE_ACCESS_TOKEN "$meta_page_token"

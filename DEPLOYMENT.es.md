@@ -1,6 +1,6 @@
 # Despliegue
 
-Cómo levantar y desplegar el proyecto. Integrar en `main` despliega automáticamente: ese merge es la autorización. Ejecutar un workflow a mano es la excepción. El repositorio no necesita bootstrap de CDK.
+El merge a `main` inicia el despliegue habitual. La variable de repositorio `DAYWAVE_PAUSE_API_DEPLOY=true` permite integrar cambios de workflows con validación, sin ejecutar los jobs de aplicación ni publicar una release. Cualquier reanudación o despacho se autoriza por separado. El repositorio no requiere CDK bootstrap.
 
 ## Modelo
 
@@ -109,15 +109,14 @@ Con el release ya en `main`, el workflow **foundation** no encontraría nada que
 
 ### Migración a cuatro boundaries
 
-Separa la distribución en redes (`tracks365-social`) y el rol de CloudFormation de la API (`tracks365-cloudformation`) en boundaries propias, porque `runtime` y `delivery` superarían la cuota de 6144 caracteres. El orden importa: la nueva versión de `tracks365-delivery-ceiling` ya no incluye los permisos de CloudFormation.
+Solo mediante GitHub Actions en `main`, con revisores en `foundation`. La variable de ese entorno `FOUNDATION_IAM_ROLE_ARN` debe apuntar a un rol OIDC delegado desde el pipeline central de IAM. Los documentos `tracks365-iam-migration.{trust,policy}.json` definen su alcance. El rol normal de fundación no administra boundaries.
 
-1. Guardá el template en uso de `tracks365-foundation`, la política `project` de su rol de CloudFormation y las versiones activas de `tracks365-runtime-ceiling` y `tracks365-delivery-ceiling`.
-2. Creá `tracks365-distribution-ceiling` y `tracks365-deploy-ceiling` y publicá la nueva versión de `tracks365-runtime-ceiling` (solo agrega permisos). Todavía no publiques la de `tracks365-delivery-ceiling`.
-3. Aplicá `deploy/admin/tracks365-foundation-cloudformation-transition.policy.json` como política `project`: además de crear los roles nuevos, permite devolverle a `tracks365-cloudformation` la boundary de entrega si hay que volver atrás.
-4. Revisá y ejecutá el change set de la fundación desde la rama del release (ver arriba): crea `tracks365-social` y el bucket de imágenes, y mueve `tracks365-cloudformation` a `tracks365-deploy-ceiling` sin reemplazo. Verificá el ARN de boundary de cada rol.
-5. Publicá la nueva versión de `tracks365-delivery-ceiling` y aplicá `deploy/admin/tracks365-foundation-cloudformation.policy.json` como política `project`. Recién entonces integrá el release de la API.
+1. `foundation / backup-iam` conserva la plantilla previa, la política del rol de servicio de CloudFormation la confianza del rol de pipeline y las versiones activas de `runtime` y `delivery`.
+2. `foundation / prepare-iam` crea `distribution` y `deploy`, actualiza `runtime` y aplica la política de transición. También actualiza en el mismo rol la confianza OIDC del pipeline de fundación. `delivery` conserva todavía los permisos de CloudFormation.
+3. `foundation / plan` genera un change set. Revisar los recursos y pasar el ARN exacto a `foundation / apply` desde el mismo SHA. El workflow rechaza eliminaciones, reemplazos confirmados o condicionales, cambios fuera de IAM/S3 y diferencias con la plantilla sintetizada.
+4. `foundation / finalize-iam` comprueba que todos los roles usan la boundary esperada, publica la versión reducida de `delivery` y aplica la política definitiva.
 
-Rollback: con la política de transición, volvé al template guardado (devuelve `tracks365-cloudformation` a la boundary de entrega) y restaurá la versión anterior de `tracks365-delivery-ceiling` antes de borrar las boundaries nuevas.
+Para revertir después de finalizar, conservar el respaldo de la etapa 1. Restaurar primero la versión anterior de `delivery` y la política de transición desde el pipeline IAM autorizado. CloudFormation puede entonces devolver el rol de la API a su boundary anterior sin cambiar su identidad. Mantener las boundaries nuevas hasta que no queden roles que las usen.
 
 ### Renombrar el repositorio
 
@@ -216,13 +215,11 @@ Cargá los cuatro secretos de OAuth 1.0a con [el procedimiento de publicaciones 
 
 #### Credenciales de Meta y Threads
 
-Fuente: entorno `secrets` de GitHub, cargado con `bash scripts/setup-github-secrets.sh --meta` (`META_APP_SECRET`, `META_PAGE_ID`, `META_PAGE_ACCESS_TOKEN`, `META_INSTAGRAM_USER_ID`) y `--threads` (`THREADS_USER_ID`, `THREADS_ACCESS_TOKEN`). **sync-secrets** los copia a Parameter Store, nunca a Secrets Manager.
+En el entorno `secrets` de GitHub, usar la variable `META_APP_ID` y los secrets `META_APP_SECRET`, `META_PAGE_ID`, `META_PAGE_ACCESS_TOKEN`, `META_INSTAGRAM_USER_ID`, `THREADS_USER_ID` y `THREADS_ACCESS_TOKEN`. Ejecutar manualmente **sync-secrets** desde `main` con `scope=meta-threads` para escribir exclusivamente esos grupos bajo `/tracks365` en `us-east-1`. El App ID es `String`; el resto, incluida la huella de la siembra, es `SecureString`. La opción `spotify-x` mantiene el flujo anterior.
 
-- Cada grupo es todo o nada: si falta o es inválido algún secreto de un grupo, no se escribe nada. Un grupo sin ningún secreto se saltea (`skipped`), así un canal se puede habilitar antes que otro.
-- El token de Threads dura 60 días y la Lambda social lo renueva. Se siembra con huella, como el refresh token de Spotify: una sincronización posterior no restaura un token viejo.
-- La sincronización no llama a Meta. La identidad de las cuentas, los permisos y la conectividad se comprueban con `node scripts/social.ts check` antes de habilitar un canal.
+Con `replace_threads_authorization=false`, un token de Threads diferente que ya está guardado se conserva aunque falte la huella o el historial. Si existe una autorización nueva, usar `replace_threads_authorization=true` solo con aprobación específica y con la Lambda social sin ejecuciones activas. El historial y la huella permiten rechazar una siembra conocida anterior en esa ruta. Parameter Store no ofrece escritura condicional.
 
-Las imágenes sociales se suben a `tracks365-social-650387442642-us-east-1` (privado, solo TLS, vencen a los 30 días) y Meta las descarga desde una URL firmada de una hora.
+**Ensayo**. Desde `main`, `foundation / check-social` comprueba los tres canales con permisos de solo lectura. Para una publicación aprobada, guardar el JSON visible de la muestra en el secret temporal `SOCIAL_PREVIEW_SAMPLE_JSON` del entorno `foundation` (campos `title`, `artist`, `album`, `releaseYear`, `note` en inglés y `romanized` opcional). Ejecutar `publish-social` con formato, ID de prueba y un canal explícito, y después `reconcile-social` con el mismo ID y canal. El operador limita las escrituras a `DISTPRE` y `social/pre_*` en el bucket privado de producción. La Lambda social sigue escribiendo exclusivamente en `DIST`. El ensayo funciona después de aprovisionar la fundación, sin desplegar la API ni habilitar Schedulers.
 
 ### Configuración manual en Spotify Developer
 

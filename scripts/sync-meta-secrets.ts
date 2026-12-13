@@ -6,26 +6,29 @@ import { SSMClient } from '@aws-sdk/client-ssm';
 import { REGION, SSM_PREFIX } from '../infra/delivery.ts';
 import {
   InvalidSecretsError,
-  META_GITHUB_SECRET_NAMES,
+  META_GITHUB_INPUT_NAMES,
   syncMetaSecrets,
 } from '../src/config/meta-secrets-sync.ts';
 import { SsmParameterStore } from '../src/config/parameters.ts';
 
-if (process.env.GITHUB_ACTIONS !== 'true' && !process.env.AWS_PROFILE) {
-  console.error(
-    'Fuera de GitHub Actions hace falta AWS_PROFILE: no se usan credenciales ambientales.',
-  );
+if (process.env.GITHUB_ACTIONS !== 'true' || process.env.GITHUB_REF !== 'refs/heads/main') {
+  console.error('La sincronización de Meta y Threads solo corre en GitHub Actions desde main.');
   process.exit(1);
 }
 
 try {
   const store = new SsmParameterStore(new SSMClient({ region: REGION }));
-  const names = Object.values(META_GITHUB_SECRET_NAMES).flat();
+  const names = Object.values(META_GITHUB_INPUT_NAMES).flat();
   const results = await syncMetaSecrets(
     store,
     SSM_PREFIX,
     Object.fromEntries(names.map((name) => [name, process.env[name]])),
-    { tokenHistory: (name) => store.history(name) },
+    {
+      putAppId: (name, value) => store.put(name, value, 'String'),
+      requireAll: true,
+      replaceThreadsAuthorization: process.env.REPLACE_THREADS_AUTHORIZATION === 'true',
+      tokenHistory: (name) => store.history(name),
+    },
   );
   for (const { name, action } of results) console.log(`${name}: ${action}`);
 } catch (error) {

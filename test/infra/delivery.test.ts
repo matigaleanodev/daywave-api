@@ -59,7 +59,7 @@ describe('modelo de entrega', () => {
       );
     const expectedRoles = {
       runtime: ['admin', 'editorial', 'generate', 'http', 'playlist', 'scheduler', 'xpost'],
-      distribution: ['social'],
+      distribution: ['meta-secrets', 'social', 'social-operator'],
       delivery: ['execute', 'prepare', 'secrets'],
       deploy: ['cloudformation'],
     };
@@ -100,19 +100,13 @@ describe('modelo de entrega', () => {
     const [history, readWrite, ...rest] = rolePolicies().secrets as Statement[];
     expect(rest).toEqual([]);
     expect(history!.Action).toEqual(['ssm:GetParameterHistory']);
-    // Historial solo de los tokens que rota el backend: el refresh token de Spotify y el de Threads.
-    expect(history!.Resource).toEqual([arn('refresh-token'), ssmArn('threads/access-token')]);
+    // El historial de Threads se consulta desde el rol dedicado a Meta.
+    expect(history!.Resource).toEqual([arn('refresh-token')]);
     expect(readWrite!.Action).toEqual(['ssm:GetParameters', 'ssm:PutParameter']);
     expect(readWrite!.Resource).toEqual([
       ...['client-id', 'client-secret', 'refresh-token', 'refresh-token-seed-sha256'].map(arn),
       ...['consumer-key', 'consumer-secret', 'access-token', 'access-token-secret'].map((name) =>
         ssmArn(`x/${name}`),
-      ),
-      ...['app-secret', 'page-id', 'page-access-token', 'instagram-user-id'].map((name) =>
-        ssmArn(`meta/${name}`),
-      ),
-      ...['user-id', 'access-token', 'access-token-seed-sha256'].map((name) =>
-        ssmArn(`threads/${name}`),
       ),
     ]);
     expect(trustSubject('secrets')).toMatch(/@1466117945:environment:secrets$/);
@@ -124,6 +118,8 @@ describe('modelo de entrega', () => {
       prepare: 'plan',
       execute: 'production',
       secrets: 'secrets',
+      'meta-secrets': 'secrets',
+      'social-operator': 'foundation',
     };
     const federated = Object.values(template.findResources('AWS::IAM::Role')).filter((role) =>
       JSON.stringify(role.Properties.AssumeRolePolicyDocument).includes(
@@ -164,7 +160,9 @@ describe('modelo de entrega', () => {
     const roles = template.findResources('AWS::IAM::Role');
     expect(Object.keys(roles)).toHaveLength(ROLE_NAMES.length);
     for (const name of ROLE_NAMES) {
-      const role = roles[`${name}Role`];
+      const role = Object.values(roles).find(
+        ({ Properties }) => Properties.RoleName === `tracks365-${name}`,
+      );
       expect(role?.Properties.RoleName).toBe(`tracks365-${name}`);
       expect(role?.Properties.PermissionsBoundary).toBe(roleBoundary(name));
       expect(role?.Properties.AssumeRolePolicyDocument).toEqual(roleTrust(name));

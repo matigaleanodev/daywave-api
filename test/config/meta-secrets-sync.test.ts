@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   META_SSM_PARAMETERS,
   SOCIAL_ROTATING_PARAMETERS,
@@ -7,9 +7,9 @@ import {
 import type { ParameterStore } from '../../src/config/parameters.ts';
 import {
   InvalidSecretsError,
-  META_GITHUB_SECRET_NAMES,
+  META_GITHUB_INPUT_NAMES,
   metaParameterNames,
-  syncMetaSecrets,
+  syncMetaSecrets as syncMetaSecretsCore,
 } from '../../src/config/meta-secrets-sync.ts';
 import { seedFingerprint } from '../../src/config/spotify-secrets-sync.ts';
 
@@ -33,7 +33,20 @@ function memoryStore(initial: Record<string, string> = {}) {
   return { store, values, writes };
 }
 
+function syncMetaSecrets(
+  store: ParameterStore,
+  prefix: string,
+  raw: Parameters<typeof syncMetaSecretsCore>[2],
+  options: Partial<Parameters<typeof syncMetaSecretsCore>[3]> = {},
+) {
+  return syncMetaSecretsCore(store, prefix, raw, {
+    putAppId: store.put,
+    ...options,
+  });
+}
+
 const meta = {
+  META_APP_ID: '12345',
   META_APP_SECRET: 'app-secret-1',
   META_PAGE_ID: '1234567890',
   META_PAGE_ACCESS_TOKEN: 'EAAG-page-token',
@@ -44,17 +57,20 @@ const threads = { THREADS_USER_ID: '26000000000000000', THREADS_ACCESS_TOKEN: 'T
 describe('syncMetaSecrets', () => {
   it('usa exactamente los parámetros que la infraestructura le permite al rol social', () => {
     expect(SSM_PREFIX).toBe(PREFIX);
-    const { threadsAccessTokenSeed, ...readByLambda } = names;
+    const { threadsAccessTokenSeed, metaAppId, ...readByLambda } = names;
+    expect(metaAppId).toBe('/tracks365/meta/app-id');
     expect(Object.values(readByLambda).sort()).toEqual([...META_SSM_PARAMETERS].sort());
     expect(SOCIAL_ROTATING_PARAMETERS).toEqual([names.threadsAccessToken]);
     expect(threadsAccessTokenSeed).toBe(`${names.threadsAccessToken}-seed-sha256`);
   });
 
-  it('la primera siembra crea los seis parámetros y la huella del token de Threads', async () => {
+  it('la primera siembra crea los siete parámetros y la huella del token de Threads', async () => {
     const { store, values } = memoryStore();
-    const results = await syncMetaSecrets(store, PREFIX, { ...meta, ...threads });
+    const putAppId = vi.fn(store.put);
+    const results = await syncMetaSecrets(store, PREFIX, { ...meta, ...threads }, { putAppId });
+    expect(putAppId).toHaveBeenCalledExactlyOnceWith(names.metaAppId, meta.META_APP_ID);
     expect(results.every(({ action }) => action === 'created')).toBe(true);
-    expect(results).toHaveLength(6);
+    expect(results).toHaveLength(7);
     expect(values.get(names.metaPageAccessToken)).toBe(meta.META_PAGE_ACCESS_TOKEN);
     expect(values.get(names.threadsAccessToken)).toBe(threads.THREADS_ACCESS_TOKEN);
     expect(values.get(names.threadsAccessTokenSeed)).toBe(
@@ -80,11 +96,29 @@ describe('syncMetaSecrets', () => {
     expect(results).toContainEqual({ name: names.threadsAccessToken, action: 'kept-rotated' });
   });
 
+  it('aunque se hayan perdido la huella y el historial, la sincronización ordinaria jamás pisa otro token', async () => {
+    const { store, values, writes } = memoryStore({
+      [names.threadsUserId]: threads.THREADS_USER_ID,
+      [names.threadsAccessToken]: 'THAA-renewed',
+    });
+    const history = vi.fn(async () => []);
+    const result = await syncMetaSecrets(store, PREFIX, threads, { tokenHistory: history });
+    expect(result).toContainEqual({ name: names.threadsAccessToken, action: 'kept-rotated' });
+    expect(values.get(names.threadsAccessToken)).toBe('THAA-renewed');
+    expect(writes).toEqual([]);
+    expect(history).not.toHaveBeenCalled();
+  });
+
   it('un token nuevo en GitHub (reautorización) reemplaza el renovado', async () => {
     const { store, values } = memoryStore();
     await syncMetaSecrets(store, PREFIX, { ...meta, ...threads });
     values.set(names.threadsAccessToken, 'THAA-renewed');
-    await syncMetaSecrets(store, PREFIX, { ...meta, ...threads, THREADS_ACCESS_TOKEN: 'THAA-2' });
+    await syncMetaSecrets(
+      store,
+      PREFIX,
+      { ...meta, ...threads, THREADS_ACCESS_TOKEN: 'THAA-2' },
+      { replaceThreadsAuthorization: true },
+    );
     expect(values.get(names.threadsAccessToken)).toBe('THAA-2');
   });
 
@@ -94,6 +128,7 @@ describe('syncMetaSecrets', () => {
       [names.threadsAccessToken]: 'THAA-renewed',
     });
     const results = await syncMetaSecrets(store, PREFIX, threads, {
+      replaceThreadsAuthorization: true,
       tokenHistory: () => Promise.resolve([threads.THREADS_ACCESS_TOKEN, 'THAA-renewed']),
     });
     expect(values.get(names.threadsAccessToken)).toBe('THAA-renewed');
@@ -117,6 +152,7 @@ describe('syncMetaSecrets', () => {
     const { store, writes } = memoryStore();
     const promise = syncMetaSecrets(store, PREFIX, {
       ...threads,
+      META_APP_ID: '42',
       META_APP_SECRET: 'x',
       META_PAGE_ID: '1',
       META_PAGE_ACCESS_TOKEN: '  ',
@@ -145,7 +181,8 @@ describe('syncMetaSecrets', () => {
   });
 
   it('los nombres de los secretos de GitHub son los documentados', () => {
-    expect(Object.values(META_GITHUB_SECRET_NAMES).flat()).toEqual([
+    expect(Object.values(META_GITHUB_INPUT_NAMES).flat()).toEqual([
+      'META_APP_ID',
       'META_APP_SECRET',
       'META_PAGE_ID',
       'META_PAGE_ACCESS_TOKEN',

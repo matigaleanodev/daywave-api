@@ -94,8 +94,7 @@
         "ssm:PutParameter"
       ],
       "Resource": [
-        "arn:aws:ssm:us-east-1:650387442642:parameter/tracks365/spotify/refresh-token",
-        "arn:aws:ssm:us-east-1:650387442642:parameter/tracks365/threads/access-token"
+        "arn:aws:ssm:us-east-1:650387442642:parameter/tracks365/spotify/refresh-token"
       ]
     },
     {
@@ -111,13 +110,7 @@
         "arn:aws:ssm:us-east-1:650387442642:parameter/tracks365/x/consumer-key",
         "arn:aws:ssm:us-east-1:650387442642:parameter/tracks365/x/consumer-secret",
         "arn:aws:ssm:us-east-1:650387442642:parameter/tracks365/x/access-token",
-        "arn:aws:ssm:us-east-1:650387442642:parameter/tracks365/x/access-token-secret",
-        "arn:aws:ssm:us-east-1:650387442642:parameter/tracks365/meta/app-secret",
-        "arn:aws:ssm:us-east-1:650387442642:parameter/tracks365/meta/page-id",
-        "arn:aws:ssm:us-east-1:650387442642:parameter/tracks365/meta/page-access-token",
-        "arn:aws:ssm:us-east-1:650387442642:parameter/tracks365/meta/instagram-user-id",
-        "arn:aws:ssm:us-east-1:650387442642:parameter/tracks365/threads/user-id",
-        "arn:aws:ssm:us-east-1:650387442642:parameter/tracks365/threads/access-token-seed-sha256"
+        "arn:aws:ssm:us-east-1:650387442642:parameter/tracks365/x/access-token-secret"
       ]
     }
   ]
