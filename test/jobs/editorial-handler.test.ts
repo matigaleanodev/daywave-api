@@ -8,6 +8,7 @@ import {
 } from '../../src/editorial/tick.ts';
 import {
   createEditorialTickDependencies,
+  lazySpotifyTokens,
   TICK_LOCK_TTL_MS,
 } from '../../src/jobs/editorial-dependencies.ts';
 import { createEditorialHandler, jsonLog } from '../../src/jobs/editorial-handler.ts';
@@ -115,6 +116,7 @@ describe('Lambda del tick editorial', () => {
       {
         TRACKS_TABLE_NAME: 'tracks365-tracks',
         ALERTS_TOPIC_ARN: 'arn:aws:sns:us-east-1:123456789012:tracks365-editorial-alerts',
+        SSM_PARAMETER_PREFIX: '/tracks365/',
         AWS_REGION: 'us-east-1',
       },
       remaining,
@@ -123,6 +125,63 @@ describe('Lambda del tick editorial', () => {
     expect(built.lockTtlMs).toBeGreaterThan(300_000);
     expect(built.budget.remainingMs()).toBeGreaterThan(190_000);
     expect(built.budget.remainingMs()).toBeLessThanOrEqual(200_000);
-    expect(built.steps.map((s) => s.name)).toEqual(['close', 'revalidate', 'contingency']);
+    expect(built.steps.map((s) => s.name)).toEqual([
+      'close',
+      'revalidate',
+      'contingency',
+      'availability',
+      'bank',
+    ]);
+    // La disponibilidad corre antes de la contingencia pero no la condiciona: si Spotify falla,
+    // la contingencia sigue con lo ya confirmado. El banco repone después de la contingencia.
+    expect(Object.fromEntries(built.steps.map((s) => [s.name, s.requires ?? []]))).toEqual({
+      close: [],
+      revalidate: [],
+      availability: [],
+      contingency: ['revalidate'],
+      bank: ['contingency'],
+    });
+  });
+
+  it('sin el prefijo de Parameter Store no arma el tick', () => {
+    expect(() =>
+      createEditorialTickDependencies(
+        {
+          TRACKS_TABLE_NAME: 'tracks365-tracks',
+          ALERTS_TOPIC_ARN: 'arn:aws:sns:us-east-1:123456789012:tracks365-editorial-alerts',
+        },
+        { remainingMs: () => 1000 },
+        () => {},
+      ),
+    ).toThrow('Missing editorial tick configuration');
+  });
+
+  it('las credenciales de Spotify se leen recién al primer token, y se reintenta si fallan', async () => {
+    const reads: string[][] = [];
+    let fail = true;
+    const parameters = {
+      getMany: (names: readonly string[]) => {
+        reads.push([...names]);
+        if (fail) return Promise.reject(new Error('SSM caído'));
+        return Promise.resolve(new Map(names.map((n) => [n, `valor-${n.split('/').pop()}`])));
+      },
+      put: () => Promise.reject(new Error('no')),
+    };
+    const created: { clientId: string; clientSecret: string }[] = [];
+    const tokens = lazySpotifyTokens({
+      parameters,
+      prefix: '/tracks365/',
+      create: (options) => {
+        created.push({ clientId: options.clientId, clientSecret: options.clientSecret });
+        return { getAccessToken: () => Promise.resolve('token') };
+      },
+    });
+    expect(reads).toEqual([]);
+    await expect(tokens.getAccessToken()).rejects.toThrow('SSM caído');
+    fail = false;
+    expect(await tokens.getAccessToken()).toBe('token');
+    expect(await tokens.getAccessToken()).toBe('token');
+    expect(reads).toHaveLength(2);
+    expect(created).toEqual([{ clientId: 'valor-client-id', clientSecret: 'valor-client-secret' }]);
   });
 });
