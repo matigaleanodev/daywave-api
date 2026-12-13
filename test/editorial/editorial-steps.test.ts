@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { createContingency } from '../../src/editorial/contingency.ts';
+import {
+  createContingency,
+  type Contingency,
+  type ContingencyOutcome,
+} from '../../src/editorial/contingency.ts';
 import {
   createCloseStep,
   createContingencyStep,
@@ -188,6 +192,34 @@ describe('pasos de revalidación y contingencia', () => {
     await w.steps.contingency.run(ctx);
     expect(ctx.sink.open.get('nothing-publishable#2027-02-09')?.level).toBe('critical');
     expect(ctx.sink.open.get('nothing-publishable#2027-02-14')?.level).toBe('decision');
+  });
+
+  it('una fecha firme comprometida que choca con otro cambio también se avisa', async () => {
+    const w = world([work(1)]);
+    const stuck: ContingencyOutcome[] = [
+      { date: '2027-02-09', action: 'none', reason: 'conflicto', causes: ['veto'] },
+      // Un hueco con conflicto ya lo avisa la revalidación: no se duplica.
+      { date: '2027-02-10', action: 'none', reason: 'conflicto', causes: [] },
+    ];
+    let outcomes = stuck;
+    const contingency = { resolveFirm: () => Promise.resolve(outcomes) } as unknown as Contingency;
+    await w.service.assign('2027-02-08', await w.approved(1));
+    const step = createContingencyStep({ store: w.store, contingency });
+    const real = createAlertService({ store: w.store, now: () => AFTER_CLOSE });
+    const ctx: TickContext = {
+      now: AFTER_CLOSE,
+      tickId: 't',
+      budget: { remainingMs: () => 60_000 } as unknown as TimeBudget,
+      alerts: real,
+      log: () => undefined,
+    };
+    expect(await step.run(ctx)).toMatchObject({ status: 'partial' });
+    const open = (await real.list()).map((a) => a.key);
+    expect(open).toEqual(['nothing-publishable#2027-02-09']);
+    // Resuelto en un tick posterior: el aviso se cierra solo.
+    outcomes = [{ date: '2027-02-09', action: 'kept', step: 1, reason: 'valida' }];
+    await step.run(ctx);
+    expect(await real.list()).toEqual([]);
   });
 
   it('con banco repone la fecha comprometida y cierra el aviso de hueco', async () => {

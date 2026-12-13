@@ -185,16 +185,26 @@ export function createContingencyStep({
       if (!(await modelActive(store))) return { status: 'skipped' };
       const outcomes = await contingency.resolveFirm();
       await announce(ctx.alerts, outcomes);
-      const nothing: StepAlert[] = outcomes
-        .filter((o) => o.action === 'none' && o.step === 4)
-        .map((o) => ({
-          kind: 'nothing-publishable',
-          key: `nothing-publishable#${o.date}`,
-          level: hoursUntilVisible(o.date, ctx.now) <= CRITICAL_HOURS ? 'critical' : 'decision',
-          summary: `${o.date}: no hay edición publicable ni alternativa válida; decide Mati`,
-          date: o.date,
-          detail: { causes: (o.causes ?? []).join(',').slice(0, 200) || 'sin-edicion' },
-        }));
+      // Una fecha firme comprometida que no se pudo cambiar por un conflicto también se avisa:
+      // si el conflicto se repite, nadie más lo vería hasta que la fecha se vuelva visible.
+      // Un hueco con conflicto ya lo avisa la revalidación (`schedule-gap`).
+      const stuck = (o: ContingencyOutcome) =>
+        o.action === 'none' &&
+        (o.step === 4 || (o.reason === 'conflicto' && (o.causes ?? []).length > 0));
+      const nothing: StepAlert[] = outcomes.filter(stuck).map((o) => ({
+        kind: 'nothing-publishable',
+        key: `nothing-publishable#${o.date}`,
+        level: hoursUntilVisible(o.date, ctx.now) <= CRITICAL_HOURS ? 'critical' : 'decision',
+        summary:
+          o.step === 4
+            ? `${o.date}: no hay edición publicable ni alternativa válida; decide Mati`
+            : `${o.date}: sigue comprometida y el reemplazo chocó con otro cambio; se reintenta`,
+        date: o.date,
+        detail: {
+          causes: (o.causes ?? []).join(',').slice(0, 200) || 'sin-edicion',
+          ...(o.step !== 4 && { reason: 'conflicto' }),
+        },
+      }));
       await ctx.alerts.sync('nothing-publishable', nothing);
       const counts = tally(outcomes);
       const conflicts = outcomes.some((o) => o.reason === 'conflicto');
