@@ -13,6 +13,7 @@ import type { TrackRepository } from '../tracks/repository.ts';
 import type { DailyTrack } from '../tracks/types.ts';
 import { extraKey, type ExtraPlaylistSource, type PlaylistExtra } from './extras.ts';
 import {
+  isExtraEligibleForPlaylist,
   lastEligibleDate,
   playlistDescription,
   playlistName,
@@ -454,15 +455,9 @@ export async function syncPlaylists(
     .map(ordinaryItem);
 
   // Extraordinarias: mismo corte por fecha y, además, su instante de publicación ya cumplido.
-  // Un instante ilegible nunca se considera cumplido.
   const publishedExtras = extraCatalog
-    .map((extra) => extraItem(extra, Date.parse(extra.publishAt)))
-    .filter(
-      (item) =>
-        item.date >= PUBLICATION_START_DATE &&
-        item.date <= lastEligible &&
-        (item.publishAtMs ?? NaN) <= startedAt.getTime(),
-    );
+    .filter((extra) => isExtraEligibleForPlaylist(extra, startedAt))
+    .map((extra) => extraItem(extra, Date.parse(extra.publishAt)));
   for (const item of publishedExtras) {
     if (!item.spotifyTrackId) skippedIncomplete.push(item.key);
   }

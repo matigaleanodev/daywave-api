@@ -39,7 +39,11 @@ import { PARAMETER_KEYS, readParameters, SsmParameterStore } from '../src/config
 import { createClientCredentialsProvider } from '../src/spotify/auth.ts';
 import { createSpotifyClient } from '../src/spotify/client.ts';
 import { normalizeText } from '../src/spotify/matching.ts';
-import { isEligibleForPlaylist, playlistName } from '../src/playlist/eligibility.ts';
+import {
+  isEligibleForPlaylist,
+  isExtraEligibleForPlaylist,
+  playlistName,
+} from '../src/playlist/eligibility.ts';
 import { readAllTracks } from '../src/tracks/read-all.ts';
 import { parseTrackInput } from '../src/tracks/track-input.ts';
 import type { DailyTrack } from '../src/tracks/types.ts';
@@ -216,10 +220,16 @@ if (command === 'rehearse') {
       playlists: dependencies.playlists,
       playlistId,
       protectedPlaylistIds: (await registeredPlaylists()).map((record) => record.playlistId),
-      // Con el reloj real: lo que todavía no puede estar en una playlist pública.
-      reservedTrackIds: (await readAllTracks(dependencies.tracks))
-        .filter((track) => !isEligibleForPlaylist(track.date, new Date()))
-        .map((track) => track.spotifyTrackId),
+      // Con el reloj real: lo que todavía no puede estar en una playlist pública, también las
+      // extraordinarias futuras o de fecha todavía no cerrada.
+      reservedTrackIds: [
+        ...(await readAllTracks(dependencies.tracks))
+          .filter((track) => !isEligibleForPlaylist(track.date, new Date()))
+          .map((track) => track.spotifyTrackId),
+        ...(await (dependencies.extras?.listForPlaylist() ?? Promise.resolve([])))
+          .filter((extra) => !isExtraEligibleForPlaylist(extra, new Date()))
+          .map((extra) => extra.spotifyTrackId),
+      ],
       sample,
       now: rehearsalClock,
       dryRun: !values.write,

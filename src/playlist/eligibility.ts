@@ -28,6 +28,20 @@ export function isEligibleForPlaylist(
   return date >= start && date <= lastEligibleDate(now);
 }
 
+/**
+ * Una extraordinaria entra con el mismo corte de su fecha y, además, solo si ya llegó su instante
+ * de publicación. Un instante ilegible nunca se considera cumplido.
+ */
+export function isExtraEligibleForPlaylist(
+  extra: { date: IsoDate; publishAt: string },
+  now: Date,
+  start: IsoDate = PUBLICATION_START_DATE,
+): boolean {
+  return (
+    isEligibleForPlaylist(extra.date, now, start) && Date.parse(extra.publishAt) <= now.getTime()
+  );
+}
+
 /** La playlist anual corresponde al año de la fecha editorial, no al del momento de la sincronización. */
 export function playlistYear(date: IsoDate): number {
   return Number(date.slice(0, 4));
