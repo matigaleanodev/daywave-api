@@ -1139,6 +1139,11 @@ export function createEditorialService({
         ),
       );
     },
+
+    /** Vetos de obra y de artista, vigentes y revocados (el registro no se borra). */
+    async vetoes(): Promise<Veto[]> {
+      return (await store.list('VETO')).map((item) => item.data as Veto);
+    },
   };
   return service;
 }

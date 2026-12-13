@@ -1,10 +1,30 @@
-// Marcador de lugar hasta cablear src/admin: toda ruta responde 501 sin tocar datos.
-export const handler = async (): Promise<{
-  statusCode: number;
-  headers: Record<string, string>;
-  body: string;
-}> => ({
-  statusCode: 501,
-  headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
-  body: JSON.stringify({ error: { code: 'NOT_IMPLEMENTED', message: 'Not implemented' } }),
-});
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { createAdminHandler, type AdminAppOptions } from '../admin/app.ts';
+import { DynamoCatalogRepository } from '../catalog/dynamo-repository.ts';
+import { DynamoEditorialStore } from '../editorial/dynamo-store.ts';
+import { createEditorialService } from '../editorial/service.ts';
+
+function requiredEnv(env: NodeJS.ProcessEnv, name: string): string {
+  const value = env[name];
+  if (!value) throw new Error(`Environment variable ${name} is required`);
+  return value;
+}
+
+/**
+ * Dependencias de la API protegida: los mismos casos de uso que la CLI editorial, sobre la tabla
+ * de producción. Sin credenciales de terceros: esta Lambda no llama a Spotify, OpenAI ni X.
+ */
+export function createAdminDependencies(env: NodeJS.ProcessEnv): AdminAppOptions {
+  const tableName = requiredEnv(env, 'TRACKS_TABLE_NAME');
+  const accountId = requiredEnv(env, 'ADMIN_ALLOWED_ACCOUNT');
+  const client = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+  const store = new DynamoEditorialStore(client, tableName);
+  const catalog = new DynamoCatalogRepository(client, tableName);
+  return {
+    accountId,
+    service: createEditorialService({ store, catalog }),
+  };
+}
+
+export const handler = createAdminHandler(createAdminDependencies(process.env));

@@ -13,6 +13,7 @@ import type { Construct } from 'constructs';
 import { ADMIN_ROUTES, adminPath } from '../src/admin/route-table.ts';
 import type { StackConfig } from './config.ts';
 import {
+  ACCOUNT,
   ADMIN_API_NAME,
   ALERTS_TOPIC_NAME,
   API_NAME,
@@ -167,6 +168,11 @@ export class Tracks365ApiStack extends Stack {
       memorySize: 512,
       // Por debajo del límite de integración de API Gateway (30 s).
       timeout: Duration.seconds(25),
+      environment: {
+        ...commonFunctionProps.environment,
+        // El handler rechaza firmas de otra cuenta aunque la ruta ya exija IAM.
+        ADMIN_ALLOWED_ACCOUNT: ACCOUNT,
+      },
       role: this.importRole('AdminRole', 'admin'),
       logGroup: this.logGroup('AdminLogs', FUNCTIONS.admin),
     });
