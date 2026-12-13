@@ -6,6 +6,7 @@ import { DynamoCatalogRepository } from '../catalog/dynamo-repository.ts';
 import { createAlertService } from '../editorial/alerts.ts';
 import { createBankService } from '../editorial/bank.ts';
 import { DynamoEditorialStore } from '../editorial/dynamo-store.ts';
+import { createExtraReader } from '../editorial/extra-reader.ts';
 import { createEditorialService } from '../editorial/service.ts';
 import { createProtectionReader } from '../editorial/weekly-close.ts';
 import { EDITORIAL_MARKER } from '../tracks/legacy-guard.ts';
@@ -28,10 +29,17 @@ export function createAdminDependencies(env: NodeJS.ProcessEnv): AdminAppOptions
   const client = DynamoDBDocumentClient.from(new DynamoDBClient({}));
   const store = new DynamoEditorialStore(client, tableName);
   const catalog = new DynamoCatalogRepository(client, tableName);
+  const service = createEditorialService({ store, catalog });
+  const reader = createExtraReader(store);
   return {
     accountId,
     modelActive: async () => (await store.get(EDITORIAL_MARKER.pk, EDITORIAL_MARKER.date)) !== null,
-    service: createEditorialService({ store, catalog }),
+    service,
+    extras: {
+      request: (input, command) => service.requestExtra(input, command),
+      list: (range) => reader.listExtras(range),
+      get: (date, id) => reader.getExtra(date, id),
+    },
     catalog,
     alerts: createAlertService({ store }),
     protection: createProtectionReader({ store }),

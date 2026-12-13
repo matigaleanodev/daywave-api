@@ -234,6 +234,8 @@ export function editorialRequest(
           en: need(values['notes-en'], '--notes-en'),
         },
         ...(values.ephemeris && { ephemerisId: values.ephemeris }),
+        ...(values['guide-version'] && { guideVersion: values['guide-version'] }),
+        ...(values['prompt-version'] && { promptVersion: values['prompt-version'] }),
         ...(values.exception && {
           exception: {
             kind: values.exception,

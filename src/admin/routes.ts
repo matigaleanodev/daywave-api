@@ -7,7 +7,7 @@ import { ALERT_LEVELS, type AlertService } from '../editorial/alerts.ts';
 import { BANK_SIZE } from '../editorial/bank.ts';
 import type { Command, EditorialService, Outcome } from '../editorial/service.ts';
 import type { EditorialException, Veto } from '../editorial/types.ts';
-import { EXTRA_ID, instantOf } from '../api/extras.ts';
+import { EXTRA_ID, instantOf, UTC_INSTANT } from '../api/extras.ts';
 import { addDays, isIsoDate, type IsoDate } from '../shared/dates.ts';
 import { AdminError, invalidBody, invalidPath, invalidQuery, notImplemented } from './errors.ts';
 import { adminEvaluation, adminResponse } from './http.ts';
@@ -44,6 +44,8 @@ export interface ExtraRequestInput {
   recordingId?: string;
   notes: { es: string; en: string };
   ephemerisId?: string;
+  guideVersion?: string;
+  promptVersion?: string;
   exception?: EditorialException;
   accept?: string[];
 }
@@ -91,7 +93,6 @@ type Handler = (event: APIGatewayProxyEventV2) => Promise<APIGatewayProxyStructu
 const MAX_CALENDAR_DAYS = 62;
 /** Un listado de extraordinarias cubre a lo sumo un año. */
 const MAX_EXTRA_DAYS = 366;
-const UTC_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const MAX_HISTORY = 500;
 const DEFAULT_HISTORY = 100;
 const ENTRY_FIELDS = {
@@ -546,6 +547,8 @@ export function createAdminRoutes({
         recordingId,
         notes,
         ephemerisId,
+        guideVersion,
+        promptVersion,
         exception,
         accept,
         ...body
@@ -557,6 +560,8 @@ export function createAdminRoutes({
         recordingId: ID_FIELD,
         notes: { kind: 'notes', required: true },
         ephemerisId: ID_FIELD,
+        guideVersion: ID_FIELD,
+        promptVersion: ID_FIELD,
         exception: { kind: 'exception' },
         accept: { kind: 'ids', maxItems: 20 },
       });
@@ -577,6 +582,8 @@ export function createAdminRoutes({
           ...(recordingId !== undefined && { recordingId }),
           notes: { es: notes.es, en: notes.en },
           ...(ephemerisId !== undefined && { ephemerisId }),
+          ...(guideVersion !== undefined && { guideVersion }),
+          ...(promptVersion !== undefined && { promptVersion }),
           ...(exception !== undefined && { exception }),
           ...(accept !== undefined && { accept }),
         },

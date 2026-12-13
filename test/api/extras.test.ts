@@ -24,7 +24,7 @@ const NOTE_EN = 'An extra note written by hand for the English edition of Daywav
 function extra(overrides: Partial<ExtraProjection> = {}): ExtraProjection {
   return {
     date: '2027-03-10',
-    id: 'ext_a',
+    id: 'ext_aaaaaaaaaaaa',
     publishAt: '2027-03-10T15:00:00.000Z',
     title: 'Tema extra',
     artist: 'Artista',
@@ -122,19 +122,27 @@ describe('GET /api/extras/{date}/{id}', () => {
 
   it('no es visible antes de su publishAt y sí desde ese instante', async () => {
     const extras = source([extra()]);
-    const before = await call(extras, '/api/extras/2027-03-10/ext_a', '2027-03-10T14:59:59.999Z');
+    const before = await call(
+      extras,
+      '/api/extras/2027-03-10/ext_aaaaaaaaaaaa',
+      '2027-03-10T14:59:59.999Z',
+    );
     expect(before.status).toBe(404);
     expect(before.body).toEqual<ErrorResponse>({
       error: {
         code: 'EXTRA_NOT_FOUND',
-        message: 'No extra edition published for 2027-03-10/ext_a',
+        message: 'No extra edition published for 2027-03-10/ext_aaaaaaaaaaaa',
         requestId: 'req-1',
       },
     });
-    const during = await call(extras, '/api/extras/2027-03-10/ext_a', at);
+    const during = await call(extras, '/api/extras/2027-03-10/ext_aaaaaaaaaaaa', at);
     expect(during.status).toBe(200);
-    expect((during.body as ExtraResponse).data.id).toBe('ext_a');
-    const after = await call(extras, '/api/extras/2027-03-10/ext_a', '2027-12-31T00:00:00Z');
+    expect((during.body as ExtraResponse).data.id).toBe('ext_aaaaaaaaaaaa');
+    const after = await call(
+      extras,
+      '/api/extras/2027-03-10/ext_aaaaaaaaaaaa',
+      '2027-12-31T00:00:00Z',
+    );
     expect(after.status).toBe(200);
   });
 
@@ -142,12 +150,15 @@ describe('GET /api/extras/{date}/{id}', () => {
     const extras = source([extra()]);
     for (const timezone of ['Pacific/Kiritimati', 'Pacific/Pago_Pago', 'America/Cordoba']) {
       expect(
-        (await call(extras, '/api/extras/2027-03-10/ext_a', '2027-03-10T14:00:00Z', { timezone }))
-          .status,
+        (
+          await call(extras, '/api/extras/2027-03-10/ext_aaaaaaaaaaaa', '2027-03-10T14:00:00Z', {
+            timezone,
+          })
+        ).status,
       ).toBe(404);
-      expect((await call(extras, '/api/extras/2027-03-10/ext_a', at, { timezone })).status).toBe(
-        200,
-      );
+      expect(
+        (await call(extras, '/api/extras/2027-03-10/ext_aaaaaaaaaaaa', at, { timezone })).status,
+      ).toBe(200);
     }
   });
 
@@ -168,7 +179,7 @@ describe('GET /api/extras/{date}/{id}', () => {
       requestId: 'req-interno',
       version: 4,
     } as ExtraProjection;
-    const response = await call(source([internal]), '/api/extras/2027-03-10/ext_a', at);
+    const response = await call(source([internal]), '/api/extras/2027-03-10/ext_aaaaaaaaaaaa', at);
     const data = (response.body as ExtraResponse).data as unknown as Record<string, unknown>;
     expect(Object.keys(data).sort()).toEqual([...PUBLIC_KEYS].sort());
     expect(response.headers['content-type']).toContain('application/json');
@@ -186,7 +197,7 @@ describe('GET /api/extras/{date}/{id}', () => {
     for (const item of cases) {
       const response = await call(
         source([item]),
-        `/api/extras/${item.date}/ext_a`,
+        `/api/extras/${item.date}/ext_aaaaaaaaaaaa`,
         '2027-06-01T00:00:00Z',
       );
       expect(response.status).toBe(404);
@@ -196,7 +207,7 @@ describe('GET /api/extras/{date}/{id}', () => {
 
   it('valida fecha e identificador antes de leer la tabla', async () => {
     const extras = source([extra()]);
-    const badDate = await call(extras, '/api/extras/2027-02-30/ext_a', at);
+    const badDate = await call(extras, '/api/extras/2027-02-30/ext_aaaaaaaaaaaa', at);
     expect(badDate.status).toBe(400);
     expect((badDate.body as ErrorResponse).error.code).toBe('INVALID_DATE');
     const badId = await call(extras, `/api/extras/2027-03-10/${encodeURIComponent('a#b')}`, at);
@@ -208,35 +219,47 @@ describe('GET /api/extras/{date}/{id}', () => {
   it('distingue varias extraordinarias del mismo día', async () => {
     const extras = source([
       extra(),
-      extra({ id: 'ext_b', title: 'Otra', publishAt: '2027-03-10T20:00:00Z' }),
+      extra({ id: 'ext_bbbbbbbbbbbb', title: 'Otra', publishAt: '2027-03-10T20:00:00Z' }),
     ]);
-    const first = await call(extras, '/api/extras/2027-03-10/ext_a', '2027-03-10T21:00:00Z');
-    const second = await call(extras, '/api/extras/2027-03-10/ext_b', '2027-03-10T21:00:00Z');
+    const first = await call(
+      extras,
+      '/api/extras/2027-03-10/ext_aaaaaaaaaaaa',
+      '2027-03-10T21:00:00Z',
+    );
+    const second = await call(
+      extras,
+      '/api/extras/2027-03-10/ext_bbbbbbbbbbbb',
+      '2027-03-10T21:00:00Z',
+    );
     expect((first.body as ExtraResponse).data.title).toBe('Tema extra');
     expect((second.body as ExtraResponse).data.title).toBe('Otra');
   });
 
   it('sin fuente configurada responde 404', async () => {
-    expect((await call(undefined, '/api/extras/2027-03-10/ext_a', at)).status).toBe(404);
+    expect((await call(undefined, '/api/extras/2027-03-10/ext_aaaaaaaaaaaa', at)).status).toBe(404);
   });
 });
 
 describe('GET /api/extras', () => {
   const items = [
-    extra({ id: 'ext_a', publishAt: '2027-03-10T15:00:00Z' }),
-    extra({ id: 'ext_b', publishAt: '2027-03-10T20:00:00Z' }),
-    extra({ date: '2027-02-01', id: 'ext_c', publishAt: '2027-02-01T03:00:00Z' }),
-    extra({ date: '2027-04-01', id: 'ext_futura', publishAt: '2027-04-01T00:00:00Z' }),
-    extra({ date: '2027-01-15', id: 'ext_incompleta', descriptionEn: '' }),
+    extra({ id: 'ext_aaaaaaaaaaaa', publishAt: '2027-03-10T15:00:00Z' }),
+    extra({ id: 'ext_bbbbbbbbbbbb', publishAt: '2027-03-10T20:00:00Z' }),
+    extra({ date: '2027-02-01', id: 'ext_cccccccccccc', publishAt: '2027-02-01T03:00:00Z' }),
+    extra({ date: '2027-04-01', id: 'ext_ffffffffffff', publishAt: '2027-04-01T00:00:00Z' }),
+    extra({ date: '2027-01-15', id: 'ext_iiiiiiiiiiii', descriptionEn: '' }),
   ];
 
   it('lista solo las visibles, de la más reciente a la más antigua', async () => {
     const response = await call(source(items), '/api/extras', '2027-03-10T21:00:00Z');
     expect(response.status).toBe(200);
     const body = response.body as ExtraListResponse;
-    expect(body.data.map((item) => item.id)).toEqual(['ext_b', 'ext_a', 'ext_c']);
+    expect(body.data.map((item) => item.id)).toEqual([
+      'ext_bbbbbbbbbbbb',
+      'ext_aaaaaaaaaaaa',
+      'ext_cccccccccccc',
+    ]);
     expect(body.pagination).toEqual({ limit: 30, nextCursor: null });
-    expect(JSON.stringify(body)).not.toContain('ext_futura');
+    expect(JSON.stringify(body)).not.toContain('ext_ffffffffffff');
   });
 
   it('pagina con cursor opaco sin repetir ni saltar', async () => {
@@ -244,7 +267,7 @@ describe('GET /api/extras', () => {
     const now = '2027-03-10T21:00:00Z';
     const first = (await call(extras, '/api/extras', now, { limit: '2' }))
       .body as ExtraListResponse;
-    expect(first.data.map((item) => item.id)).toEqual(['ext_b', 'ext_a']);
+    expect(first.data.map((item) => item.id)).toEqual(['ext_bbbbbbbbbbbb', 'ext_aaaaaaaaaaaa']);
     expect(first.pagination.nextCursor).toEqual(expect.any(String));
     const second = (
       await call(extras, '/api/extras', now, {
@@ -252,18 +275,22 @@ describe('GET /api/extras', () => {
         cursor: first.pagination.nextCursor as string,
       })
     ).body as ExtraListResponse;
-    expect(second.data.map((item) => item.id)).toEqual(['ext_c']);
+    expect(second.data.map((item) => item.id)).toEqual(['ext_cccccccccccc']);
     expect(second.pagination.nextCursor).toBeNull();
   });
 
   it('un cursor que apunta al futuro no revela extraordinarias no publicadas', async () => {
     const cursor = encodeExtraCursor({
       publishAt: '2099-01-01T00:00:00.000Z',
-      key: '2099-01-01#z',
+      key: '2099-01-01#ext_zzzzzzzzzzzz',
     });
     const body = (await call(source(items), '/api/extras', '2027-03-10T21:00:00Z', { cursor }))
       .body as ExtraListResponse;
-    expect(body.data.map((item) => item.id)).toEqual(['ext_b', 'ext_a', 'ext_c']);
+    expect(body.data.map((item) => item.id)).toEqual([
+      'ext_bbbbbbbbbbbb',
+      'ext_aaaaaaaaaaaa',
+      'ext_cccccccccccc',
+    ]);
   });
 
   it('desempata por fecha e identificador cuando coinciden los instantes', async () => {
@@ -271,16 +298,16 @@ describe('GET /api/extras', () => {
     const body = (
       await call(
         source([
-          extra({ id: 'ext_a', publishAt: same }),
-          extra({ id: 'ext_b', publishAt: same }),
-          extra({ id: 'ext_c', publishAt: same }),
+          extra({ id: 'ext_aaaaaaaaaaaa', publishAt: same }),
+          extra({ id: 'ext_bbbbbbbbbbbb', publishAt: same }),
+          extra({ id: 'ext_cccccccccccc', publishAt: same }),
         ]),
         '/api/extras',
         '2027-03-11T00:00:00Z',
         { limit: '1' },
       )
     ).body as ExtraListResponse;
-    expect(body.data.map((item) => item.id)).toEqual(['ext_c']);
+    expect(body.data.map((item) => item.id)).toEqual(['ext_cccccccccccc']);
   });
 
   it('rechaza parámetros inválidos con las convenciones de la API', async () => {

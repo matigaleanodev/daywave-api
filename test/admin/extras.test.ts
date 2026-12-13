@@ -27,9 +27,9 @@ const EVALUATION: Evaluation = {
 
 const STORED = {
   pk: 'EXTRA',
-  date: '2027-03-10#ext_a',
+  date: '2027-03-10#ext_aaaaaaaaaaaa',
   version: 1,
-  id: 'ext_a',
+  id: 'ext_aaaaaaaaaaaa',
   editionDate: '2027-03-10',
   publishAt: '2027-03-10T15:00:00.000Z',
   title: 'Tema extra',
@@ -160,7 +160,7 @@ describe('POST /api/admin/extras', () => {
     });
     expect(response.status).toBe(201);
     expect(response.body).toMatchObject({
-      data: { id: 'ext_a', editionDate: '2027-03-10' },
+      data: { id: 'ext_aaaaaaaaaaaa', editionDate: '2027-03-10' },
       eventId: 'evt_1',
       requestId: 'req-extra-0001',
       dryRun: false,
@@ -268,8 +268,8 @@ describe('GET /api/admin/extras', () => {
   it('lista también las futuras, con campos internos y su estado de publicación', async () => {
     const future = {
       ...STORED,
-      date: '2027-04-01#ext_b',
-      id: 'ext_b',
+      date: '2027-04-01#ext_bbbbbbbbbbbb',
+      id: 'ext_bbbbbbbbbbbb',
       editionDate: '2027-04-01',
       publishAt: '2027-04-01T12:00:00.000Z',
     };
@@ -315,22 +315,22 @@ describe('GET /api/admin/extras', () => {
 describe('GET /api/admin/extras/{date}/{id}', () => {
   it('devuelve la extraordinaria con su estado de publicación', async () => {
     const { call } = setup();
-    const response = await call('GET', '/api/admin/extras/2027-03-10/ext_a');
+    const response = await call('GET', '/api/admin/extras/2027-03-10/ext_aaaaaaaaaaaa');
     expect(response.status).toBe(200);
     expect(response.body.data).toEqual({ ...STORED, published: true });
   });
 
   it('404 si no existe y 400 con parámetros inválidos', async () => {
     const { call } = setup();
-    expect((await call('GET', '/api/admin/extras/2027-03-10/ext_z')).status).toBe(404);
-    expect((await call('GET', '/api/admin/extras/2027-13-10/ext_a')).body.error.code).toBe(
-      'INVALID_PATH_PARAMETER',
-    );
+    expect((await call('GET', '/api/admin/extras/2027-03-10/ext_zzzzzzzzzzzz')).status).toBe(404);
+    expect(
+      (await call('GET', '/api/admin/extras/2027-13-10/ext_aaaaaaaaaaaa')).body.error.code,
+    ).toBe('INVALID_PATH_PARAMETER');
   });
 
   it('exige IAM de la cuenta también para leer', async () => {
     const { call } = setup();
-    const response = await call('GET', '/api/admin/extras/2027-03-10/ext_a', {
+    const response = await call('GET', '/api/admin/extras/2027-03-10/ext_aaaaaaaaaaaa', {
       iam: { accountId: ACCOUNT, userArn: 'arn:aws:iam::111111111111:user/x' },
     });
     expect(response.status).toBe(403);

@@ -82,16 +82,20 @@ describe('CLI protegida: extraordinarias', () => {
         values({ from: '2027-03-01', to: '2027-03-31' }),
       ),
     ).toEqual({ method: 'GET', path: '/extras', query: { from: '2027-03-01', to: '2027-03-31' } });
-    expect(editorialRequest(['extra', '2027-03-10', 'ext_a'], values({}))).toEqual({
+    expect(editorialRequest(['extra', '2027-03-10', 'ext_aaaaaaaaaaaa'], values({}))).toEqual({
       method: 'GET',
-      path: '/extras/2027-03-10/ext_a',
+      path: '/extras/2027-03-10/ext_aaaaaaaaaaaa',
       query: {},
     });
     expect(() => editorialRequest(['extra', '2027-03-10', 'a/b'], values({}))).toThrow();
   });
 
   it('extra-add va siempre por la API firmada', async () => {
-    const remote = vi.fn(async () => ({ data: { id: 'ext_a' }, evaluation: null, eventId: 'e' }));
+    const remote = vi.fn(async () => ({
+      data: { id: 'ext_aaaaaaaaaaaa' },
+      evaluation: null,
+      eventId: 'e',
+    }));
     const backend = vi.fn();
     const status = await runEditorialCli(
       [

@@ -1,3 +1,5 @@
+import { EXTRA_ID_PATTERN, toPublicExtraFields, type ExtraEdition } from '../editorial/extra.ts';
+import type { ExtraReader } from '../editorial/extra-reader.ts';
 import { isIsoDate, type IsoDate } from '../shared/dates.ts';
 import { findDescriptionIssues } from '../tracks/description.ts';
 import { PUBLICATION_START_DATE } from '../tracks/publication.ts';
@@ -46,14 +48,15 @@ export interface PublicExtra {
   descriptionEn: string;
 }
 
-/** Segmento `id` de la ruta pública (el `#` de la clave nunca viaja en la URL). */
-export const EXTRA_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+/** Segmento `id` de la ruta (el `#` de la clave nunca viaja en la URL): formato del dominio. */
+export const EXTRA_ID = EXTRA_ID_PATTERN;
 
-const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+/** Instante ISO 8601 en UTC, con milisegundos opcionales y `Z` (mismo formato que el dominio). */
+export const UTC_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
 
 /** Milisegundos del instante, o NaN si no es un ISO 8601 UTC válido. */
 export function instantOf(value: unknown): number {
-  if (typeof value !== 'string' || !INSTANT.test(value)) return Number.NaN;
+  if (typeof value !== 'string' || !UTC_INSTANT.test(value)) return Number.NaN;
   const ms = Date.parse(value);
   return Number.isNaN(ms) || new Date(ms).toISOString().slice(0, 10) !== value.slice(0, 10)
     ? Number.NaN
@@ -152,4 +155,19 @@ export function decodeExtraCursor(cursor: string): ExtraPosition | null {
   }
   const position = { publishAt, key };
   return encodeExtraCursor(position) === cursor ? position : null;
+}
+
+/**
+ * Adaptador del lector del dominio: solo pasa la lista blanca pública (`toPublicExtraFields`),
+ * así ningún campo interno puede llegar a la respuesta aunque cambie la entidad.
+ */
+export function extraSourceFrom(reader: ExtraReader): ExtraSource {
+  const project = (extra: ExtraEdition): ExtraProjection => toPublicExtraFields(extra);
+  return {
+    list: async () => (await reader.listExtras()).map(project),
+    get: async (date, id) => {
+      const extra = await reader.getExtra(date, id);
+      return extra ? project(extra) : null;
+    },
+  };
 }
