@@ -26,7 +26,9 @@
   },
   "dependencies": {
     "@middy/core": "7.9.2",
-    "@middy/http-router": "7.9.2"
+    "@middy/http-router": "7.9.2",
+    "@resvg/resvg-wasm": "2.6.2",
+    "jpeg-js": "0.4.4"
   },
   "devDependencies": {
     "@aws-sdk/client-dynamodb": "3.1175.0",
