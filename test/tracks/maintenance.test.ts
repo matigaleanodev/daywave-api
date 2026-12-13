@@ -72,7 +72,7 @@ describe('baja de una fecha', () => {
 
     expect(await removeTrack(dynamo.client, dynamo.table, '2099-12-31')).toBe('removed');
     expect(await readAllTracks(dynamo.repository)).toEqual([]);
-    expect([...dynamo.items.keys()].filter((key) => !key.startsWith('ARTIST'))).toEqual([]);
+    expect([...dynamo.items.keys()].filter((key) => !/^(ARTIST|CONFIG)/.test(key))).toEqual([]);
     expect(dynamo.items.get('ARTIST|name#test band')?.dates).toEqual([]);
 
     expect(await dynamo.repository.create(test)).toBe('created');

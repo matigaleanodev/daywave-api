@@ -1,20 +1,35 @@
 import { fileURLToPath } from 'node:url';
 import { CfnOutput, Duration, RemovalPolicy, Stack, type StackProps } from 'aws-cdk-lib';
 import * as apigwv2 from 'aws-cdk-lib/aws-apigatewayv2';
+import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
+import * as cloudwatchActions from 'aws-cdk-lib/aws-cloudwatch-actions';
+import { HttpIamAuthorizer } from 'aws-cdk-lib/aws-apigatewayv2-authorizers';
 import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as scheduler from 'aws-cdk-lib/aws-scheduler';
+import * as sns from 'aws-cdk-lib/aws-sns';
 import type { Construct } from 'constructs';
+import { ADMIN_ROUTES, adminPath } from '../src/admin/route-table.ts';
+import { PUBLIC_ROUTES } from '../src/api/route-table.ts';
 import type { StackConfig } from './config.ts';
 import {
+  ACCOUNT,
+  ADMIN_API_NAME,
+  ALARM_PREFIX,
+  ALERTS_TOPIC_NAME,
   API_NAME,
+  EDITORIAL_SCHEDULE_NAME,
   FUNCTIONS,
+  GITHUB_REPOSITORY,
   PLAYLIST_SCHEDULE_NAME,
   roleArn,
   SCHEDULE_NAME,
+  SOCIAL_BUCKET,
+  SOCIAL_IMAGE_PREFIX,
+  SOCIAL_SCHEDULE_NAME,
   SSM_PREFIX,
   TABLE_NAME,
   X_POST_SCHEDULE_NAME,
@@ -26,6 +41,9 @@ export interface LambdaCode {
   generateDailyTrack: lambda.Code;
   syncPlaylist: lambda.Code;
   xPost: lambda.Code;
+  admin: lambda.Code;
+  editorial: lambda.Code;
+  social: lambda.Code;
 }
 
 export interface Tracks365ApiStackProps extends StackProps {
@@ -34,8 +52,9 @@ export interface Tracks365ApiStackProps extends StackProps {
   code?: LambdaCode;
 }
 
-const API_ROUTES = ['/api/tracks/today', '/api/tracks/{date}', '/api/tracks'] as const;
 const THROTTLE = { rateLimit: 50, burstLimit: 100 };
+/** La API protegida la usa una sola persona desde la CLI: un tope bajo limita abuso y errores. */
+const ADMIN_THROTTLE = { rateLimit: 2, burstLimit: 5 };
 
 function builtCode(directory: string): lambda.Code {
   return lambda.Code.fromAsset(fileURLToPath(new URL(`../dist/${directory}`, import.meta.url)));
@@ -50,6 +69,9 @@ export class Tracks365ApiStack extends Stack {
       generateDailyTrack: builtCode('generate-daily-track'),
       syncPlaylist: builtCode('sync-playlist'),
       xPost: builtCode('x-post'),
+      admin: builtCode('admin'),
+      editorial: builtCode('editorial'),
+      social: builtCode('social'),
     };
 
     // Un ítem por fecha: pk constante + sk = fecha. Permite GetItem por fecha, Query ordenado
@@ -136,7 +158,8 @@ export class Tracks365ApiStack extends Stack {
       }),
     });
     const integration = new HttpLambdaIntegration('ApiIntegration', apiFunction);
-    for (const path of API_ROUTES) {
+    // Las mismas rutas que el router de la Lambda pública, sin comodines.
+    for (const path of PUBLIC_ROUTES) {
       httpApi.addRoutes({ path, methods: [apigwv2.HttpMethod.GET], integration });
     }
     const stage = new apigwv2.HttpStage(this, 'DefaultStage', {
@@ -144,6 +167,113 @@ export class Tracks365ApiStack extends Stack {
       stageName: '$default',
       autoDeploy: true,
       throttle: THROTTLE,
+    });
+
+    // Operación editorial (06b): casos de uso con escritura, separados de la Lambda pública,
+    // que sigue siendo de solo lectura. Admin responde a la API protegida; editorial es el tick.
+    const adminFunction = new lambda.Function(this, 'AdminFunction', {
+      ...commonFunctionProps,
+      functionName: FUNCTIONS.admin,
+      code: code.admin,
+      memorySize: 512,
+      // Por debajo del límite de integración de API Gateway (30 s).
+      timeout: Duration.seconds(25),
+      environment: {
+        ...commonFunctionProps.environment,
+        // El handler rechaza firmas de otra cuenta aunque la ruta ya exija IAM.
+        ADMIN_ALLOWED_ACCOUNT: ACCOUNT,
+        // MusicBrainz exige identificarse: la URL pública del proyecto, no un dato personal.
+        DAYWAVE_CONTACT: `https://github.com/${GITHUB_REPOSITORY}`,
+      },
+      role: this.importRole('AdminRole', 'admin'),
+      logGroup: this.logGroup('AdminLogs', FUNCTIONS.admin),
+    });
+
+    // Destino de los avisos operativos. La suscripción de correo se confirma a mano (no va acá).
+    const alertsTopic = new sns.Topic(this, 'EditorialAlertsTopic', {
+      topicName: ALERTS_TOPIC_NAME,
+      displayName: 'Daywave: avisos editoriales',
+    });
+
+    const editorialFunction = new lambda.Function(this, 'EditorialFunction', {
+      ...commonFunctionProps,
+      functionName: FUNCTIONS.editorial,
+      code: code.editorial,
+      memorySize: 512,
+      // El tick reparte un presupuesto de tiempo entre sus pasos y corta antes de vencer.
+      timeout: Duration.seconds(300),
+      environment: {
+        ...commonFunctionProps.environment,
+        SSM_PARAMETER_PREFIX: SSM_PREFIX,
+        ALERTS_TOPIC_ARN: alertsTopic.topicArn,
+        // Efemérides (08): el tick consulta MusicBrainz y Wikidata con el mismo contacto público.
+        DAYWAVE_CONTACT: `https://github.com/${GITHUB_REPOSITORY}`,
+      },
+      role: this.importRole('EditorialRole', 'editorial'),
+      logGroup: this.logGroup('EditorialLogs', FUNCTIONS.editorial),
+    });
+
+    // Los fallos se recuperan con estado persistente en el próximo tick horario.
+    new lambda.CfnEventInvokeConfig(this, 'EditorialAsyncConfig', {
+      functionName: editorialFunction.functionName,
+      qualifier: '$LATEST',
+      maximumEventAgeInSeconds: 900,
+      maximumRetryAttempts: 0,
+    });
+
+    // Distribución en Meta (10): Instagram, Threads y Facebook. Rol propio bajo su boundary: lee
+    // ediciones y extras, escribe solo DIST, sube las imágenes al bucket de la fundación y lee
+    // las credenciales de Parameter Store. Un fallo acá no toca la web ni los demás procesos.
+    const socialFunction = new lambda.Function(this, 'SocialFunction', {
+      ...commonFunctionProps,
+      functionName: FUNCTIONS.social,
+      code: code.social,
+      // Renderiza las imágenes y espera el procesamiento de los contenedores de Meta.
+      memorySize: 1024,
+      timeout: Duration.seconds(120),
+      environment: {
+        ...commonFunctionProps.environment,
+        SSM_PARAMETER_PREFIX: SSM_PREFIX,
+        SOCIAL_BUCKET,
+        SOCIAL_IMAGE_PREFIX,
+        // Interruptor por canal, versionado en deploy/production.json. Vacío = no publica nada.
+        SOCIAL_CHANNELS: config.socialChannels.join(','),
+      },
+      role: this.importRole('SocialRole', 'social'),
+      logGroup: this.logGroup('SocialLogs', FUNCTIONS.social),
+    });
+
+    // Sin reintentos automáticos: un reintento después de un resultado ambiguo podría duplicar.
+    // La recuperación la hace el próximo disparo leyendo el estado DIST y reconciliando.
+    new lambda.CfnEventInvokeConfig(this, 'SocialAsyncConfig', {
+      functionName: socialFunction.functionName,
+      qualifier: '$LATEST',
+      maximumEventAgeInSeconds: 900,
+      maximumRetryAttempts: 0,
+    });
+
+    // API protegida: otra API HTTP para que el CORS de la pública no la alcance (en HTTP API el
+    // CORS es de toda la API) y con su propio throttle. Todas las rutas exigen SigV4: solo una
+    // identidad con execute-api:Invoke sobre ellas (el perfil de Mati) puede llamarlas.
+    const adminApi = new apigwv2.HttpApi(this, 'AdminHttpApi', {
+      apiName: ADMIN_API_NAME,
+      description: 'Operación editorial de Daywave (solo SigV4).',
+      createDefaultStage: false,
+      defaultAuthorizer: new HttpIamAuthorizer(),
+    });
+    const adminIntegration = new HttpLambdaIntegration('AdminIntegration', adminFunction);
+    for (const [method, path] of ADMIN_ROUTES) {
+      adminApi.addRoutes({
+        path: adminPath(path),
+        methods: [apigwv2.HttpMethod[method]],
+        integration: adminIntegration,
+      });
+    }
+    const adminStage = new apigwv2.HttpStage(this, 'AdminStage', {
+      httpApi: adminApi,
+      stageName: '$default',
+      autoDeploy: true,
+      throttle: ADMIN_THROTTLE,
     });
 
     const { hour, minute } = config.publishTime;
@@ -197,8 +327,81 @@ export class Tracks365ApiStack extends Stack {
       },
     });
 
+    // Tick editorial: cada hora en punto. Cada paso decide si le toca (cierre del sábado,
+    // controles de disponibilidad, revalidación); el propio tick tiene además su guarda en CONFIG.
+    new scheduler.CfnSchedule(this, 'EditorialTickSchedule', {
+      name: EDITORIAL_SCHEDULE_NAME,
+      description: 'Tick horario de la operación editorial (cierre, revalidación, banco, avisos).',
+      scheduleExpression: 'cron(0 * * * ? *)',
+      scheduleExpressionTimezone: 'UTC',
+      flexibleTimeWindow: { mode: 'OFF' },
+      state: config.editorialScheduleEnabled ? 'ENABLED' : 'DISABLED',
+      target: {
+        arn: editorialFunction.functionArn,
+        roleArn: roleArn('scheduler'),
+        input: JSON.stringify({ scheduledTime: '<aws.scheduler.scheduled-time>' }),
+        // El siguiente tick retoma: no se reintenta uno vencido.
+        retryPolicy: { maximumRetryAttempts: 1, maximumEventAgeInSeconds: 900 },
+      },
+    });
+
+    // Distribución en Meta: cada 15 minutos; cada canal decide si le toca (edición visible y
+    // sin DIST terminado). Nace DISABLED y solo lo enciende `socialScheduleEnabled`.
+    new scheduler.CfnSchedule(this, 'SocialSchedule', {
+      name: SOCIAL_SCHEDULE_NAME,
+      description: 'Distribuye en Instagram, Threads y Facebook las ediciones ya visibles.',
+      scheduleExpression: 'cron(0/15 * * * ? *)',
+      scheduleExpressionTimezone: 'UTC',
+      flexibleTimeWindow: { mode: 'OFF' },
+      state: config.socialScheduleEnabled ? 'ENABLED' : 'DISABLED',
+      target: {
+        arn: socialFunction.functionArn,
+        roleArn: roleArn('scheduler'),
+        input: JSON.stringify({ scheduledTime: '<aws.scheduler.scheduled-time>' }),
+        retryPolicy: { maximumRetryAttempts: 0, maximumEventAgeInSeconds: 900 },
+      },
+    });
+
+    this.alarms(alertsTopic, {
+      generate: generateFunction,
+      playlist: playlistFunction,
+      xpost: xPostFunction,
+      editorial: editorialFunction,
+      social: socialFunction,
+    });
+
     new CfnOutput(this, 'ApiUrl', { value: stage.url });
+    new CfnOutput(this, 'AdminApiUrl', { value: adminStage.url });
+    new CfnOutput(this, 'EditorialAlertsTopicArn', { value: alertsTopic.topicArn });
     new CfnOutput(this, 'TracksTableName', { value: table.tableName });
+  }
+
+  /**
+   * Una alarma por Lambda de proceso programado: cualquier error en 5 minutos avisa al mismo
+   * tópico que los avisos editoriales. No hay acción al volver a OK (un aviso por falla).
+   * El tick editorial lanza error cuando falla un paso o el envío a SNS, así que también llega
+   * por acá si SNS se recupera; si SNS no responde, la incidencia queda en ALERT igualmente.
+   */
+  private alarms(
+    topic: sns.ITopic,
+    functions: Partial<Record<keyof typeof FUNCTIONS, lambda.Function>>,
+  ) {
+    const action = new cloudwatchActions.SnsAction(topic);
+    for (const [key, fn] of Object.entries(functions)) {
+      const alarmName = `${FUNCTIONS[key as keyof typeof FUNCTIONS]}-errors`;
+      if (!alarmName.startsWith(ALARM_PREFIX))
+        throw new Error(`Alarma fuera del prefijo: ${alarmName}`);
+      const alarm = new cloudwatch.Alarm(this, `${fn.node.id}ErrorsAlarm`, {
+        alarmName,
+        alarmDescription: 'Una invocación terminó con error: revisar los logs de la función.',
+        metric: fn.metricErrors({ period: Duration.minutes(5), statistic: cloudwatch.Stats.SUM }),
+        threshold: 1,
+        evaluationPeriods: 1,
+        comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      });
+      alarm.addAlarmAction(action);
+    }
   }
 
   private importRole(id: string, name: RoleName): iam.IRole {

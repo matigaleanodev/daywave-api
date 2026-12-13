@@ -24,7 +24,7 @@ Requisitos:
 - Solo se aceptan daemons Docker locales (`unix://` o `npipe://`); los daemons `tcp` y `ssh` se rechazan.
 - `DYNAMODB_LOCAL_ENDPOINT` (opcional) para usar una instancia ya levantada. Solo se aceptan endpoints loopback.
 
-Si el runner muere abruptamente, los contenedores restantes se identifican con `docker ps --filter label=365-tracks-api.integration=true`.
+Si el runner muere abruptamente, los contenedores restantes se identifican con `docker ps --filter label=daywave-api.integration=true`.
 
 DynamoDB Local no equivale al servicio administrado: no reproduce throttling, latencia, límites de capacidad, IAM ni todos los comportamientos del servicio. Pasar aquí no reemplaza las verificaciones de [DEPLOYMENT.es.md](DEPLOYMENT.es.md). No se usa ninguna cuenta ni credencial de AWS.
 

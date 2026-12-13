@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# Carga (o rota) las credenciales de Spotify o X en GitHub Actions Secrets, entorno `secrets` del
-# repositorio. Interactivo; se puede repetir. Uso, desde WSL y en la raíz del repo:
-#   bash scripts/setup-github-secrets.sh [--x]
+# Carga (o rota) las credenciales de Spotify, X, Meta (Facebook e Instagram) o Threads en GitHub
+# Actions Secrets, entorno `secrets` del repositorio. Interactivo; se puede repetir. Uso, desde WSL y
+# en la raíz del repo:
+#   bash scripts/setup-github-secrets.sh [--x | --meta | --threads]
 # Requisitos: gh autenticado con permiso de administración del repo, Node 24 y `npm ci` hecho.
 # Los valores se piden sin eco y viajan a `gh` por stdin: no quedan en el historial, en la línea de
 # comandos ni en archivos. El script no imprime ningún valor.
 set -euo pipefail
 # shellcheck disable=SC2016 # las comillas invertidas de los mensajes son literales
 
-REPO='matigaleanodev/365-tracks-api'
+REPO='matigaleanodev/daywave-api'
 ENVIRONMENT='secrets'
-[[ $# -eq 0 || ( $# -eq 1 && "$1" == --x ) ]] ||
-  { echo 'Uso: bash scripts/setup-github-secrets.sh [--x]' >&2; exit 1; }
+[[ $# -eq 0 || ( $# -eq 1 && ( "$1" == --x || "$1" == --meta || "$1" == --threads ) ) ]] ||
+  { echo 'Uso: bash scripts/setup-github-secrets.sh [--x | --meta | --threads]' >&2; exit 1; }
 cd "$(dirname "$0")/.."
 
 say() { printf '\n%s\n' "$*"; }
@@ -81,6 +82,35 @@ if [[ ${1:-} == --x ]]; then
   set_secret X_ACCESS_TOKEN "$x_token"
   set_secret X_ACCESS_TOKEN_SECRET "$x_token_secret"
   echo 'Credenciales de X guardadas en el entorno secrets.'
+  exit 0
+fi
+
+# Meta y Threads: grupos independientes y todo o nada (ver src/config/meta-secrets-sync.ts). Se
+# piden todos los valores antes de guardar ninguno.
+if [[ ${1:-} == --meta ]]; then
+  say 'Credenciales de Meta: ID y secreto de la app, id de la página de Facebook, token de página de larga duración e id de la cuenta profesional de Instagram vinculada.'
+  meta_app_id=$(read_secret 'META_APP_ID')
+  [[ "$meta_app_id" =~ ^[0-9]{1,32}$ ]] || { echo 'META_APP_ID debe ser numérico.' >&2; exit 1; }
+  meta_app_secret=$(read_secret 'META_APP_SECRET')
+  meta_page_id=$(read_secret 'META_PAGE_ID')
+  meta_page_token=$(read_secret 'META_PAGE_ACCESS_TOKEN')
+  meta_ig_user=$(read_secret 'META_INSTAGRAM_USER_ID')
+  printf '%s' "$meta_app_id" | gh variable set META_APP_ID --env secrets --repo "$REPO"
+  set_secret META_APP_SECRET "$meta_app_secret"
+  set_secret META_PAGE_ID "$meta_page_id"
+  set_secret META_PAGE_ACCESS_TOKEN "$meta_page_token"
+  set_secret META_INSTAGRAM_USER_ID "$meta_ig_user"
+  echo 'Credenciales de Meta guardadas en el entorno secrets.'
+  exit 0
+fi
+
+if [[ ${1:-} == --threads ]]; then
+  say 'Credenciales de Threads: id de usuario y token de larga duración (60 días; la Lambda lo renueva).'
+  threads_user=$(read_secret 'THREADS_USER_ID')
+  threads_token=$(read_secret 'THREADS_ACCESS_TOKEN')
+  set_secret THREADS_USER_ID "$threads_user"
+  set_secret THREADS_ACCESS_TOKEN "$threads_token"
+  echo 'Credenciales de Threads guardadas en el entorno secrets.'
   exit 0
 fi
 

@@ -1,3 +1,5 @@
+import type { HttpError } from '../shared/resilient-fetch.ts';
+
 export type SpotifyAuthFailure =
   'invalid_grant' | 'invalid_client' | 'unavailable' | 'rotation_not_persisted';
 
@@ -10,11 +12,23 @@ export type SpotifyAuthFailure =
  */
 export class SpotifyAuthError extends Error {
   readonly failure: SpotifyAuthFailure;
+  readonly http: Pick<HttpError, 'status' | 'kind' | 'retryAfterMs'> | undefined;
 
-  constructor(failure: SpotifyAuthFailure, message: string) {
+  constructor(failure: SpotifyAuthFailure, message: string, http?: HttpError) {
     super(message);
     this.name = 'SpotifyAuthError';
     this.failure = failure;
+    if (http) {
+      const { status, kind, retryAfterMs } = http;
+      this.http = { status, kind, retryAfterMs };
+    }
+  }
+}
+
+export class SpotifyRequestBudgetExhaustedError extends Error {
+  constructor() {
+    super('Spotify request budget exhausted');
+    this.name = 'SpotifyRequestBudgetExhaustedError';
   }
 }
 

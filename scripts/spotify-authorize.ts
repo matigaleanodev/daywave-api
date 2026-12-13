@@ -78,7 +78,7 @@ if (values.store && !values['github-secret']) {
   );
 }
 
-const REPOSITORY = 'matigaleanodev/365-tracks-api';
+const REPOSITORY = 'matigaleanodev/daywave-api';
 const GITHUB_ENVIRONMENT = 'secrets';
 
 const redirectUri = `http://127.0.0.1:${port}/callback`;

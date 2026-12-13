@@ -10,7 +10,7 @@
       "Condition": {
         "StringEquals": {
           "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-          "token.actions.githubusercontent.com:sub": "repo:matigaleanodev@99203645/365-tracks-api@1466117945:environment:foundation"
+          "token.actions.githubusercontent.com:sub": "repo:matigaleanodev@99203645/daywave-api@1466117945:environment:foundation"
         }
       }
     }

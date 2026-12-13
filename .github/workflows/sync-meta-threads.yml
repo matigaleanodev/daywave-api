@@ -1,0 +1,69 @@
+name: sync Meta and Threads
+
+on:
+  workflow_call:
+    inputs:
+      replace-threads-authorization:
+        type: boolean
+        default: false
+    secrets:
+      meta-app-id:
+        required: true
+      # Los proporciona el entorno secrets del job. Se declaran para validar sus referencias.
+      META_APP_SECRET:
+        required: false
+      META_PAGE_ID:
+        required: false
+      META_PAGE_ACCESS_TOKEN:
+        required: false
+      META_INSTAGRAM_USER_ID:
+        required: false
+      THREADS_USER_ID:
+        required: false
+      THREADS_ACCESS_TOKEN:
+        required: false
+
+permissions: {}
+
+jobs:
+  sync:
+    if: github.repository == 'matigaleanodev/daywave-api' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: secrets
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: us-east-1
+      AWS_EC2_METADATA_DISABLED: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: arn:aws:iam::650387442642:role/tracks365-meta-secrets
+          aws-region: us-east-1
+          allowed-account-ids: '650387442642'
+          role-session-name: tracks365-meta-secrets-${{ github.run_id }}
+      - name: Sincronizar solo Meta y Threads en /tracks365
+        env:
+          REPLACE_THREADS_AUTHORIZATION: ${{ inputs.replace-threads-authorization }}
+          META_APP_ID: ${{ secrets.meta-app-id }}
+          META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
+          META_PAGE_ID: ${{ secrets.META_PAGE_ID }}
+          META_PAGE_ACCESS_TOKEN: ${{ secrets.META_PAGE_ACCESS_TOKEN }}
+          META_INSTAGRAM_USER_ID: ${{ secrets.META_INSTAGRAM_USER_ID }}
+          THREADS_USER_ID: ${{ secrets.THREADS_USER_ID }}
+          THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          arn="$(aws sts get-caller-identity --query Arn --output text)"
+          [[ "$arn" == arn:aws:sts::650387442642:assumed-role/tracks365-meta-secrets/* ]]
+          node scripts/sync-meta-secrets.ts | tee -a "$GITHUB_STEP_SUMMARY"

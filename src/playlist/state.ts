@@ -1,4 +1,5 @@
 import type { IsoDate } from '../shared/dates.ts';
+import { extraKey } from './extras.ts';
 
 export interface PlaylistRecord {
   year: number;
@@ -7,10 +8,28 @@ export interface PlaylistRecord {
   createdAt: string;
 }
 
+/**
+ * Cómo llegó a la playlist el ID registrado: `added` si lo agregó Daywave en una escritura
+ * confirmada; `adopted` si ya estaba cuando se registró (pudo ponerlo una persona o una escritura
+ * de Daywave sin confirmar). Ausente en los registros anteriores a este campo: origen desconocido.
+ */
+export type SyncedOrigin = 'added' | 'adopted';
+
+/** Un ID anterior de la fecha que sigue en la playlist y no se quitó solo (ver `syncPlaylists`). */
+export interface SyncedLeftover {
+  spotifyTrackId: string;
+  origin?: SyncedOrigin;
+}
+
 export interface SyncedEntry {
   date: IsoDate;
+  /** Solo en extraordinarias: la entrada es de la edición `fecha#id`, no de la ordinaria. */
+  extraId?: string;
   spotifyTrackId: string;
   syncedAt: string;
+  origin?: SyncedOrigin;
+  /** IDs anteriores pendientes de revisión manual; ausente si no hay ninguno. */
+  leftovers?: SyncedLeftover[];
 }
 
 /**
@@ -18,12 +37,16 @@ export interface SyncedEntry {
  * Es una caché de decisiones, no la fuente de verdad del contenido: la playlist real se lee
  * de Spotify antes de agregar, así una caída entre escribir y registrar no duplica nada.
  */
+/** Clave de la entrada: la fecha para la ordinaria, `fecha#id` para una extraordinaria. */
+export const syncedKey = (entry: Pick<SyncedEntry, 'date' | 'extraId'>): string =>
+  entry.extraId === undefined ? entry.date : extraKey(entry.date, entry.extraId);
+
 export interface PlaylistStateRepository {
   getPlaylist(year: number): Promise<PlaylistRecord | null>;
   /** Escritura condicional: la primera playlist registrada para el año es la que vale. */
   savePlaylist(record: PlaylistRecord): Promise<'created' | 'already-exists'>;
   listSynced(year: number): Promise<SyncedEntry[]>;
-  /** Idempotente: registrar dos veces la misma fecha deja el mismo resultado. */
+  /** Idempotente: registrar dos veces la misma clave (ver `syncedKey`) deja el mismo resultado. */
   markSynced(year: number, entries: readonly SyncedEntry[]): Promise<void>;
   /**
    * Candado con vencimiento por playlist anual: evita que dos ejecuciones escriban a la vez.
@@ -36,7 +59,7 @@ export interface PlaylistStateRepository {
 
 export class InMemoryPlaylistState implements PlaylistStateRepository {
   readonly #playlists = new Map<number, PlaylistRecord>();
-  readonly #synced = new Map<number, Map<IsoDate, SyncedEntry>>();
+  readonly #synced = new Map<number, Map<string, SyncedEntry>>();
   readonly #locks = new Map<number, { owner: string; expiresAtMs: number }>();
 
   getPlaylist(year: number): Promise<PlaylistRecord | null> {
@@ -66,9 +89,9 @@ export class InMemoryPlaylistState implements PlaylistStateRepository {
   }
 
   markSynced(year: number, entries: readonly SyncedEntry[]): Promise<void> {
-    const byDate = this.#synced.get(year) ?? new Map<IsoDate, SyncedEntry>();
-    for (const entry of entries) byDate.set(entry.date, entry);
-    this.#synced.set(year, byDate);
+    const byKey = this.#synced.get(year) ?? new Map<string, SyncedEntry>();
+    for (const entry of entries) byKey.set(syncedKey(entry), entry);
+    this.#synced.set(year, byKey);
     return Promise.resolve();
   }
 }

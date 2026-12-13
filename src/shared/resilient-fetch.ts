@@ -29,12 +29,16 @@ export interface HttpDependencies {
   sleep?: (ms: number) => Promise<void>;
   /** Devuelve un número en [0, 1); se inyecta para tests deterministas. */
   random?: () => number;
+  /** Reloj para interpretar Retry-After como fecha HTTP. */
+  now?: () => number;
   /**
    * Se llama justo antes de cada intento real con 0, y antes de dormir para un reintento con la
    * espera calculada. Si lanza, la llamada se aborta sin enviar ni esperar más: sirve para
    * imponer un presupuesto de tiempo a las escrituras.
    */
   beforeAttempt?: (startsInMs: number) => void;
+  /** Se ejecuta una vez por solicitud real, después de verificar el tiempo disponible. */
+  beforeRequest?: () => void;
   /**
    * Presupuesto de tiempo de la invocación (por llamada, no por cliente). Un intento solo empieza
    * si entra completo (su timeout) antes del límite menos la reserva; esperar un reintento exige
@@ -89,11 +93,18 @@ const RETRYABLE_STATUS = new Set([500, 502, 503, 504]);
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** `Retry-After` en segundos (la forma que usan Spotify y OpenAI). */
-function parseRetryAfter(header: string | null): number | undefined {
-  if (header === null) return undefined;
-  const seconds = Number(header);
-  return Number.isFinite(seconds) && seconds >= 0 ? Math.ceil(seconds * 1000) : undefined;
+/** Retry-After en segundos o como fecha HTTP. El límite es el representable por Date. */
+export function readRetryAfter(header: string | null | undefined, now: number): number | undefined {
+  const raw = header?.trim();
+  if (!raw) return undefined;
+  if (/^\d+(\.\d+)?$/.test(raw)) {
+    return Math.min(Math.ceil(Number(raw) * 1000), 8_640_000_000_000_000 - now);
+  }
+  if (/^[a-z]/i.test(raw)) {
+    const date = Date.parse(raw);
+    if (Number.isFinite(date)) return Math.max(0, date - now);
+  }
+  return undefined;
 }
 
 function parseJson(text: string): { ok: true; value: unknown } | { ok: false } {
@@ -132,7 +143,9 @@ export async function requestJson(
     fetch: fetchImpl = fetch,
     sleep = defaultSleep,
     random = Math.random,
+    now = Date.now,
     beforeAttempt,
+    beforeRequest,
     budget,
   }: HttpDependencies = {},
 ): Promise<JsonResponse> {
@@ -140,6 +153,7 @@ export async function requestJson(
     // Fuera del try: lo que lance el guard no es un fallo HTTP reintentable.
     beforeAttempt?.(0);
     budget?.ensure(policy.timeoutMs, description);
+    beforeRequest?.();
     const backoff = Math.min(policy.maxDelayMs, policy.baseDelayMs * 2 ** attempt);
     const jittered = Math.round(backoff * (0.5 + random() / 2));
     let failure: HttpError;
@@ -160,19 +174,16 @@ export async function requestJson(
       }
 
       const body = text.slice(0, MAX_BODY_CHARS);
-      const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'));
       if (response.status === 429) {
+        const retryAfterMs = readRetryAfter(response.headers.get('retry-after'), now());
+        const options = { status: 429, body, ...(retryAfterMs !== undefined && { retryAfterMs }) };
         if (isQuotaExceeded(text)) {
-          throw new HttpError('quota-exceeded', description, { status: 429, body });
+          throw new HttpError('quota-exceeded', description, options);
         }
         if (retryAfterMs !== undefined && retryAfterMs > policy.maxRetryAfterMs) {
-          throw new HttpError('rate-limited', description, { status: 429, retryAfterMs, body });
+          throw new HttpError('rate-limited', description, options);
         }
-        failure = new HttpError('rate-limited', description, {
-          status: 429,
-          body,
-          ...(retryAfterMs !== undefined && { retryAfterMs }),
-        });
+        failure = new HttpError('rate-limited', description, options);
       } else if (response.status >= 500) {
         // Todo 5xx es un fallo del servidor (y ambiguo en un POST); cuáles se reintentan se decide abajo.
         failure = new HttpError('server-error', description, { status: response.status, body });

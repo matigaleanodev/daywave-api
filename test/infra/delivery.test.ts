@@ -6,10 +6,16 @@ import { describe, expect, it } from 'vitest';
 import { adminDocuments } from '../../infra/admin-documents.ts';
 import {
   BUCKET,
+  BOUNDARY_GROUPS,
   BOUNDARY_NAMES,
   ceilingPolicy,
+  EDITORIAL_WRITE_PARTITIONS,
+  EPHEMERIS_PARTITIONS,
+  EPHEMERIS_SCAN_PARTITIONS,
+  PLAYLIST_WRITE_PARTITIONS,
   foundationCloudformationPolicy,
   foundationPipelinePolicy,
+  GITHUB_SUBJECT_PREFIX,
   githubTrust,
   MANAGED_POLICY_MAX_CHARS,
   ROLE_NAMES,
@@ -51,24 +57,27 @@ describe('modelo de entrega', () => {
           ),
         ),
       );
-    for (const group of ['runtime', 'delivery'] as const) {
+    const expectedRoles = {
+      runtime: ['admin', 'editorial', 'generate', 'http', 'playlist', 'scheduler', 'xpost'],
+      distribution: ['meta-secrets', 'social', 'social-operator'],
+      delivery: ['execute', 'prepare', 'secrets'],
+      deploy: ['cloudformation'],
+    };
+    expect(BOUNDARY_GROUPS).toEqual(Object.keys(expectedRoles));
+    for (const group of BOUNDARY_GROUPS) {
       const groupRoles = ROLE_NAMES.filter((name) =>
-        roleBoundary(name).endsWith(BOUNDARY_NAMES[group]),
+        roleBoundary(name).endsWith(`/${BOUNDARY_NAMES[group]}`),
       );
       const union = groupRoles.flatMap((name) => rolePolicies()[name]) as Statement[];
       expect(grants(statements(ceilingPolicy(group)))).toEqual(grants(union));
-      expect(groupRoles.sort()).toEqual(
-        group === 'runtime'
-          ? ['generate', 'http', 'playlist', 'scheduler', 'xpost']
-          : ['cloudformation', 'execute', 'prepare', 'secrets'],
-      );
+      expect(groupRoles.sort()).toEqual(expectedRoles[group]);
     }
   });
 
   it('los documentos administrativos respetan las cuotas de tamaño de IAM', () => {
     const size = (document: unknown) => JSON.stringify(document).length;
     // Política administrada (ceiling) y política inline de un rol, medidas sin espacios.
-    for (const group of ['runtime', 'delivery'] as const) {
+    for (const group of BOUNDARY_GROUPS) {
       expect(size(ceilingPolicy(group)), group).toBeLessThanOrEqual(MANAGED_POLICY_MAX_CHARS);
     }
     expect(size(foundationCloudformationPolicy(true))).toBeLessThanOrEqual(10240);
@@ -86,18 +95,64 @@ describe('modelo de entrega', () => {
   it('el rol de secretos solo lee y escribe los parámetros exactos, desde el entorno secrets', () => {
     const arn = (name: string) =>
       `arn:aws:ssm:us-east-1:650387442642:parameter/tracks365/spotify/${name}`;
+    const ssmArn = (path: string) =>
+      `arn:aws:ssm:us-east-1:650387442642:parameter/tracks365/${path}`;
     const [history, readWrite, ...rest] = rolePolicies().secrets as Statement[];
     expect(rest).toEqual([]);
     expect(history!.Action).toEqual(['ssm:GetParameterHistory']);
+    // El historial de Threads se consulta desde el rol dedicado a Meta.
     expect(history!.Resource).toEqual([arn('refresh-token')]);
     expect(readWrite!.Action).toEqual(['ssm:GetParameters', 'ssm:PutParameter']);
     expect(readWrite!.Resource).toEqual([
       ...['client-id', 'client-secret', 'refresh-token', 'refresh-token-seed-sha256'].map(arn),
-      ...['consumer-key', 'consumer-secret', 'access-token', 'access-token-secret'].map(
-        (name) => `arn:aws:ssm:us-east-1:650387442642:parameter/tracks365/x/${name}`,
+      ...['consumer-key', 'consumer-secret', 'access-token', 'access-token-secret'].map((name) =>
+        ssmArn(`x/${name}`),
       ),
     ]);
     expect(trustSubject('secrets')).toMatch(/@1466117945:environment:secrets$/);
+  });
+
+  it('todos los roles federados exigen exactamente el subject actual del repositorio por entorno', () => {
+    const template = Template.fromStack(new FoundationStack(new App(), 'Foundation'));
+    const expected: Record<string, string> = {
+      prepare: 'plan',
+      execute: 'production',
+      secrets: 'secrets',
+      'meta-secrets': 'secrets',
+      'social-operator': 'foundation',
+    };
+    const federated = Object.values(template.findResources('AWS::IAM::Role')).filter((role) =>
+      JSON.stringify(role.Properties.AssumeRolePolicyDocument).includes(
+        'sts:AssumeRoleWithWebIdentity',
+      ),
+    );
+    expect(federated).toHaveLength(Object.keys(expected).length);
+    const subjects = federated.map((role) => {
+      const [statement] = role.Properties.AssumeRolePolicyDocument.Statement;
+      expect(statement.Condition).toEqual({
+        StringEquals: {
+          'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
+          'token.actions.githubusercontent.com:sub': expect.stringMatching(
+            /^repo:[^*?]+:environment:[a-z]+$/,
+          ),
+        },
+      });
+      return statement.Condition.StringEquals['token.actions.githubusercontent.com:sub'] as string;
+    });
+    expect(subjects.sort()).toEqual(
+      Object.values(expected)
+        .map(
+          (environment) =>
+            `repo:matigaleanodev@99203645/daywave-api@1466117945:environment:${environment}`,
+        )
+        .sort(),
+    );
+    // La trust del pipeline de fundación (rol manual) usa el mismo prefijo.
+    expect(trustSubject('foundation')).toBe(
+      'repo:matigaleanodev@99203645/daywave-api@1466117945:environment:foundation',
+    );
+    expect(GITHUB_SUBJECT_PREFIX).toBe('repo:matigaleanodev@99203645/daywave-api@1466117945');
+    expect(JSON.stringify([...subjects, trustSubject('foundation')])).not.toContain('365-tracks');
   });
 
   it('la fundación crea solo roles bajo boundary y un bucket privado retenido', () => {
@@ -105,7 +160,9 @@ describe('modelo de entrega', () => {
     const roles = template.findResources('AWS::IAM::Role');
     expect(Object.keys(roles)).toHaveLength(ROLE_NAMES.length);
     for (const name of ROLE_NAMES) {
-      const role = roles[`${name}Role`];
+      const role = Object.values(roles).find(
+        ({ Properties }) => Properties.RoleName === `tracks365-${name}`,
+      );
       expect(role?.Properties.RoleName).toBe(`tracks365-${name}`);
       expect(role?.Properties.PermissionsBoundary).toBe(roleBoundary(name));
       expect(role?.Properties.AssumeRolePolicyDocument).toEqual(roleTrust(name));
@@ -128,9 +185,9 @@ describe('modelo de entrega', () => {
         /^(?:\*|iam:.*[?*]|iam:CreateRole|iam:PutRolePermissionsBoundary)$/i.test(action),
       ),
     );
-    const expectedGrants = ['runtime', 'delivery'].map((group) => {
+    const expectedGrants = BOUNDARY_GROUPS.map((group) => {
       const roles = ROLE_NAMES.filter((name) =>
-        roleBoundary(name).endsWith('-' + group + '-ceiling'),
+        roleBoundary(name).endsWith('/tracks365-' + group + '-ceiling'),
       );
       return {
         Effect: 'Allow',
@@ -151,10 +208,35 @@ describe('modelo de entrega', () => {
       {
         Effect: 'Allow',
         Action: ['iam:PutRolePermissionsBoundary'],
-        Resource: ROLE_NAMES.filter((name) => name !== 'xpost').map(roleArn),
+        // Los roles de la época de la boundary única: ni `xpost` ni `social` existían.
+        Resource: [
+          'http',
+          'generate',
+          'playlist',
+          'scheduler',
+          'admin',
+          'editorial',
+          'cloudformation',
+          'prepare',
+          'execute',
+          'secrets',
+        ].map(roleArn),
         Condition: {
           StringEquals: {
             'iam:PermissionsBoundary': 'arn:aws:iam::650387442642:policy/tracks365-ceiling',
+          },
+        },
+      },
+      {
+        // Sesión 10: el rol de CloudFormation pasa de la boundary de entrega a `deploy`; el rollback
+        // de la fundación puede devolverlo a la anterior mientras dure la transición.
+        Effect: 'Allow',
+        Action: ['iam:PutRolePermissionsBoundary'],
+        Resource: [roleArn('cloudformation')],
+        Condition: {
+          StringEquals: {
+            'iam:PermissionsBoundary':
+              'arn:aws:iam::650387442642:policy/tracks365-delivery-ceiling',
           },
         },
       },
@@ -164,7 +246,52 @@ describe('modelo de entrega', () => {
     ).toBe(false);
   });
 
+  it('acota la configuración asíncrona de Lambda a las versiones editorial y social del Scheduler', () => {
+    const actions = [
+      'lambda:PutFunctionEventInvokeConfig',
+      'lambda:GetFunctionEventInvokeConfig',
+      'lambda:UpdateFunctionEventInvokeConfig',
+      'lambda:DeleteFunctionEventInvokeConfig',
+    ];
+    const grants = (rolePolicies().cloudformation as Statement[]).filter((grant) =>
+      grant.Action.some((action) => actions.includes(action)),
+    );
+    expect(grants).toEqual([
+      expect.objectContaining({
+        Action: actions,
+        Resource: [
+          'arn:aws:lambda:us-east-1:650387442642:function:tracks365-api-editorial:$LATEST',
+          'arn:aws:lambda:us-east-1:650387442642:function:tracks365-api-social:$LATEST',
+        ],
+      }),
+    ]);
+  });
+
+  it('CloudFormation tiene lo que el proveedor de AWS::SNS::Topic usa para crear y leer', () => {
+    const granted = (rolePolicies().cloudformation as unknown as Statement[])
+      .filter(({ Resource }) => Resource.some((r) => r.endsWith(':tracks365-editorial-alerts')))
+      .flatMap(({ Action }) => Action);
+    // Handlers create, read y delete del esquema del registro (sin suscripciones en el stack).
+    for (const action of [
+      'sns:CreateTopic',
+      'sns:TagResource',
+      'sns:GetTopicAttributes',
+      'sns:PutDataProtectionPolicy',
+      'sns:ListTagsForResource',
+      'sns:ListSubscriptionsByTopic',
+      'sns:GetDataProtectionPolicy',
+      'sns:DeleteTopic',
+    ]) {
+      expect(granted).toContain(action);
+    }
+  });
+
   it('el boundary de ejecución carece de operaciones de entrega y administración', () => {
+    // La distribución solo suma s3:GetObject/PutObject sobre su prefijo de imágenes (ver social.test.ts).
+    const distribution = statements(ceilingPolicy('distribution')).flatMap((s) => s.Action);
+    expect(
+      distribution.some((action) => /^(iam|cloudformation|scheduler|lambda|sts):/.test(action)),
+    ).toBe(false);
     const actions = statements(ceilingPolicy('runtime')).flatMap((s) => s.Action);
     expect(actions).not.toContain('sts:AssumeRole');
     expect(actions).not.toContain('sts:AssumeRoleWithWebIdentity');
@@ -201,6 +328,139 @@ describe('modelo de entrega', () => {
         },
       },
     ]);
+  });
+
+  it('la API pública solo lee las proyecciones TRACK y EXTRA y nadie escribe particiones editoriales', () => {
+    const roles = rolePolicies() as Record<string, (Statement & { Condition?: unknown })[]>;
+    const dynamo = (name: string) =>
+      (roles[name] ?? []).filter((s) => s.Action.some((a) => a.startsWith('dynamodb:')));
+    expect(dynamo('http').flatMap((s) => s.Action)).toEqual(['dynamodb:GetItem', 'dynamodb:Query']);
+    expect(dynamo('http').map((s) => s.Condition)).toEqual([
+      {
+        'ForAllValues:StringEquals': { 'dynamodb:LeadingKeys': ['TRACK', 'EXTRA'] },
+        Null: { 'dynamodb:LeadingKeys': 'false' },
+      },
+    ]);
+    expect(dynamo('generate').flatMap((s) => s.Action)).toContain('dynamodb:ConditionCheckItem');
+    // Solo la operación editorial (API protegida y tick) borra, y solo en sus particiones.
+    const { admin, editorial, ...others } = roles;
+    expect(JSON.stringify(others)).not.toContain('dynamodb:DeleteItem');
+    expect(JSON.stringify(roles)).not.toContain('dynamodb:Scan');
+    const deleteKeys = (name: string) =>
+      dynamo(name).filter((statement) => statement.Action.includes('dynamodb:DeleteItem'));
+    expect(deleteKeys('editorial')[0]?.Condition).toEqual({
+      'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': [...EDITORIAL_WRITE_PARTITIONS] },
+      Null: { 'dynamodb:LeadingKeys': 'false' },
+    });
+    expect(deleteKeys('admin')[0]?.Condition).toEqual({
+      'ForAllValues:StringEquals': { 'dynamodb:LeadingKeys': ['TRACK', 'CLAIM', 'EPH'] },
+      Null: { 'dynamodb:LeadingKeys': 'false' },
+    });
+    const adminWrites = dynamo('admin').filter((statement) =>
+      statement.Action.includes('dynamodb:PutItem'),
+    );
+    expect(adminWrites).toHaveLength(1);
+    expect(JSON.stringify(adminWrites)).not.toMatch(/"CONFIG"|"JOB"|"ALERT"|"OUTBOX"/);
+    // El catálogo canónico (obra, artista y referencias) solo lo escribe la API protegida.
+    const adminKeys = (adminWrites[0]?.Condition as Record<string, Record<string, string[]>>)[
+      'ForAllValues:StringLike'
+    ]!['dynamodb:LeadingKeys'];
+    expect(adminKeys).toEqual(expect.arrayContaining(['WORK', 'CATART', 'XREF']));
+    expect(JSON.stringify(deleteKeys('admin'))).not.toMatch(/"WORK"|"CATART"|"XREF"/);
+    // La API protegida no lee secretos; el tick solo lee las credenciales de la app de Spotify.
+    expect(JSON.stringify(admin)).not.toContain('ssm:');
+    expect(JSON.stringify(editorial)).not.toMatch(/refresh-token|openai|\/x\//);
+    expect(EDITORIAL_WRITE_PARTITIONS).not.toContain('WORK');
+    // La API pública no ve particiones editoriales: sigue con GetItem/Query sobre TRACK y EXTRA.
+    expect(JSON.stringify(roles.http)).not.toContain('PutItem');
+  });
+
+  it('extraordinarias: la API pública las lee, solo la API protegida las crea y ningún job las escribe', () => {
+    const roles = rolePolicies() as Record<string, (Statement & { Condition?: unknown })[]>;
+    const dynamo = (name: string) =>
+      (roles[name] ?? []).filter((s) => s.Action.some((a) => a.startsWith('dynamodb:')));
+    const writesTo = (name: string, partition: string) =>
+      dynamo(name)
+        .filter((s) =>
+          s.Action.some((a) =>
+            ['dynamodb:PutItem', 'dynamodb:DeleteItem', 'dynamodb:UpdateItem'].includes(a),
+          ),
+        )
+        .some((s) => JSON.stringify(s.Condition ?? null).includes(`"${partition}"`));
+    // La Lambda pública lee la proyección extraordinaria, sin escribir nada.
+    expect(JSON.stringify(dynamo('http'))).toContain('"EXTRA"');
+    expect(writesTo('http', 'EXTRA')).toBe(false);
+    // Solo la API protegida (pedido explícito de Mati, D-12) crea extraordinarias, sin borrarlas.
+    expect(writesTo('admin', 'EXTRA')).toBe(true);
+    const adminDeletes = dynamo('admin').filter((s) => s.Action.includes('dynamodb:DeleteItem'));
+    expect(JSON.stringify(adminDeletes)).not.toContain('"EXTRA"');
+    // El tick editorial nunca crea extraordinarias; solo las lee para D-1 y D-2 al asignar.
+    expect(EDITORIAL_WRITE_PARTITIONS).not.toContain('EXTRA');
+    expect(writesTo('editorial', 'EXTRA')).toBe(false);
+    const editorialReads = dynamo('editorial').filter((s) => s.Action.includes('dynamodb:Query'));
+    expect(JSON.stringify(editorialReads)).toContain('"EXTRA"');
+    expect(JSON.stringify(roles.xpost)).not.toContain('EXTRA');
+    // La playlist lee la tabla pero escribe solo su estado y su candado, siempre acotado.
+    const playlistWrites = dynamo('playlist').filter((s) =>
+      s.Action.some((a) =>
+        ['dynamodb:PutItem', 'dynamodb:DeleteItem', 'dynamodb:UpdateItem'].includes(a),
+      ),
+    );
+    expect(playlistWrites.length).toBeGreaterThan(0);
+    for (const statement of playlistWrites) {
+      expect(statement.Condition).toEqual({
+        'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': [...PLAYLIST_WRITE_PARTITIONS] },
+        Null: { 'dynamodb:LeadingKeys': 'false' },
+      });
+    }
+    expect(PLAYLIST_WRITE_PARTITIONS).not.toContain('EXTRA');
+  });
+
+  it('efemérides: el tick y la API protegida las escriben; la API pública y los otros jobs no las ven', () => {
+    const roles = rolePolicies() as Record<string, (Statement & { Condition?: unknown })[]>;
+    const dynamo = (name: string) =>
+      (roles[name] ?? []).filter((s) => s.Action.some((a) => a.startsWith('dynamodb:')));
+    const keysOf = (name: string, action: string) =>
+      dynamo(name)
+        .filter((s) => s.Action.includes(action))
+        .flatMap((s) => {
+          const condition = (s.Condition ?? {}) as Record<string, Record<string, string[]>>;
+          return Object.values(condition).flatMap((c) => c['dynamodb:LeadingKeys'] ?? []);
+        });
+    expect(EPHEMERIS_PARTITIONS).toEqual(['EPH', 'EPHID']);
+    expect(EPHEMERIS_SCAN_PARTITIONS).toEqual(['EPHSCAN']);
+    // Tick: recopilación mensual y reverificación (registros, guardián de identidad y marcas).
+    expect(EDITORIAL_WRITE_PARTITIONS).toEqual(
+      expect.arrayContaining(['EPH', 'EPHID', 'EPHSCAN', 'JOB', 'DAY', 'EVENT#*', 'REQ']),
+    );
+    for (const action of ['dynamodb:PutItem', 'dynamodb:DeleteItem', 'dynamodb:GetItem']) {
+      expect(keysOf('editorial', action)).toEqual(
+        expect.arrayContaining(['EPH', 'EPHID', 'EPHSCAN']),
+      );
+    }
+    // La recopilación nunca escribe el catálogo canónico ni extraordinarias.
+    for (const partition of ['WORK', 'CATART', 'XREF', 'EXTRA']) {
+      expect(keysOf('editorial', 'dynamodb:PutItem')).not.toContain(partition);
+    }
+    // API protegida: registro manual, verificación, rechazo, prioridad y corrección de fecha
+    // (la clave cambia: borra EPH y escribe la nueva en la misma transacción). No toca EPHSCAN.
+    expect(keysOf('admin', 'dynamodb:PutItem')).toEqual(expect.arrayContaining(['EPH', 'EPHID']));
+    expect(keysOf('admin', 'dynamodb:DeleteItem')).toContain('EPH');
+    expect(keysOf('admin', 'dynamodb:DeleteItem')).not.toContain('EPHID');
+    expect(JSON.stringify(dynamo('admin'))).not.toContain('"EPHSCAN"');
+    // La Lambda pública no ve ninguna partición de efemérides ni la planificación futura.
+    expect(JSON.stringify(roles.http)).not.toMatch(/"EPH|"DAY"|"JOB"/);
+    // Ningún otro job escribe efemérides. `generate` (reposición heredada, Scheduler apagado)
+    // conserva su PutItem sin condición de partición: es previo a esta sesión.
+    for (const name of ['playlist', 'xpost']) {
+      const writes = dynamo(name).filter((s) =>
+        s.Action.some((a) =>
+          ['dynamodb:PutItem', 'dynamodb:DeleteItem', 'dynamodb:UpdateItem'].includes(a),
+        ),
+      );
+      for (const statement of writes) expect(statement.Condition, name).toBeDefined();
+      expect(JSON.stringify(writes), name).not.toContain('"EPH');
+    }
   });
 
   it('los documentos de administración versionados están al día (npm run admin:policies)', () => {

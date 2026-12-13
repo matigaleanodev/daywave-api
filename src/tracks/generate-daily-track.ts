@@ -42,6 +42,7 @@ export async function generateDailyTrack(
   if (existing) {
     return { status: 'already-exists', track: existing };
   }
+  await repository.assertWritable?.();
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
     const result = await selectAndStore(

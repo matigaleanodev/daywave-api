@@ -117,13 +117,44 @@ describe('composeXPost', () => {
     });
   });
 
-  it('no recorta nada: si el contenido completo no entra, no hay post', () => {
+  it('no recorta nada: si no entra, devuelve el texto completo con su peso y TOO_LONG', () => {
     const description = 'a'.repeat(X_POST_MAX_WEIGHT - FIXED_WEIGHT + 1);
     expect(composeXPost({ ...SLIDE_AWAY, note: description }, URL)).toEqual({
       ok: false,
       reason: 'TOO_LONG',
+      text: [HEADER, '', description, '', TAGS, URL].join('\n'),
+      hashtags: ['#Oasis', '#DefinitelyMaybe', '#SlideAway'],
       weight: X_POST_MAX_WEIGHT + 1,
     });
+  });
+
+  it('pesa como dos cada carácter japonés de la nota y del título', () => {
+    const title = 'あの夏へ';
+    const result = composeXPost({ ...SLIDE_AWAY, title, note: 'a'.repeat(40) }, URL);
+    const header = `${title} · Oasis (1994)`;
+    const tags = '#Oasis #DefinitelyMaybe #あの夏へ';
+    expect(result).toMatchObject({
+      ok: true,
+      weight: header.length + 4 + 2 + 2 + 40 + tags.length + 4 + 1 + X_URL_WEIGHT,
+    });
+  });
+
+  it('acepta títulos y artistas largos mientras el total entre', () => {
+    const long = {
+      ...SLIDE_AWAY,
+      title: 'Running Up That Hill (A Deal with God)',
+      artist: 'Indio Solari y Los Fundamentalistas del Aire Acondicionado',
+      note: 'A short note about the song that fits.',
+    };
+    const result = composeXPost(long, URL);
+    expect(result).toMatchObject({ ok: true });
+    expect(result.ok && result.text).toContain(
+      '#IndioSolariYLosFundamentalistasDelAireAcondicionado',
+    );
+  });
+
+  it('es determinista: la misma entrada produce el mismo texto', () => {
+    expect(composeXPost(SLIDE_AWAY, URL)).toEqual(composeXPost({ ...SLIDE_AWAY }, URL));
   });
 
   it.each(['example.com', 'https://example.com/a'])(
@@ -143,12 +174,15 @@ describe('composeXPost', () => {
     });
   });
 
-  it.each(['café.com', 'cafe\u0301.com'])('rechaza el dominio Unicode %s en la nota', (domain) => {
-    expect(composeXPost({ ...SLIDE_AWAY, note: 'Visit ' + domain }, URL)).toEqual({
-      ok: false,
-      reason: 'ADDITIONAL_URL',
-    });
-  });
+  it.each(['café.com', 'cafe\u0301.com', 'cafe\u0301\u0323.com', 'example.भारत'])(
+    'rechaza el dominio Unicode %s en la nota',
+    (domain) => {
+      expect(composeXPost({ ...SLIDE_AWAY, note: 'Visit ' + domain }, URL)).toEqual({
+        ok: false,
+        reason: 'ADDITIONAL_URL',
+      });
+    },
+  );
 
   it('rechaza un dominio punycode sin protocolo en la nota', () => {
     expect(composeXPost({ ...SLIDE_AWAY, note: 'Listen at example.xn--p1ai' }, URL)).toEqual({
@@ -164,15 +198,27 @@ describe('composeXPost', () => {
     });
   });
 
-  it.each(['1994', 'Oasis'])(
-    'rechaza la publicación si el álbum %s no aporta un hashtag único',
+  it.each(['1994', 'Oasis', 'oasis'])(
+    'quita el hashtag del álbum %s cuando no aporta uno propio, sin bloquear el post',
     (album) => {
-      expect(composeXPost({ ...SLIDE_AWAY, album }, URL)).toEqual({
-        ok: false,
-        reason: 'INCOMPLETE_TRACK',
-      });
+      const result = composeXPost({ ...SLIDE_AWAY, album }, URL);
+      expect(result).toMatchObject({ ok: true, hashtags: ['#Oasis', '#SlideAway'] });
+      expect(result.ok && result.text).toContain('\n#Oasis #SlideAway\n');
     },
   );
+
+  it('omite la línea de hashtags si ningún dato aporta uno', () => {
+    const result = composeXPost(
+      { title: '1979', artist: '2814', album: '1999', releaseYear: 1999, note: 'a'.repeat(40) },
+      URL,
+    );
+    expect(result).toEqual({
+      ok: true,
+      text: ['1979 · 2814 (1999)', '', 'a'.repeat(40), '', URL].join('\n'),
+      hashtags: [],
+      weight: 18 + 2 + 40 + 2 + X_URL_WEIGHT,
+    });
+  });
 
   it.each([
     ['sin nota', { note: undefined }],

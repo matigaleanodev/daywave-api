@@ -12,7 +12,10 @@ import {
 import { parseCriteriaWeights } from '../music-selection/criteria.ts';
 import { createEditorialSelector } from '../music-selection/selector.ts';
 import { createOpenAiProposer } from '../music-selection/proposer.ts';
+import { DynamoEditorialStore } from '../editorial/dynamo-store.ts';
+import { createExtraReader } from '../editorial/extra-reader.ts';
 import { DynamoPlaylistState } from '../playlist/dynamo-state.ts';
+import { createExtraPlaylistSource } from '../playlist/extras.ts';
 import type { SyncDependencies } from '../playlist/sync.ts';
 import { createClientCredentialsProvider, createRefreshTokenProvider } from '../spotify/auth.ts';
 import { createSpotifyClient } from '../spotify/client.ts';
@@ -98,6 +101,10 @@ export async function createPlaylistDependencies(
   const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient({}));
   return {
     tracks: createTrackRepository(env, new Date()),
+    // Solo lectura de la partición EXTRA: la playlist nunca crea ni modifica extraordinarias.
+    extras: createExtraPlaylistSource(
+      createExtraReader(new DynamoEditorialStore(documentClient, tableName)),
+    ),
     state: new DynamoPlaylistState(documentClient, tableName),
     playlists: createSpotifyPlaylistClient({ tokens }),
     now: () => new Date(),

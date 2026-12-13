@@ -6,12 +6,16 @@ import {
   type HttpPolicy,
 } from '../shared/resilient-fetch.ts';
 import { TimeBudgetExhaustedError, type TimeBudget } from '../shared/time-budget.ts';
-import { SpotifyAuthError } from './errors.ts';
+import { SpotifyAuthError, SpotifyRequestBudgetExhaustedError } from './errors.ts';
 
 export const SPOTIFY_TOKEN_URL = 'https://accounts.spotify.com/api/token';
 
 export interface AccessTokenOptions {
   budget?: TimeBudget;
+  /** La sonda editorial delega cualquier reintento al próximo chequeo programado. */
+  singleAttempt?: boolean;
+  /** Solo se llama justo antes de enviar una solicitud real. */
+  beforeRequest?: () => void;
 }
 
 export interface AccessTokenProvider {
@@ -51,7 +55,12 @@ function parseTokenResponse(json: unknown): { accessToken: string; expiresInMs: 
 
 function toAuthError(error: unknown): never {
   // Quedarse sin tiempo no es un fallo de autenticación: se propaga tal cual.
-  if (error instanceof TimeBudgetExhaustedError) throw error;
+  if (
+    error instanceof TimeBudgetExhaustedError ||
+    error instanceof SpotifyRequestBudgetExhaustedError
+  ) {
+    throw error;
+  }
   if (error instanceof HttpError && error.kind === 'client-error') {
     if (error.body.includes('invalid_grant')) {
       throw new SpotifyAuthError(
@@ -68,6 +77,7 @@ function toAuthError(error: unknown): never {
   throw new SpotifyAuthError(
     'unavailable',
     error instanceof Error ? error.message : 'Spotify token endpoint is unavailable',
+    error instanceof HttpError ? error : undefined,
   );
 }
 
@@ -108,7 +118,7 @@ export function createClientCredentialsProvider({
   now = Date.now,
   tokenUrl = SPOTIFY_TOKEN_URL,
 }: ProviderOptions): AccessTokenProvider {
-  return cachedProvider(async ({ budget }) => {
+  return cachedProvider(async ({ budget, singleAttempt, beforeRequest }) => {
     try {
       const { json } = await requestJson(
         'Spotify token request',
@@ -121,8 +131,13 @@ export function createClientCredentialsProvider({
           },
           body: 'grant_type=client_credentials',
         },
-        policy,
-        budget === undefined ? http : { ...http, budget },
+        singleAttempt ? { ...policy, maxRetries: 0 } : policy,
+        {
+          now,
+          ...http,
+          ...(budget !== undefined && { budget }),
+          ...(beforeRequest && { beforeRequest }),
+        },
       );
       return parseTokenResponse(json);
     } catch (error) {

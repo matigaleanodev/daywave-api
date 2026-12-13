@@ -9,7 +9,16 @@ export interface StackConfig {
   /** Independiente de `scheduleEnabled`: cada proceso se habilita por separado. */
   playlistScheduleEnabled: boolean;
   xPostScheduleEnabled: boolean;
+  /** Tick editorial (06b): solo se habilita con autorización expresa, después de la carga inicial. */
+  editorialScheduleEnabled: boolean;
+  /** Distribución en Meta (10): apagada hasta la autorización de Mati y la app de Meta aprobada. */
+  socialScheduleEnabled: boolean;
+  /** Canales de Meta que la Lambda social puede usar. Vacío = ninguno. X nunca entra acá. */
+  socialChannels: SocialChannel[];
 }
+
+export const SOCIAL_CHANNELS = ['instagram', 'threads', 'facebook'] as const;
+export type SocialChannel = (typeof SOCIAL_CHANNELS)[number];
 
 type ContextReader = (key: string) => unknown;
 
@@ -38,6 +47,13 @@ export function resolveStackConfig(
     xPostScheduleEnabled: parseBoolean(
       read('xPostScheduleEnabled', 'X_POST_SCHEDULE_ENABLED') ?? 'false',
     ),
+    editorialScheduleEnabled: parseBoolean(
+      read('editorialScheduleEnabled', 'EDITORIAL_SCHEDULE_ENABLED') ?? 'false',
+    ),
+    socialScheduleEnabled: parseBoolean(
+      read('socialScheduleEnabled', 'SOCIAL_SCHEDULE_ENABLED') ?? 'false',
+    ),
+    socialChannels: parseSocialChannels(read('socialChannels', 'SOCIAL_CHANNELS')),
   };
 }
 
@@ -99,6 +115,21 @@ function parsePlaylistSyncTime(raw: string): StackConfig['playlistSyncTime'] {
     );
   }
   return time;
+}
+
+function parseSocialChannels(raw: string | undefined): SocialChannel[] {
+  const requested = (raw ?? '')
+    .split(',')
+    .map((channel) => channel.trim())
+    .filter((channel) => channel.length > 0);
+  for (const channel of requested) {
+    if (!(SOCIAL_CHANNELS as readonly string[]).includes(channel)) {
+      throw new Error(
+        `Invalid social channel "${channel}": expected ${SOCIAL_CHANNELS.join(', ')}`,
+      );
+    }
+  }
+  return SOCIAL_CHANNELS.filter((channel) => requested.includes(channel));
 }
 
 function parseBoolean(raw: string): boolean {

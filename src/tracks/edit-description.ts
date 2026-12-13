@@ -2,6 +2,7 @@ import { GetCommand, UpdateCommand, type DynamoDBDocumentClient } from '@aws-sdk
 import type { IsoDate } from '../shared/dates.ts';
 import { findDescriptionIssues } from './description.ts';
 import { TRACKS_PARTITION } from './dynamo-repository.ts';
+import { assertLegacyWritesAllowed } from './legacy-guard.ts';
 
 /**
  * Corrección editorial de la descripción de una fecha ya publicada. Es una operación del operador
@@ -51,6 +52,7 @@ export async function editTrackDescription(
     return { status: 'conflict' };
   }
   if (current === next) return { status: 'unchanged' };
+  await assertLegacyWritesAllowed(client, tableName);
 
   const names: Record<string, string> = {
     '#description': field,

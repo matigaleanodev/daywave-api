@@ -289,7 +289,7 @@ describe('unicidad con DynamoDB Local', () => {
     expect(canceled).toBeInstanceOf(TransactionCanceledException);
     expect(
       (canceled as TransactionCanceledException).CancellationReasons?.map((r) => r.Code),
-    ).toEqual(['None', 'None', 'None', 'ConditionalCheckFailed']);
+    ).toEqual(['None', 'None', 'None', 'ConditionalCheckFailed', 'None', 'None']);
     // La segunda vuelta releyó el registro del artista (2 lecturas de ARTIST en total).
     const artistReads = log.sent.filter(
       (command) => command instanceof GetCommand && command.input.Key?.pk === ARTISTS_PARTITION,

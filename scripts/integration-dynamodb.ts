@@ -22,7 +22,7 @@ const IMAGE =
   'amazon/dynamodb-local@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86';
 const CONTAINER_PORT = 8000;
 const READY_TIMEOUT_MS = 60_000;
-const CONTAINER_LABEL = '365-tracks-api.integration=true';
+const CONTAINER_LABEL = 'daywave-api.integration=true';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 let containerName: string | undefined;

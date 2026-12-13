@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   isEligibleForPlaylist,
+  isExtraEligibleForPlaylist,
   lastEligibleDate,
   playlistName,
   playlistYear,
@@ -34,6 +35,24 @@ describe('corte de elegibilidad (D+1 12:00 UTC)', () => {
     expect(isEligibleForPlaylist('2027-06-10', now)).toBe(false);
     expect(isEligibleForPlaylist('2027-06-11', now)).toBe(false);
     expect(isEligibleForPlaylist('2027-06-09', now)).toBe(true);
+  });
+
+  it('una extraordinaria necesita el corte de su fecha y su instante de publicación cumplido', () => {
+    const extra = { date: '2027-06-09', publishAt: '2027-06-09T20:00:00Z' };
+    expect(isExtraEligibleForPlaylist(extra, at('2027-06-10T11:59:59Z'))).toBe(false);
+    expect(isExtraEligibleForPlaylist(extra, at('2027-06-10T12:00:00Z'))).toBe(true);
+    expect(
+      isExtraEligibleForPlaylist(
+        { ...extra, publishAt: '2027-06-11T00:00:00Z' },
+        at('2027-06-10T12:00:00Z'),
+      ),
+    ).toBe(false);
+    expect(
+      isExtraEligibleForPlaylist(
+        { ...extra, publishAt: 'no es una fecha' },
+        at('2027-07-01T00:00:00Z'),
+      ),
+    ).toBe(false);
   });
 
   it('antes del lanzamiento no hay nada elegible', () => {
@@ -118,6 +137,8 @@ describe('syncPlaylists', () => {
         added: ['2027-01-01', '2027-01-02', '2027-01-03'],
         adopted: [],
         external: 0,
+        relinked: [],
+        keptPrevious: [],
       },
     ]);
     expect(lists.get('id-Daywave 2027')).toEqual([spotifyId(1), spotifyId(2), spotifyId(3)]);

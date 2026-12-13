@@ -1,11 +1,18 @@
 import { SpotifyAuthError } from '../spotify/errors.ts';
 import { AmbiguousSpotifyWriteError } from '../spotify/playlist-client.ts';
-import { syncPlaylists, type SyncDependencies } from '../playlist/sync.ts';
+import { syncPlaylists, type KeptPrevious, type SyncDependencies } from '../playlist/sync.ts';
 import { createPlaylistDependencies } from './dependencies.ts';
 
 export interface PlaylistJobOutput {
   lastEligible: string;
-  years: { year: number; added: number; adopted: number }[];
+  years: {
+    year: number;
+    added: number;
+    adopted: number;
+    relinked: number;
+    /** Fecha, motivo y, si es de una extraordinaria, su `extraId` (sin IDs de Spotify ni títulos). */
+    keptPrevious: KeptPrevious[];
+  }[];
   skippedIncomplete: string[];
   skippedLocked: number[];
 }
@@ -13,7 +20,8 @@ export interface PlaylistJobOutput {
 /**
  * Sincronización de la playlist histórica. Es independiente de la preparación del catálogo: solo
  * agrega canciones de días ya terminados en todas las zonas (desde las 12:00 UTC de D+1) y es
- * idempotente. El log lleva conteos, nunca títulos.
+ * idempotente. Si el enlace de una fecha ya sincronizada cambió, agrega el nuevo y quita el ID
+ * anterior solo cuando el estado prueba que lo agregó Daywave. El log lleva conteos, nunca títulos.
  */
 export interface PlaylistInvocationContext {
   getRemainingTimeInMillis(): number;
@@ -55,10 +63,15 @@ export function createSyncPlaylistHandler(
     }
     const output: PlaylistJobOutput = {
       lastEligible: report.lastEligible,
-      years: report.years.map(({ year, added, adopted }) => ({
+      // keptPrevious lleva fecha, motivo y extraId si corresponde (sin IDs de Spotify ni títulos):
+      // son IDs viejos que quedan para revisión manual porque no se puede probar que los haya
+      // agregado Daywave.
+      years: report.years.map(({ year, added, adopted, relinked, keptPrevious }) => ({
         year,
         added: added.length,
         adopted: adopted.length,
+        relinked: relinked.length,
+        keptPrevious,
       })),
       skippedIncomplete: report.skippedIncomplete,
       skippedLocked: report.skippedLocked,

@@ -7,17 +7,38 @@ import type { TrackRepository } from '../tracks/repository.ts';
 import type { DailyTrack } from '../tracks/types.ts';
 import {
   toPublicTrack,
-  type TrackDetailResponse,
+  type ExtraListResponse,
+  type ExtraResponse,
   type TrackListResponse,
   type TrackResponse,
 } from './contracts.ts';
-import { invalidDate, trackNotFound } from './errors.ts';
+import {
+  extraNotFound,
+  invalidDate,
+  invalidExtraId,
+  invalidQueryParameter,
+  trackNotFound,
+} from './errors.ts';
+import {
+  compareExtras,
+  decodeExtraCursor,
+  encodeExtraCursor,
+  EXTRA_ID,
+  extraKey,
+  isBefore,
+  isVisibleExtra,
+  toPublicExtra,
+  type ExtraSource,
+} from './extras.ts';
 import { jsonResponse } from './http.ts';
-import { encodeCursor, parseListQuery } from './pagination.ts';
+import { encodeCursor, parseLimit, parseListQuery } from './pagination.ts';
+import type { PublicRoute } from './route-table.ts';
 import { parseTimeZone } from './timezone.ts';
 
 export interface ApiDependencies {
   repository: TrackRepository;
+  /** Extraordinarias aprobadas (partición `EXTRA`); sin fuente, no hay ninguna publicada. */
+  extras?: ExtraSource;
   now: () => Date;
   /** Primera fecha pública; solo se cambia en entornos locales con datos de desarrollo. */
   publicationStartDate?: IsoDate;
@@ -35,18 +56,20 @@ const SCAN_PAGE_SIZE = 50;
 /** Solo una canción completa puede ser pública; una incompleta equivale a "todavía no disponible". */
 const isPublishable = (track: DailyTrack) => findIncompleteFields(track).length === 0;
 
-type ApiRoute = Route<APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2>;
+type ApiRoute = Route<APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2> & {
+  path: PublicRoute;
+};
 
 /** Rutas explícitas; deben coincidir con las declaradas en API Gateway (infra). */
 export function createRoutes({
   repository,
+  extras,
   now,
   publicationStartDate = PUBLICATION_START_DATE,
 }: ApiDependencies): ApiRoute[] {
   const respondWithTrack = async (
     date: string,
     today: IsoDate,
-    detail = false,
   ): Promise<APIGatewayProxyStructuredResultV2> => {
     // Futuras (en la zona del visitante) o previas al lanzamiento: mismo 404 que una fecha sin
     // canción, sin consultar la tabla.
@@ -58,12 +81,7 @@ export function createRoutes({
     if (!track || !isPublishable(track)) {
       throw trackNotFound(date);
     }
-    const body: TrackResponse | TrackDetailResponse = {
-      data: {
-        ...toPublicTrack(track),
-        ...(detail && track.descriptionEn !== undefined && { descriptionEn: track.descriptionEn }),
-      },
-    };
+    const body: TrackResponse = { data: toPublicTrack(track) };
     return jsonResponse(200, body);
   };
 
@@ -85,7 +103,7 @@ export function createRoutes({
           throw invalidDate();
         }
         const timeZone = parseTimeZone(event.queryStringParameters);
-        return respondWithTrack(date, getLocalDate(now(), timeZone), true);
+        return respondWithTrack(date, getLocalDate(now(), timeZone));
       },
     },
     {
@@ -133,6 +151,62 @@ export function createRoutes({
             nextCursor: more ? encodeCursor(cursor) : null,
           },
         };
+        return jsonResponse(200, body);
+      },
+    },
+    {
+      method: 'GET',
+      path: '/api/extras',
+      handler: async (event: APIGatewayProxyEventV2) => {
+        const params = event.queryStringParameters;
+        const limit = parseLimit(params);
+        const rawCursor = params?.cursor;
+        const cursor = rawCursor === undefined ? undefined : decodeExtraCursor(rawCursor);
+        if (cursor === null) throw invalidQueryParameter('cursor', 'is not a valid cursor');
+        // Volumen chico (decenas por año): se lee la partición y se ordena en memoria. El cursor
+        // solo acota hacia atrás; nunca habilita una extraordinaria que todavía no se publicó.
+        const instant = now();
+        const visible = (extras ? await extras.list() : [])
+          .filter((item) => isVisibleExtra(item, instant, publicationStartDate))
+          .filter((item) => cursor === undefined || isBefore(item, cursor))
+          .sort(compareExtras);
+        const page = visible.slice(0, limit);
+        const last = page.at(-1);
+        const body: ExtraListResponse = {
+          data: page.map(toPublicExtra),
+          pagination: {
+            limit,
+            nextCursor:
+              visible.length > limit && last
+                ? encodeExtraCursor({
+                    publishAt: toPublicExtra(last).publishAt,
+                    key: extraKey(last),
+                  })
+                : null,
+          },
+        };
+        return jsonResponse(200, body);
+      },
+    },
+    {
+      method: 'GET',
+      path: '/api/extras/{date}/{id}',
+      handler: async (event: APIGatewayProxyEventV2) => {
+        const date = event.pathParameters?.date;
+        const id = event.pathParameters?.id;
+        if (date === undefined || !isIsoDate(date)) throw invalidDate();
+        if (id === undefined || !EXTRA_ID.test(id)) throw invalidExtraId();
+        const extra = extras ? await extras.get(date, id) : null;
+        // Inexistente, futura, previa al lanzamiento o incompleta: el mismo 404.
+        if (
+          !extra ||
+          extra.date !== date ||
+          extra.id !== id ||
+          !isVisibleExtra(extra, now(), publicationStartDate)
+        ) {
+          throw extraNotFound(date, id);
+        }
+        const body: ExtraResponse = { data: toPublicExtra(extra) };
         return jsonResponse(200, body);
       },
     },

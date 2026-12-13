@@ -10,6 +10,8 @@ import { createTrackRepository } from '../../src/tracks/create-repository.ts';
 import { DynamoTrackRepository } from '../../src/tracks/dynamo-repository.ts';
 import { InMemoryTrackRepository } from '../../src/tracks/in-memory-repository.ts';
 import type { DailyTrack } from '../../src/tracks/types.ts';
+import { generateDailyTrack } from '../../src/tracks/generate-daily-track.ts';
+import { LegacyWriteBlockedError } from '../../src/tracks/legacy-guard.ts';
 
 const TABLE = 'tracks-table';
 
@@ -126,9 +128,34 @@ describe('DynamoTrackRepository.create', () => {
       dates: ['2027-01-01'],
       version: 1,
     });
-    for (const item of items) {
+    for (const item of items.slice(0, -2)) {
       expect(item.Put?.ConditionExpression).toContain('attribute_not_exists(pk)');
     }
+    expect(items.at(-1)?.Put?.Item).toMatchObject({ pk: 'CONFIG', date: 'legacy-writes' });
+    expect(items.at(-2)?.ConditionCheck).toEqual({
+      TableName: TABLE,
+      Key: { pk: 'CONFIG', date: 'editorial-model' },
+      ConditionExpression: 'attribute_not_exists(pk)',
+    });
+  });
+
+  it('sin permiso de escritura antigua, el generador no llama a ningún proveedor', async () => {
+    const { repository, send } = setup((command) =>
+      command instanceof GetCommand && command.input.Key?.pk === 'CONFIG' ? { Item: {} } : {},
+    );
+    const select = vi.fn();
+    const getTrack = vi.fn();
+    await expect(
+      generateDailyTrack(
+        { repository, selector: { select }, spotify: { getTrack } as never, now: () => new Date() },
+        '2027-01-01',
+      ),
+    ).rejects.toThrow(LegacyWriteBlockedError);
+    expect(select).not.toHaveBeenCalled();
+    expect(getTrack).not.toHaveBeenCalled();
+    expect(send.mock.calls.some(([command]) => command instanceof TransactWriteCommand)).toBe(
+      false,
+    );
   });
 
   const canceled = (...codes: string[]) =>

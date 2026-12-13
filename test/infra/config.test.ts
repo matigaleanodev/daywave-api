@@ -13,6 +13,9 @@ describe('resolveStackConfig', () => {
       playlistSyncTime: { hour: 12, minute: 30 },
       playlistScheduleEnabled: false,
       xPostScheduleEnabled: false,
+      editorialScheduleEnabled: false,
+      socialScheduleEnabled: false,
+      socialChannels: [],
     });
   });
 
@@ -24,6 +27,9 @@ describe('resolveStackConfig', () => {
       PLAYLIST_SYNC_TIME_UTC: '13:15',
       PLAYLIST_SCHEDULE_ENABLED: 'true',
       X_POST_SCHEDULE_ENABLED: 'true',
+      EDITORIAL_SCHEDULE_ENABLED: 'true',
+      SOCIAL_SCHEDULE_ENABLED: 'true',
+      SOCIAL_CHANNELS: 'threads, instagram,threads',
     });
     expect(config).toEqual({
       corsAllowedOrigins: ['http://localhost:4200', 'https://365tracks.example'],
@@ -32,6 +38,9 @@ describe('resolveStackConfig', () => {
       playlistSyncTime: { hour: 13, minute: 15 },
       playlistScheduleEnabled: true,
       xPostScheduleEnabled: true,
+      editorialScheduleEnabled: true,
+      socialScheduleEnabled: true,
+      socialChannels: ['instagram', 'threads'],
     });
   });
 
@@ -121,7 +130,7 @@ describe('orígenes CORS', () => {
 
   describe('workflow de despliegue', () => {
     const workflow = readFileSync(
-      new URL('../../.github/workflows/deploy.yml', import.meta.url),
+      new URL('../../.github/workflows/build-and-deploy.yml', import.meta.url),
       'utf8',
     );
     const config = JSON.parse(
@@ -131,6 +140,9 @@ describe('orígenes CORS', () => {
       scheduleEnabled: boolean;
       playlistScheduleEnabled: boolean;
       xPostScheduleEnabled: boolean;
+      editorialScheduleEnabled: boolean;
+      socialScheduleEnabled: boolean;
+      socialChannels: string[];
     };
 
     it('se dispara al integrar en main y admite ejecución manual sin inputs', () => {
@@ -149,6 +161,9 @@ describe('orígenes CORS', () => {
             scheduleEnabled: String(config.scheduleEnabled),
             playlistScheduleEnabled: String(config.playlistScheduleEnabled),
             xPostScheduleEnabled: String(config.xPostScheduleEnabled),
+            editorialScheduleEnabled: String(config.editorialScheduleEnabled),
+            socialScheduleEnabled: String(config.socialScheduleEnabled),
+            socialChannels: config.socialChannels.join(','),
           })[key],
         {},
       );
@@ -158,6 +173,13 @@ describe('orígenes CORS', () => {
       expect(config.scheduleEnabled).toBe(false);
       expect(config.playlistScheduleEnabled).toBe(false);
       expect(config.xPostScheduleEnabled).toBe(false);
+      expect(config.editorialScheduleEnabled).toBe(false);
+      expect(resolved.editorialScheduleEnabled).toBe(false);
+      // Distribución en Meta (sesión 10): apagada hasta la autorización de Mati.
+      expect(config.socialScheduleEnabled).toBe(false);
+      expect(config.socialChannels).toEqual([]);
+      expect(resolved.socialScheduleEnabled).toBe(false);
+      expect(resolved.socialChannels).toEqual([]);
     });
 
     it('lee CORS y Schedulers del archivo y los pasa a CDK como contexto', () => {
@@ -165,11 +187,19 @@ describe('orígenes CORS', () => {
       expect(workflow).toContain('-c "scheduleEnabled=$SCHEDULE_ENABLED_INPUT"');
       expect(workflow).toContain('-c "playlistScheduleEnabled=$PLAYLIST_SCHEDULE_ENABLED_INPUT"');
       expect(workflow).toContain('-c "xPostScheduleEnabled=$X_POST_SCHEDULE_ENABLED_INPUT"');
+      expect(workflow).toContain('-c "editorialScheduleEnabled=$EDITORIAL_SCHEDULE_ENABLED_INPUT"');
+      expect(workflow).toContain('-c "socialScheduleEnabled=$SOCIAL_SCHEDULE_ENABLED_INPUT"');
+      expect(workflow).toContain('-c "socialChannels=$SOCIAL_CHANNELS_INPUT"');
+      expect(workflow).toContain('SOCIAL_CHANNELS');
+      expect(workflow).toContain('"tracks365-editorial-tick"');
+      expect(workflow).toContain('"tracks365-social"');
+      expect(workflow).toContain('no coincide con socialScheduleEnabled');
+      expect(workflow).toContain('== 5 ]]');
       expect(workflow).toContain(
         'npx cdk synth Tracks365ApiStack "${schedule_context[@]}" --quiet --no-lookups',
       );
       expect(workflow).toContain(
-        'unset PUBLISH_TIME_UTC SCHEDULE_ENABLED PLAYLIST_SCHEDULE_ENABLED PLAYLIST_SYNC_TIME_UTC',
+        'unset PUBLISH_TIME_UTC SCHEDULE_ENABLED PLAYLIST_SCHEDULE_ENABLED PLAYLIST_SYNC_TIME_UTC X_POST_SCHEDULE_ENABLED EDITORIAL_SCHEDULE_ENABLED SOCIAL_SCHEDULE_ENABLED',
       );
       // El estado se verifica antes de crear el change set, y el deploy reutiliza el ensamblado verificado.
       const read = workflow.indexOf('config=deploy/production.json');
@@ -191,12 +221,44 @@ describe('orígenes CORS', () => {
 
     it('publica la release solo después de ejecutar el change set y sin pisar una existente', () => {
       const release = workflow.slice(workflow.indexOf('\n  release:'));
-      expect(release).toContain('needs: [plan, execute]');
-      expect(release).toContain("needs.execute.result == 'success'");
+      expect(release).toContain('needs: [plan, deploy]');
+      expect(release).toContain("needs.deploy.result == 'success'");
       expect(release).toContain("needs.plan.outputs.noop == 'true'");
       expect(release).toContain('contents: write');
-      expect(release).toContain('gh release view "$tag"');
-      expect(release).toContain('--target "$GITHUB_SHA"');
+      expect(release).toContain('uses: ./.github/workflows/release.yml');
+      const publish = readFileSync(
+        new URL('../../.github/workflows/release.yml', import.meta.url),
+        'utf8',
+      );
+      // La decisión de no pisar una release existente la toma scripts/release.mjs.
+      expect(publish).toContain('node scripts/release.mjs plan');
+      expect(publish).toContain('--target "$GITHUB_SHA"');
+    });
+  });
+
+  describe('canales de distribución en Meta (sesión 10)', () => {
+    it('acepta solo instagram, threads y facebook, sin repetidos y en orden fijo', () => {
+      const config = resolveStackConfig(
+        (key) => (key === 'socialChannels' ? 'facebook,instagram,facebook' : undefined),
+        {},
+      );
+      expect(config.socialChannels).toEqual(['instagram', 'facebook']);
+    });
+
+    it('rechaza X y cualquier canal desconocido: X no se habilita por esta vía', () => {
+      for (const raw of ['x', 'instagram,x', 'tiktok', 'Instagram']) {
+        expect(() =>
+          resolveStackConfig((key) => (key === 'socialChannels' ? raw : undefined), {}),
+        ).toThrow(/social channel/);
+      }
+    });
+
+    it('vacío o ausente es ningún canal', () => {
+      expect(resolveStackConfig(() => undefined, {}).socialChannels).toEqual([]);
+      expect(
+        resolveStackConfig((key) => (key === 'socialChannels' ? ' ' : undefined), {})
+          .socialChannels,
+      ).toEqual([]);
     });
   });
 });

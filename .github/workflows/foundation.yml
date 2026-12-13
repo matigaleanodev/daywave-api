@@ -4,6 +4,39 @@ name: foundation
 # `foundation`, que exige revisores. Requiere los prerrequisitos de administración (ver DEPLOYMENT.md).
 on:
   workflow_dispatch:
+    inputs:
+      stage:
+        description: Etapa de la fundación
+        type: choice
+        required: true
+        default: plan
+        options:
+          [
+            backup-iam,
+            prepare-iam,
+            plan,
+            apply,
+            finalize-iam,
+            check-social,
+            publish-social,
+            reconcile-social,
+          ]
+      change_set:
+        description: ARN generado por plan (solo apply)
+        type: string
+      channel:
+        description: Canal explícito para publish-social o reconcile-social
+        type: choice
+        options: [none, instagram, facebook, threads]
+        default: none
+      preview_id:
+        description: ID de la prueba en DISTPRE, sin prefijo pre_
+        type: string
+      preview_format:
+        description: Formato de la muestra aprobada
+        type: choice
+        options: [none, daily, extra]
+        default: none
 
 permissions: {}
 
@@ -13,7 +46,7 @@ concurrency:
 
 jobs:
   foundation:
-    if: github.repository == 'matigaleanodev/365-tracks-api' && github.ref == 'refs/heads/main'
+    if: github.repository == 'matigaleanodev/daywave-api' && github.ref == 'refs/heads/main' && (inputs.stage == 'plan' || inputs.stage == 'apply')
     runs-on: ubuntu-24.04
     environment: foundation
     timeout-minutes: 15
@@ -45,7 +78,10 @@ jobs:
           aws-region: us-east-1
           allowed-account-ids: '650387442642'
           role-session-name: tracks365-foundation-${{ github.run_id }}
-      - name: Preparar y ejecutar el change set
+      - name: Preparar o aplicar el change set
+        env:
+          STAGE: ${{ inputs.stage }}
+          INPUT_CHANGE_SET: ${{ inputs.change_set }}
         run: |
           set -euo pipefail
           identity=$(aws sts get-caller-identity --output json)
@@ -54,33 +90,177 @@ jobs:
 
           if aws cloudformation describe-stacks --stack-name "$STACK" > prior.json 2> prior-error.txt; then
             status=$(jq -r '.Stacks[0].StackStatus' prior.json)
-            case "$status" in CREATE_COMPLETE|UPDATE_COMPLETE|UPDATE_ROLLBACK_COMPLETE) ;; *) echo "Estado $status: revisar."; exit 1 ;; esac
-            kind=UPDATE
+            case "$status" in CREATE_COMPLETE|UPDATE_COMPLETE|UPDATE_ROLLBACK_COMPLETE|REVIEW_IN_PROGRESS) ;; *) echo "Estado $status: revisar."; exit 1 ;; esac
+            if [[ "$status" == REVIEW_IN_PROGRESS ]]; then kind=CREATE; else kind=UPDATE; fi
           else
             grep -q "Stack with id $STACK does not exist" prior-error.txt || { cat prior-error.txt; exit 1; }
             kind=CREATE
           fi
 
-          change_set="${STACK}-${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          aws cloudformation create-change-set --stack-name "$STACK" --change-set-name "$change_set" \
-            --change-set-type "$kind" --template-body file://cdk.foundation.out/Tracks365Foundation.template.json \
-            --role-arn "arn:aws:iam::$ACCOUNT:role/tracks365-foundation-cloudformation" \
-            --capabilities CAPABILITY_NAMED_IAM > created.json
-          stack_arn=$(jq -r .StackId created.json)
-          changeset_arn=$(jq -r .Id created.json)
-          aws cloudformation wait change-set-create-complete --stack-name "$stack_arn" --change-set-name "$changeset_arn"
-          aws cloudformation describe-change-set --stack-name "$stack_arn" --change-set-name "$changeset_arn" > change-set.json
+          if [[ "$STAGE" == plan ]]; then
+            change_set="${STACK}-${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            aws cloudformation create-change-set --stack-name "$STACK" --change-set-name "$change_set" \
+              --change-set-type "$kind" --template-body file://cdk.foundation.out/Tracks365Foundation.template.json \
+              --role-arn "arn:aws:iam::$ACCOUNT:role/tracks365-foundation-cloudformation" \
+              --capabilities CAPABILITY_NAMED_IAM > created.json
+            changeset_arn=$(jq -er '.Id' created.json)
+            aws cloudformation wait change-set-create-complete --stack-name "$STACK" --change-set-name "$changeset_arn"
+          else
+            changeset_arn="$INPUT_CHANGE_SET"
+            [[ "$changeset_arn" =~ ^arn:aws:cloudformation:us-east-1:650387442642:changeSet/tracks365-foundation-${GITHUB_SHA}-[0-9]+-[0-9]+/[a-f0-9-]+$ ]]
+          fi
+
+          aws cloudformation describe-change-set --stack-name "$STACK" --change-set-name "$changeset_arn" > change-set.json
+          jq -e --arg stack "$STACK" '.StackName == $stack and .NextToken == null' change-set.json > /dev/null
+          stack_arn=$(jq -er .StackId change-set.json)
+          change_set=$(jq -er .ChangeSetName change-set.json)
+          # Comprueba que se ejecuta exactamente la plantilla sintetizada y revisada.
+          aws cloudformation get-template --stack-name "$stack_arn" --change-set-name "$changeset_arn" \
+            --query TemplateBody --output json > planned.json
+          jq -cS 'if type == "string" then fromjson else . end' planned.json > planned-canonical.json
+          jq -cS . cdk.foundation.out/Tracks365Foundation.template.json > intended-canonical.json
+          cmp planned-canonical.json intended-canonical.json
 
           # Guardas: solo roles IAM y el bucket de assets; nunca reemplazos ni eliminaciones.
           jq -e '.Status == "CREATE_COMPLETE" and .ExecutionStatus == "AVAILABLE" and (.Changes | length > 0)' change-set.json
-          jq -e 'all(.Changes[].ResourceChange; (.ResourceType | IN("AWS::IAM::Role","AWS::S3::Bucket","AWS::S3::BucketPolicy")) and .Action != "Remove" and (.Replacement // "False") == "False")' change-set.json
+          jq -e 'all(.Changes[].ResourceChange; (.ResourceType | IN("AWS::IAM::Role","AWS::S3::Bucket","AWS::S3::BucketPolicy")) and (.Action | IN("Add","Modify")) and (.Replacement // "False") == "False")' change-set.json
           {
             echo "### Change set \`$change_set\`"
             jq -r '.Changes[].ResourceChange | "- \(.Action) \(.LogicalResourceId) (\(.ResourceType))"' change-set.json
           } >> "$GITHUB_STEP_SUMMARY"
 
+          if [[ "$STAGE" == plan ]]; then
+            printf '\nARN para apply: `%s`\n' "$changeset_arn" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           aws cloudformation execute-change-set --stack-name "$stack_arn" --change-set-name "$changeset_arn" \
             --client-request-token "github-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           if [[ "$kind" == CREATE ]]; then waiter=stack-create-complete; else waiter=stack-update-complete; fi
           aws cloudformation wait "$waiter" --stack-name "$stack_arn"
           aws cloudformation describe-stacks --stack-name "$stack_arn" --query 'Stacks[0].StackStatus' --output text
+
+  migration-iam:
+    if: github.repository == 'matigaleanodev/daywave-api' && github.ref == 'refs/heads/main' && (inputs.stage == 'backup-iam' || inputs.stage == 'prepare-iam' || inputs.stage == 'finalize-iam')
+    runs-on: ubuntu-24.04
+    environment: foundation
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      FOUNDATION_IAM_ROLE_ARN: ${{ vars.FOUNDATION_IAM_ROLE_ARN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Validar el código de migración
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test -- test/infra/delivery.test.ts test/infra/social.test.ts
+          npm run synth:foundation
+      - name: Verificar el rol delegado
+        run: test -n "$FOUNDATION_IAM_ROLE_ARN"
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ env.FOUNDATION_IAM_ROLE_ARN }}
+          aws-region: us-east-1
+          allowed-account-ids: '650387442642'
+          role-session-name: tracks365-iam-${{ github.run_id }}
+      - name: Ejecutar la etapa IAM aprobada
+        env:
+          STAGE: ${{ inputs.stage }}
+        run: |
+          case "$STAGE" in
+            backup-iam) bash scripts/migrate-boundaries.sh backup ;;
+            prepare-iam) bash scripts/migrate-boundaries.sh prepare ;;
+            finalize-iam) bash scripts/migrate-boundaries.sh finalize ;;
+            *) exit 2 ;;
+          esac
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: daywave-iam-before-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/daywave-iam-before/
+          if-no-files-found: ignore
+
+  social-operator:
+    if: github.repository == 'matigaleanodev/daywave-api' && github.ref == 'refs/heads/main' && (inputs.stage == 'check-social' || inputs.stage == 'publish-social' || inputs.stage == 'reconcile-social')
+    runs-on: ubuntu-24.04
+    environment: foundation
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        if: inputs.stage == 'check-social'
+        with:
+          role-to-assume: arn:aws:iam::650387442642:role/tracks365-social-operator
+          aws-region: us-east-1
+          allowed-account-ids: '650387442642'
+          role-session-name: tracks365-social-check-${{ github.run_id }}
+          inline-session-policy: >-
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ssm:GetParameter","ssm:GetParameters"],"Resource":"arn:aws:ssm:us-east-1:650387442642:parameter/tracks365/*"}]}
+      - name: Comprobar las tres cuentas sin publicar
+        if: inputs.stage == 'check-social'
+        run: |
+          set -euo pipefail
+          status=0
+          for channel in instagram facebook threads; do
+            node scripts/social.ts check --channel "$channel" > "$RUNNER_TEMP/social-check.json" || status=1
+            if [[ -s "$RUNNER_TEMP/social-check.json" ]]; then
+              jq '[.[] | {channel,ok,error,missingScopes,expiresAt,tokenExpiresAt,appMatches}]' \
+                "$RUNNER_TEMP/social-check.json" | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          exit "$status"
+
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        if: inputs.stage == 'publish-social' || inputs.stage == 'reconcile-social'
+        with:
+          role-to-assume: arn:aws:iam::650387442642:role/tracks365-social-operator
+          aws-region: us-east-1
+          allowed-account-ids: '650387442642'
+          role-session-name: tracks365-social-preview-${{ github.run_id }}
+      - name: Operar una prueba aprobada en DISTPRE
+        if: inputs.stage == 'publish-social' || inputs.stage == 'reconcile-social'
+        env:
+          STAGE: ${{ inputs.stage }}
+          CHANNEL: ${{ inputs.channel }}
+          PREVIEW_ID: ${{ inputs.preview_id }}
+          PREVIEW_FORMAT: ${{ inputs.preview_format }}
+          SAMPLE_JSON: ${{ secrets.SOCIAL_PREVIEW_SAMPLE_JSON }}
+          TRACKS_TABLE_NAME: tracks365-tracks
+          SSM_PARAMETER_PREFIX: /tracks365
+          SOCIAL_BUCKET: tracks365-social-650387442642-us-east-1
+        run: |
+          set -euo pipefail
+          [[ "$CHANNEL" == instagram || "$CHANNEL" == facebook || "$CHANNEL" == threads ]]
+          [[ "$PREVIEW_ID" =~ ^[a-z][a-z0-9-]{2,39}$ ]]
+          if [[ "$STAGE" == publish-social ]]; then
+            [[ "$PREVIEW_FORMAT" == daily || "$PREVIEW_FORMAT" == extra ]]
+            test -n "$SAMPLE_JSON"
+            umask 077
+            sample=$(mktemp)
+            trap 'rm -f -- "$sample"' EXIT
+            printf '%s' "$SAMPLE_JSON" > "$sample"
+            node scripts/social.ts prelaunch publish --id "$PREVIEW_ID" --format "$PREVIEW_FORMAT" \
+              --sample "$sample" --write --channel "$CHANNEL" > "$RUNNER_TEMP/social-result.json"
+            jq -e 'length == 1 and all(.[]; .status == "POSTED" and (.postId | type == "string"))' "$RUNNER_TEMP/social-result.json" >/dev/null
+          else
+            node scripts/social.ts prelaunch reconcile --id "$PREVIEW_ID" --channel "$CHANNEL" > "$RUNNER_TEMP/social-result.json"
+            jq -e 'length == 1 and all(.[]; .status == "POSTED" and .verified == true)' "$RUNNER_TEMP/social-result.json" >/dev/null
+          fi
+          jq '[.[] | {channel,status,postId,verified}]' "$RUNNER_TEMP/social-result.json" >> "$GITHUB_STEP_SUMMARY"
