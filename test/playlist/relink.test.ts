@@ -108,6 +108,39 @@ describe('corrección de enlaces en la playlist', () => {
     });
   });
 
+  it('no quita un ID que sigue siendo el enlace de una fecha todavía no elegible', async () => {
+    const ctx = setup(base);
+    await syncPlaylists(ctx.deps);
+    // El ID viejo del 2 pasa a ser el enlace del 10, que todavía no terminó en todas las zonas.
+    const report = await syncPlaylists(ctx.withTracks([...relinked, day('2027-01-10', 2)]));
+    expect(ctx.spies.removeTracks).not.toHaveBeenCalled();
+    expect(ctx.lists.get(PL)).toContain(spotifyId(2));
+    expect(report.years[0]).toMatchObject({ relinked: [], keptPrevious: [] });
+  });
+
+  it('si alguien agrega el mismo ID mientras se escribe, no se quita ninguna copia', async () => {
+    const ctx = setup(base);
+    await syncPlaylists(ctx.deps);
+    const add = ctx.spies.addTracks.getMockImplementation()!;
+    ctx.spies.addTracks.mockImplementationOnce((id, ids, position, guard) => {
+      const result = add(id, ids, position, guard);
+      // Una incorporación manual del mismo ID entre la lectura inicial y el borrado.
+      ctx.lists.set(id, [...(ctx.lists.get(id) ?? []), spotifyId(2)]);
+      return result;
+    });
+
+    const report = await syncPlaylists(ctx.withTracks(relinked));
+
+    expect(ctx.spies.removeTracks).not.toHaveBeenCalled();
+    expect(ctx.lists.get(PL)?.filter((item) => item === spotifyId(2))).toHaveLength(2);
+    expect(report.years[0]).toMatchObject({
+      keptPrevious: [{ date: '2027-01-02', reason: 'duplicated' }],
+    });
+    expect((await ctx.entry('2027-01-02'))?.leftovers).toEqual([
+      { spotifyTrackId: spotifyId(2), origin: 'added' },
+    ]);
+  });
+
   it('después de corregir, una segunda ejecución no escribe nada', async () => {
     const ctx = setup(base);
     await syncPlaylists(ctx.deps);
