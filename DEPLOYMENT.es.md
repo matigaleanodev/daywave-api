@@ -212,7 +212,7 @@ La API protegida (salida `AdminApiUrl`) solo acepta pedidos SigV4 de principales
 }
 ```
 
-Asignar ese permiso al rol de operador, acotado a los métodos y rutas que necesita. La Lambda registra el ARN autenticado en el historial. Su propio rol lee la configuración, los avisos y los registros de cierre, y escribe las particiones editoriales que usan las rutas. Las bajas se limitan a `TRACK` y `CLAIM`.
+Asignar ese permiso al rol de operador, acotado a los métodos y rutas que necesita. La Lambda registra el ARN autenticado en el historial. Su propio rol lee la configuración, los avisos y los registros de cierre, y escribe las particiones editoriales que usan las rutas. Las bajas se limitan a `TRACK` y `CLAIM`. Las ediciones extraordinarias (`EXTRA`) solo las crea este rol; la Lambda pública las lee y el tick editorial las consulta sin poder escribirlas.
 
 Ejemplo de consulta: `AWS_PROFILE=PERFIL_OPERADOR ADMIN_API_URL=<AdminApiUrl> node scripts/editorial.ts alerts --json`.
 
