@@ -21,6 +21,7 @@ import {
   type ScheduledXPost,
   type XSchedule,
 } from './x-schedule.ts';
+import { availabilityReport, BANK_CLI_USAGE, runBankCommand } from './bank-cli.ts';
 
 export const EDITORIAL_USAGE = `Uso: node scripts/editorial.ts <orden>
   propose --work=W [--recording=R] [--notes-es=T] [--notes-en=T] [--rationale=T] [--date-bound=F]
@@ -43,6 +44,7 @@ export const EDITORIAL_USAGE = `Uso: node scripts/editorial.ts <orden>
   x-next [--from=F] [--count=10]   (desde mañana en Buenos Aires; no publica nada)
   rollback --file=programacion.json [--run=R] --reason=M
 ${ALERTS_USAGE}
+${BANK_CLI_USAGE}
 Opciones: --write  --reason=M  --request-id=ID  --expected-revision=N  --json
 Destino: --local [--dir=.tmp/catalog] | --dynamodb-endpoint=http://127.0.0.1:8000 | AWS_PROFILE
 Sin --write no se guarda nada (dry-run).`;
@@ -264,6 +266,8 @@ export async function runEditorialCli(
           }),
           await xProtection(backend),
         ),
+      bank: () => runBankCommand({ ...backend, ...(now && { now }) }, [first, second], command),
+      availability: () => availabilityReport({ ...backend, ...(now && { now }) }),
       history: () =>
         service.history({
           ...(values.date !== undefined && { date: values.date }),
