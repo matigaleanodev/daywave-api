@@ -5,7 +5,33 @@ import {
   QueryCommand,
   type DynamoDBDocumentClient,
 } from '@aws-sdk/lib-dynamodb';
-import type { PlaylistRecord, PlaylistStateRepository, SyncedEntry } from './state.ts';
+import type {
+  PlaylistRecord,
+  PlaylistStateRepository,
+  SyncedEntry,
+  SyncedLeftover,
+  SyncedOrigin,
+} from './state.ts';
+
+const isOrigin = (value: unknown): value is SyncedOrigin =>
+  value === 'added' || value === 'adopted';
+
+/** Un registro ilegible no se adivina: sin origen confiable, nunca se quita solo. */
+function readLeftovers(items: unknown[]): SyncedLeftover[] {
+  return items.map((item) => {
+    const record = (typeof item === 'object' && item !== null ? item : {}) as Record<
+      string,
+      unknown
+    >;
+    if (typeof record.spotifyTrackId !== 'string') {
+      throw new Error('Malformed playlist leftover record');
+    }
+    return {
+      spotifyTrackId: record.spotifyTrackId,
+      ...(isOrigin(record.origin) && { origin: record.origin }),
+    };
+  });
+}
 
 /**
  * Misma tabla que las canciones, con otras particiones (`PLAYLIST` y `PLAYLIST#<año>`). Las
@@ -76,6 +102,9 @@ export class DynamoPlaylistState implements PlaylistStateRepository {
       date: item.date as string,
       spotifyTrackId: item.spotifyTrackId as string,
       syncedAt: item.syncedAt as string,
+      ...(isOrigin(item.origin) && { origin: item.origin }),
+      ...(Array.isArray(item.leftovers) &&
+        item.leftovers.length > 0 && { leftovers: readLeftovers(item.leftovers) }),
     }));
   }
 

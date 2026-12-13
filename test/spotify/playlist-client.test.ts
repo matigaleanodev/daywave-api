@@ -287,4 +287,91 @@ describe('createSpotifyPlaylistClient', () => {
     await expect(client.addTracks('../x', [spotifyId(1)])).rejects.toThrow(/invalid playlist id/);
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  describe('removeTracks', () => {
+    it('quita por URI con DELETE /items, en bloques de 100', async () => {
+      const { client, fetchMock } = setup(() => json({ snapshot_id: 's' }));
+      const ids = Array.from({ length: 120 }, (_, i) => spotifyId(i));
+      await client.removeTracks(PLAYLIST_ID, ids);
+
+      const writes = calls(fetchMock);
+      expect(writes.map((w) => [w.method, w.url.pathname])).toEqual([
+        ['DELETE', `/v1/playlists/${PLAYLIST_ID}/items`],
+        ['DELETE', `/v1/playlists/${PLAYLIST_ID}/items`],
+      ]);
+      const first = JSON.parse(writes[0]?.body ?? '{}') as { items: { uri: string }[] };
+      const second = JSON.parse(writes[1]?.body ?? '{}') as { items: { uri: string }[] };
+      expect(first.items).toHaveLength(100);
+      expect(first.items[0]).toEqual({ uri: `spotify:track:${spotifyId(0)}` });
+      expect(second.items).toHaveLength(20);
+    });
+
+    it('un 5xx, timeout o corte de red es ambiguo y no se reintenta', async () => {
+      const failing = setup(() => json({}, 503));
+      await expect(failing.client.removeTracks(PLAYLIST_ID, [spotifyId(1)])).rejects.toBeInstanceOf(
+        AmbiguousSpotifyWriteError,
+      );
+      expect(failing.fetchMock).toHaveBeenCalledTimes(1);
+      const timeout = Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+      const slow = setup(() => timeout);
+      await expect(slow.client.removeTracks(PLAYLIST_ID, [spotifyId(1)])).rejects.toBeInstanceOf(
+        AmbiguousSpotifyWriteError,
+      );
+      expect(slow.fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('respeta Retry-After ante un 429 y vuelve a pasar por el guard antes del reintento', async () => {
+      let attempts = 0;
+      const sleep = vi.fn(() => Promise.resolve());
+      const fetchMock = vi.fn(() => {
+        attempts += 1;
+        return Promise.resolve(
+          attempts === 1
+            ? new Response('{}', { status: 429, headers: { 'retry-after': '0' } })
+            : json({ snapshot_id: 's' }),
+        );
+      });
+      const client = createSpotifyPlaylistClient({
+        tokens: { getAccessToken: () => Promise.resolve('owner-token') },
+        policy,
+        http: { fetch: fetchMock as unknown as typeof fetch, sleep },
+      });
+      const guard = vi.fn();
+      await client.removeTracks(PLAYLIST_ID, [spotifyId(1)], guard);
+      expect(attempts).toBe(2);
+      // Antes del primer envío y antes de reintentar (con el tiempo de espera ya conocido).
+      expect(guard.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(guard).toHaveBeenLastCalledWith(0);
+    });
+
+    it('un Retry-After mayor al máximo corta sin reenviar', async () => {
+      const { client, fetchMock } = setup(
+        () => new Response('{}', { status: 429, headers: { 'retry-after': '3600' } }),
+      );
+      await expect(client.removeTracks(PLAYLIST_ID, [spotifyId(1)])).rejects.toMatchObject({
+        kind: 'rate-limited',
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('si el guard lanza no se envía nada', async () => {
+      const { client, fetchMock } = setup(() => json({ snapshot_id: 's' }));
+      const stop = new Error('budget');
+      await expect(
+        client.removeTracks(PLAYLIST_ID, [spotifyId(1)], () => {
+          throw stop;
+        }),
+      ).rejects.toBe(stop);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('rechaza IDs inválidos antes de llamar', async () => {
+      const { client, fetchMock } = setup(() => json({}));
+      await expect(client.removeTracks('../x', [spotifyId(1)])).rejects.toThrow(
+        /invalid playlist id/,
+      );
+      await expect(client.removeTracks(PLAYLIST_ID, ['../x'])).rejects.toThrow(/invalid track id/);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
 });

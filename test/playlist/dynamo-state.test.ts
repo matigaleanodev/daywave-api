@@ -86,6 +86,57 @@ describe('DynamoPlaylistState', () => {
     ]);
   });
 
+  it('conserva el origen y los restos pendientes de cada fecha', async () => {
+    const { state } = setup((command) => ({
+      Items: !(command instanceof QueryCommand)
+        ? []
+        : [
+            {
+              pk: 'PLAYLIST#2027',
+              date: '2027-01-02',
+              spotifyTrackId: 'nuevo',
+              syncedAt: 's',
+              origin: 'added',
+              leftovers: [{ spotifyTrackId: 'viejo', origin: 'adopted' }],
+            },
+            { pk: 'PLAYLIST#2027', date: '2027-01-01', spotifyTrackId: 't', syncedAt: 's' },
+            {
+              pk: 'PLAYLIST#2027',
+              date: '2027-01-03',
+              spotifyTrackId: 'u',
+              syncedAt: 's',
+              origin: 'x',
+            },
+          ],
+    }));
+    await expect(state.listSynced(2027)).resolves.toEqual([
+      {
+        date: '2027-01-02',
+        spotifyTrackId: 'nuevo',
+        syncedAt: 's',
+        origin: 'added',
+        leftovers: [{ spotifyTrackId: 'viejo', origin: 'adopted' }],
+      },
+      { date: '2027-01-01', spotifyTrackId: 't', syncedAt: 's' },
+      { date: '2027-01-03', spotifyTrackId: 'u', syncedAt: 's' },
+    ]);
+  });
+
+  it('un resto mal formado es un error, no un dato a ignorar', async () => {
+    const { state } = setup(() => ({
+      Items: [
+        {
+          pk: 'PLAYLIST#2027',
+          date: '2027-01-02',
+          spotifyTrackId: 'nuevo',
+          syncedAt: 's',
+          leftovers: [{ spotifyTrackId: 3 }],
+        },
+      ],
+    }));
+    await expect(state.listSynced(2027)).rejects.toThrow(/Malformed playlist leftover/);
+  });
+
   it('el candado es un Put condicional en su propia partición, con vencimiento', async () => {
     const { state, send } = setup();
     expect(await state.acquireLock(2027, 'yo', 1000, 300_000)).toBe(true);

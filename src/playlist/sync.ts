@@ -17,7 +17,12 @@ import {
   playlistName,
   playlistYear,
 } from './eligibility.ts';
-import type { PlaylistStateRepository, SyncedEntry } from './state.ts';
+import type {
+  PlaylistStateRepository,
+  SyncedEntry,
+  SyncedLeftover,
+  SyncedOrigin,
+} from './state.ts';
 
 export interface SyncDependencies {
   /** Solo lectura. */
@@ -48,6 +53,22 @@ export interface YearSyncReport {
   adopted: IsoDate[];
   /** Canciones de la playlist que no son del catálogo elegible: nunca se tocan, solo se cuentan. */
   external: number;
+  /** Fechas cuyo ID anterior, agregado por Daywave, se quitó (o se quitaría en dry-run). */
+  relinked: IsoDate[];
+  /** IDs anteriores que siguen en la playlist porque no es seguro quitarlos: revisión manual. */
+  keptPrevious: KeptPrevious[];
+}
+
+/**
+ * Por qué un ID anterior no se quitó solo: `unknown-origin` (registro previo al campo `origin`),
+ * `adopted` (ya estaba al registrarlo: pudo ponerlo una persona) o `duplicated` (aparece más de
+ * una vez y la API quitaría también la copia ajena).
+ */
+export type KeptReason = 'unknown-origin' | 'adopted' | 'duplicated';
+
+export interface KeptPrevious {
+  date: IsoDate;
+  reason: KeptReason;
 }
 
 export interface SyncReport {
@@ -154,6 +175,88 @@ function planInsertions(
   return ops;
 }
 
+interface RelinkPlan {
+  /** IDs anteriores que agregó Daywave y se pueden quitar sin tocar nada ajeno. */
+  remove: string[];
+  relinked: IsoDate[];
+  kept: KeptPrevious[];
+  /** Lo que queda pendiente por fecha: se guarda para seguir informándolo. */
+  leftovers: Map<IsoDate, SyncedLeftover[]>;
+}
+
+/**
+ * Cuando cambia el enlace de una fecha ya registrada, decide qué hacer con el ID anterior que
+ * sigue en la playlist. Solo se quita si lo agregó Daywave (`origin: 'added'`), aparece una sola
+ * vez y no es el enlace vigente de otra fecha. Si no se puede distinguir de una incorporación
+ * manual, no se quita: queda como pendiente y se informa en cada ejecución hasta que alguien lo
+ * quite a mano. Un ID que ya no está no requiere nada.
+ */
+function planRelinks(
+  yearTracks: readonly DailyTrack[],
+  synced: ReadonlyMap<IsoDate, SyncedEntry>,
+  present: readonly (string | null)[],
+): RelinkPlan {
+  const occurrences = new Map<string, number>();
+  for (const id of present) {
+    if (id !== null) occurrences.set(id, (occurrences.get(id) ?? 0) + 1);
+  }
+  const current = new Set(yearTracks.map((track) => track.spotifyTrackId));
+  const plan: RelinkPlan = { remove: [], relinked: [], kept: [], leftovers: new Map() };
+  const removing = new Set<string>();
+
+  for (const track of yearTracks) {
+    const entry = synced.get(track.date);
+    if (!entry) continue;
+    const candidates: SyncedLeftover[] = [];
+    const seen = new Set<string>([track.spotifyTrackId]);
+    const consider = (candidate: SyncedLeftover) => {
+      if (seen.has(candidate.spotifyTrackId)) return;
+      seen.add(candidate.spotifyTrackId);
+      candidates.push(candidate);
+    };
+    consider({
+      spotifyTrackId: entry.spotifyTrackId,
+      ...(entry.origin && { origin: entry.origin }),
+    });
+    for (const leftover of entry.leftovers ?? []) consider(leftover);
+
+    for (const candidate of candidates) {
+      const count = occurrences.get(candidate.spotifyTrackId) ?? 0;
+      // Ya no está, o pasó a ser el enlace vigente de otra fecha: no hay nada que quitar.
+      if (count === 0 || current.has(candidate.spotifyTrackId)) continue;
+      const reason: KeptReason | null =
+        candidate.origin === undefined
+          ? 'unknown-origin'
+          : candidate.origin === 'adopted'
+            ? 'adopted'
+            : count > 1
+              ? 'duplicated'
+              : null;
+      if (reason) {
+        plan.kept.push({ date: track.date, reason });
+        plan.leftovers.set(track.date, [...(plan.leftovers.get(track.date) ?? []), candidate]);
+      } else {
+        if (!removing.has(candidate.spotifyTrackId)) {
+          removing.add(candidate.spotifyTrackId);
+          plan.remove.push(candidate.spotifyTrackId);
+        }
+        if (!plan.relinked.includes(track.date)) plan.relinked.push(track.date);
+      }
+    }
+  }
+  return plan;
+}
+
+function sameLeftovers(a: readonly SyncedLeftover[], b: readonly SyncedLeftover[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every(
+      (item, index) =>
+        item.spotifyTrackId === b[index]?.spotifyTrackId && item.origin === b[index]?.origin,
+    )
+  );
+}
+
 /**
  * Concilia la playlist anual con el catálogo elegible y completo.
  *
@@ -179,6 +282,8 @@ async function reconcileYear(
     added: [],
     adopted: [],
     external: 0,
+    relinked: [],
+    keptPrevious: [],
   };
 
   let record = await state.getPlaylist(year);
@@ -207,9 +312,7 @@ async function reconcileYear(
   const dateOf = new Map(yearTracks.map((track) => [track.spotifyTrackId, track.date]));
   report.external = present.filter((id) => id === null || !dateOf.has(id)).length;
 
-  const synced = new Map(
-    (await state.listSynced(year)).map((entry) => [entry.date, entry.spotifyTrackId]),
-  );
+  const synced = new Map((await state.listSynced(year)).map((entry) => [entry.date, entry]));
   const queued = new Set<string>();
   const missing: DailyTrack[] = [];
   for (const track of yearTracks) {
@@ -221,20 +324,46 @@ async function reconcileYear(
       report.added.push(track.date);
     }
   }
+
+  const relink = planRelinks(yearTracks, synced, present);
+  report.relinked = relink.relinked;
+  report.keptPrevious = relink.kept;
   if (dryRun) return report;
 
   for (const op of planInsertions(present, missing, dateOf)) {
     // El guard corta antes de cada bloque y de cada reintento si falta margen.
     await playlists.addTracks(record.playlistId, op.trackIds, op.position, guard);
   }
+  // Se quita después de agregar: si algo falla en el medio, la fecha nunca queda sin canción y la
+  // próxima ejecución, con el registro todavía en el ID viejo, retoma solo el borrado.
+  if (relink.remove.length > 0) {
+    await playlists.removeTracks(record.playlistId, relink.remove, guard);
+  }
   const syncedAt = now().toISOString();
-  const entries: SyncedEntry[] = yearTracks
-    // También cuando el catálogo cambió el ID de una fecha ya registrada.
-    .filter(
-      (track) =>
-        synced.get(track.date) !== track.spotifyTrackId || queued.has(track.spotifyTrackId),
-    )
-    .map((track) => ({ date: track.date, spotifyTrackId: track.spotifyTrackId, syncedAt }));
+  const entries: SyncedEntry[] = [];
+  for (const track of yearTracks) {
+    const previous = synced.get(track.date);
+    const id = track.spotifyTrackId;
+    // `added` solo con una escritura propia confirmada en esta ejecución.
+    const origin: SyncedOrigin | undefined = queued.has(id)
+      ? 'added'
+      : previous?.spotifyTrackId === id
+        ? previous.origin
+        : 'adopted';
+    const leftovers = relink.leftovers.get(track.date) ?? [];
+    const changed =
+      previous?.spotifyTrackId !== id ||
+      queued.has(id) ||
+      !sameLeftovers(previous.leftovers ?? [], leftovers);
+    if (!changed) continue;
+    entries.push({
+      date: track.date,
+      spotifyTrackId: id,
+      syncedAt,
+      ...(origin && { origin }),
+      ...(leftovers.length > 0 && { leftovers }),
+    });
+  }
   if (entries.length > 0) await state.markSynced(year, entries);
   return report;
 }
@@ -302,7 +431,15 @@ export async function syncPlaylists(
         if (!keepLock) await state.releaseLock(year, owner);
       }
     }
-    if (report && (report.added.length > 0 || report.adopted.length > 0)) years.push(report);
+    if (
+      report &&
+      (report.added.length > 0 ||
+        report.adopted.length > 0 ||
+        report.relinked.length > 0 ||
+        report.keptPrevious.length > 0)
+    ) {
+      years.push(report);
+    }
   }
 
   return { lastEligible, dryRun, years, skippedIncomplete, skippedLocked };

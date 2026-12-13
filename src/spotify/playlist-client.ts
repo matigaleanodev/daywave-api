@@ -79,6 +79,12 @@ export interface SpotifyPlaylistClient {
     position?: number,
     guard?: WriteGuard,
   ): Promise<void>;
+  /**
+   * Quita cada ID de la playlist. La API trabaja por URI y no por posición: quita todas las
+   * apariciones, así que quien llama debe asegurarse de que no haya copias ajenas. Mismo trato
+   * que `addTracks`: sin reintentos ambiguos (`AmbiguousSpotifyWriteError`) y con `guard`.
+   */
+  removeTracks(playlistId: string, trackIds: readonly string[], guard?: WriteGuard): Promise<void>;
 }
 
 export interface SpotifyPlaylistClientOptions {
@@ -92,6 +98,9 @@ const PAGE_SIZE = 50;
 /** Tope de páginas (50 × 40 = 2000 ítems): evita un bucle ante respuestas defectuosas. */
 const MAX_PAGES = 40;
 const MAX_ITEMS_PER_ADD = 100;
+const MAX_ITEMS_PER_REMOVE = 100;
+/** Métodos que escriben: un fallo ambiguo pudo aplicarse igual y no se reintenta a ciegas. */
+const WRITE_METHODS = new Set(['POST', 'DELETE']);
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -210,7 +219,11 @@ export function createSpotifyPlaylistClient({
       );
       return json;
     } catch (error) {
-      if (init.method === 'POST' && error instanceof HttpError && AMBIGUOUS_KINDS.has(error.kind)) {
+      if (
+        WRITE_METHODS.has(init.method ?? 'GET') &&
+        error instanceof HttpError &&
+        AMBIGUOUS_KINDS.has(error.kind)
+      ) {
         throw new AmbiguousSpotifyWriteError(description, error);
       }
       throw error;
@@ -308,6 +321,24 @@ export function createSpotifyPlaylistClient({
         await call('Spotify add playlist items', `/playlists/${playlistId}/items`, {
           method: 'POST',
           body: position === undefined ? { uris } : { uris, position: position + start },
+          policy: writePolicy,
+          ...(guard && { guard }),
+        });
+      }
+    },
+
+    async removeTracks(playlistId, trackIds, guard) {
+      assertPlaylistId(playlistId);
+      for (const id of trackIds) {
+        if (!SPOTIFY_ID_PATTERN.test(id)) throw new SpotifyMetadataError('an invalid track id');
+      }
+      for (let start = 0; start < trackIds.length; start += MAX_ITEMS_PER_REMOVE) {
+        const items = trackIds
+          .slice(start, start + MAX_ITEMS_PER_REMOVE)
+          .map((id) => ({ uri: `spotify:track:${id}` }));
+        await call('Spotify remove playlist items', `/playlists/${playlistId}/items`, {
+          method: 'DELETE',
+          body: { items },
           policy: writePolicy,
           ...(guard && { guard }),
         });
