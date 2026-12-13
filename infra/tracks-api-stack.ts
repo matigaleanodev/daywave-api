@@ -13,6 +13,7 @@ import * as scheduler from 'aws-cdk-lib/aws-scheduler';
 import * as sns from 'aws-cdk-lib/aws-sns';
 import type { Construct } from 'constructs';
 import { ADMIN_ROUTES, adminPath } from '../src/admin/route-table.ts';
+import { PUBLIC_ROUTES } from '../src/api/route-table.ts';
 import type { StackConfig } from './config.ts';
 import {
   ACCOUNT,
@@ -47,14 +48,6 @@ export interface Tracks365ApiStackProps extends StackProps {
   code?: LambdaCode;
 }
 
-/** Deben coincidir con src/api/routes.ts. Las extraordinarias tienen rutas propias (07). */
-const API_ROUTES = [
-  '/api/tracks/today',
-  '/api/tracks/{date}',
-  '/api/tracks',
-  '/api/extras',
-  '/api/extras/{date}/{id}',
-] as const;
 const THROTTLE = { rateLimit: 50, burstLimit: 100 };
 /** La API protegida la usa una sola persona desde la CLI: un tope bajo limita abuso y errores. */
 const ADMIN_THROTTLE = { rateLimit: 2, burstLimit: 5 };
@@ -160,7 +153,8 @@ export class Tracks365ApiStack extends Stack {
       }),
     });
     const integration = new HttpLambdaIntegration('ApiIntegration', apiFunction);
-    for (const path of API_ROUTES) {
+    // Las mismas rutas que el router de la Lambda pública, sin comodines.
+    for (const path of PUBLIC_ROUTES) {
       httpApi.addRoutes({ path, methods: [apigwv2.HttpMethod.GET], integration });
     }
     const stage = new apigwv2.HttpStage(this, 'DefaultStage', {
