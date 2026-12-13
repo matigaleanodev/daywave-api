@@ -137,6 +137,66 @@ describe('DynamoPlaylistState', () => {
     await expect(state.listSynced(2027)).rejects.toThrow(/Malformed playlist leftover/);
   });
 
+  it('una extraordinaria se guarda con clave fecha#id y no pisa a la ordinaria de su fecha', async () => {
+    const { state, send } = setup();
+    await state.markSynced(2027, [
+      { date: '2027-01-02', spotifyTrackId: 'ord', syncedAt: 's' },
+      { date: '2027-01-02', extraId: 'ext_a', spotifyTrackId: 'ext', syncedAt: 's' },
+    ]);
+    const items = send.mock.calls.map(([command]) => (command as PutCommand).input.Item);
+    expect(items).toEqual([
+      { pk: 'PLAYLIST#2027', date: '2027-01-02', spotifyTrackId: 'ord', syncedAt: 's' },
+      {
+        pk: 'PLAYLIST#2027',
+        date: '2027-01-02#ext_a',
+        extraId: 'ext_a',
+        spotifyTrackId: 'ext',
+        syncedAt: 's',
+      },
+    ]);
+  });
+
+  it('lee la extraordinaria con su fecha y su identificador por separado', async () => {
+    const { state } = setup(() => ({
+      Items: [
+        { pk: 'PLAYLIST#2027', date: '2027-01-02', spotifyTrackId: 'ord', syncedAt: 's' },
+        {
+          pk: 'PLAYLIST#2027',
+          date: '2027-01-02#ext_a',
+          extraId: 'ext_a',
+          spotifyTrackId: 'ext',
+          syncedAt: 's',
+          origin: 'added',
+        },
+      ],
+    }));
+    await expect(state.listSynced(2027)).resolves.toEqual([
+      { date: '2027-01-02', spotifyTrackId: 'ord', syncedAt: 's' },
+      {
+        date: '2027-01-02',
+        extraId: 'ext_a',
+        spotifyTrackId: 'ext',
+        syncedAt: 's',
+        origin: 'added',
+      },
+    ]);
+  });
+
+  it('una extraordinaria con clave inconsistente es un error, no un dato a adivinar', async () => {
+    const { state } = setup(() => ({
+      Items: [
+        {
+          pk: 'PLAYLIST#2027',
+          date: '2027-01-02#ext_b',
+          extraId: 'ext_a',
+          spotifyTrackId: 'ext',
+          syncedAt: 's',
+        },
+      ],
+    }));
+    await expect(state.listSynced(2027)).rejects.toThrow(/Malformed playlist extra/);
+  });
+
   it('el candado es un Put condicional en su propia partición, con vencimiento', async () => {
     const { state, send } = setup();
     expect(await state.acquireLock(2027, 'yo', 1000, 300_000)).toBe(true);
