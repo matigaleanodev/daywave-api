@@ -128,7 +128,10 @@ export type EventAction =
   | 'x-noted'
   | 'x-approved'
   | 'close-configured'
-  | 'closed';
+  | 'closed'
+  | 'bank-added'
+  | 'bank-removed'
+  | 'availability-checked';
 
 export interface EditorialEvent {
   id: string;
