@@ -181,6 +181,7 @@ export function editorialRequest(
             kind: values.exception,
             reason: need(values['exception-reason'], '--exception-reason'),
             evidence: values.evidence,
+            ...(values.ephemeris && { ephemerisId: values.ephemeris }),
           },
         }),
       });
