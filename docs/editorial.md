@@ -50,8 +50,31 @@ node scripts/editorial.ts x-next --local [--from=F] [--count=10] [--json]
 - A valid note has 40 to 500 characters, one paragraph, no quotes, hashtags, links, emojis or trailing ellipsis, and is neither the English site note nor a cut of it.
 - The approval covers the text, the catalog data of the post, the site notes and the date: if any of them changes, it becomes stale and the post goes back to pending.
 - `x-next` lists one post per day starting tomorrow in `America/Argentina/Buenos_Aires`, also future dates, without changing what the public API shows. Each post is `approved`, `pending`, `invalid` (note problems or over 280, shown in full with its weight) or `incomplete` (no edition, no note or missing data). It is ready to schedule only if approved and its edition can be projected; otherwise it says what is missing (for example `sin-enlace-de-spotify`).
-- Protected and provisional dates are not told apart yet: that comes with the weekly close.
+- Each post says whether its date is `visible`, `protected` (closed week) or `provisional`.
 - `load --x-notes=notes.json` loads `{ "notes": { "YYYY-MM-DD": { "text": "...", "approved": false } } }` as a separate step that never blocks the date. It does not overwrite a different note already stored and only approves what the file marks as `approved`, on a note that was never approved: a stale approval is reported for Mati to review and approve by hand, never renewed from the file.
+
+## Weekly operation
+
+An hourly tick (`src/editorial/tick.ts`, Lambda `tracks365-api-editorial`) runs five steps in a fixed order: close, revalidate, availability, contingency and bank. It writes nothing while `CONFIG/editorial-model` is missing (initial load not done) or while `tick enable` has not been run; a lock prevents two ticks at once, and a step that fails raises a critical alert while the others go on. Steps that depend on a failed or skipped step are skipped too.
+
+```bash
+node scripts/editorial.ts tick status
+node scripts/editorial.ts tick enable --reason=M --write     # also needs the Scheduler enabled
+node scripts/editorial.ts alerts [--status=open|resolved|all]
+node scripts/editorial.ts bank [show] | bank set <e1,e2,...> --reason=M --write | bank refresh
+node scripts/editorial.ts availability                         # read-only, does not call Spotify
+```
+
+- **Weekly close.** By default on Saturday at 20:00 `America/Argentina/Buenos_Aires` (stored in `CONFIG/editorial`); it protects the next Monday to Sunday and is recorded once. A schedule that would close after the Monday becomes visible somewhere (Sunday 10:00 UTC, with a two-hour margin) is rejected. Changing it never removes protection already given.
+- **Revalidation.** Each tick reviews the next 30 dates with the same rules as an assignment and keeps one alert per problem: gaps, compromised pinned dates and reviews that are due. It never reschedules.
+- **Contingency.** Only on protected dates not yet visible: the scheduled edition if still valid, then the bank in order, then an approved catalog entry (greatest artist separation, oldest approval, id), otherwise nothing is published and an alert is raised. It never approves anything, never touches pinned or visible dates and never replaces an edition pending review or with missing pieces. An `unknown` availability never replaces anything.
+- **Reserve bank.** Up to seven approved, undated, eligible entries in `BANK/current`; their order is the priority. The tick removes what stopped being eligible and refills from the oldest approvals; `bank set` (Mati only) fixes the order.
+- **Spotify availability.** Assigned dates are checked 72 and 24 hours before they become visible in UTC+14. `unavailable` needs two negatives at least one hour apart; timeouts and server errors are inconclusive, and a 429 sets a shared block that is never shortened. It is only valid for the track it was checked on.
+- **Alerts.** `ALERT/<key>` items with levels `operational`, `decision` and `critical`, deduplicated while open, and one email per tick to the `tracks365-editorial-alerts` topic. They carry dates, ids and codes, never titles or artists.
+
+## Protected admin API
+
+A separate HTTP API (`365-tracks-admin-api`) exposes the same use cases under `/api/admin/...`, with IAM (SigV4) authorization on every route, no CORS and low throttling. Writes take `requestId` (repeating it returns the stored result), `dryRun` and the expected version of each use case (`expectedRevision`, `expectedXRevision`, `expectedEntryId`); `reason` is required to reject and to veto. Errors use `{ error: { code, message, requestId } }`. Until the initial load exists it only accepts reads and `dryRun` (409 `EDITORIAL_MODEL_INACTIVE`). `GET /api/admin/x/next` lists the next ten X posts with the protection of each date.
 
 ## Operational limits
 

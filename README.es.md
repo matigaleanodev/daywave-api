@@ -18,12 +18,15 @@ Backend serverless de **365 Tracks**: una app pública que publica una canción 
 Cliente ──► API Gateway (HTTP API) ──► Lambda api ──► DynamoDB
 EventBridge Scheduler ──► Lambda generate-daily-track ──► DynamoDB
 EventBridge Scheduler ──► Lambda sync-playlist ──► playlist de Spotify
+Operador (SigV4) ──► API HTTP admin (IAM) ──► Lambda admin ──► DynamoDB
+EventBridge Scheduler ──► Lambda editorial (tick por hora) ──► DynamoDB, avisos SNS
 ```
 
 - `src/api`: handler HTTP, contratos, errores y paginación.
 - `src/tracks`: entidad `DailyTrack`, repositorio y preparación de canciones.
 - `src/music-selection`, `src/spotify`, `src/playlist`: selección de canciones, integración con Spotify y playlist anual.
 - `src/catalog`, `src/links`: [catálogo musical canónico](docs/catalog.es.md) y referencias de reproducción (CLI local).
+- `src/editorial`, `src/admin`: [modelo editorial](docs/editorial.es.md), operación semanal y API protegida.
 - `src/config`: acceso a Parameter Store. `src/jobs`: handlers programados.
 - `infra`: stack CDK `Tracks365ApiStack`.
 
@@ -31,7 +34,7 @@ Una fecha se vuelve pública a las 00:00 de la zona solicitada (`timezone`, IANA
 
 ## API
 
-API pública, de solo lectura y sin autenticación. Rutas explícitas, sin comodines.
+API pública, de solo lectura y sin autenticación. Rutas explícitas, sin comodines. La operación editorial usa una API aparte con autorización IAM ([modelo editorial](docs/editorial.es.md#api-protegida)).
 
 | Método | Ruta                | Descripción                                 |
 | ------ | ------------------- | ------------------------------------------- |
