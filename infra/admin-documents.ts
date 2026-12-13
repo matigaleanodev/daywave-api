@@ -1,5 +1,6 @@
 import {
   ceilingPolicy,
+  BOUNDARY_GROUPS,
   BOUNDARY_NAMES,
   foundationCloudformationPolicy,
   foundationPipelinePolicy,
@@ -10,8 +11,12 @@ import {
 /** Documentos IAM que debe crear una persona con permisos de administración (prerrequisitos). */
 export function adminDocuments(): Record<string, unknown> {
   return {
-    [`${BOUNDARY_NAMES.runtime}.policy.json`]: ceilingPolicy('runtime'),
-    [`${BOUNDARY_NAMES.delivery}.policy.json`]: ceilingPolicy('delivery'),
+    ...Object.fromEntries(
+      BOUNDARY_GROUPS.map((group) => [
+        `${BOUNDARY_NAMES[group]}.policy.json`,
+        ceilingPolicy(group),
+      ]),
+    ),
     [`${PREFIX}foundation.policy.json`]: foundationPipelinePolicy(),
     [`${PREFIX}foundation.trust.json`]: foundationTrust('foundation'),
     [`${PREFIX}foundation-cloudformation.policy.json`]: foundationCloudformationPolicy(),

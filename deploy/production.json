@@ -3,5 +3,7 @@
   "scheduleEnabled": false,
   "playlistScheduleEnabled": false,
   "xPostScheduleEnabled": false,
-  "editorialScheduleEnabled": false
+  "editorialScheduleEnabled": false,
+  "socialScheduleEnabled": false,
+  "socialChannels": []
 }

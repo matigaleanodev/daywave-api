@@ -25,6 +25,8 @@
     "admin:policies": "node scripts/generate-admin-policies.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "3.1175.0",
+    "@aws-sdk/s3-request-presigner": "3.1175.0",
     "@middy/core": "7.9.2",
     "@middy/http-router": "7.9.2",
     "@resvg/resvg-wasm": "2.6.2",

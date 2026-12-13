@@ -106,7 +106,8 @@
         "arn:aws:lambda:us-east-1:650387442642:function:tracks365-api-generate",
         "arn:aws:lambda:us-east-1:650387442642:function:tracks365-api-playlist",
         "arn:aws:lambda:us-east-1:650387442642:function:tracks365-api-xpost",
-        "arn:aws:lambda:us-east-1:650387442642:function:tracks365-api-editorial"
+        "arn:aws:lambda:us-east-1:650387442642:function:tracks365-api-editorial",
+        "arn:aws:lambda:us-east-1:650387442642:function:tracks365-api-social"
       ]
     },
     {

@@ -16,6 +16,7 @@ import {
   PREFIX,
   REGION,
   roleBoundary,
+  SOCIAL_BUCKET,
   roleTrust,
   rolePolicies,
   ROLE_NAMES,
@@ -75,6 +76,47 @@ export class FoundationStack extends Stack {
       ]),
     });
 
+    // Imágenes propias de Daywave para Meta (sesión 10). Privado: Meta las descarga con una URL
+    // prefirmada de corta duración que genera la Lambda social. Se regeneran: vida de 30 días.
+    const socialBucket = new CfnBucket(this, 'SocialImages', {
+      bucketName: SOCIAL_BUCKET,
+      publicAccessBlockConfiguration: {
+        blockPublicAcls: true,
+        ignorePublicAcls: true,
+        blockPublicPolicy: true,
+        restrictPublicBuckets: true,
+      },
+      ownershipControls: { rules: [{ objectOwnership: 'BucketOwnerEnforced' }] },
+      bucketEncryption: {
+        serverSideEncryptionConfiguration: [
+          { serverSideEncryptionByDefault: { sseAlgorithm: 'AES256' } },
+        ],
+      },
+      lifecycleConfiguration: {
+        rules: [
+          {
+            id: 'ExpireSocialImages',
+            status: 'Enabled',
+            expirationInDays: 30,
+            abortIncompleteMultipartUpload: { daysAfterInitiation: 1 },
+          },
+        ],
+      },
+    });
+    socialBucket.applyRemovalPolicy(RemovalPolicy.RETAIN);
+    new CfnBucketPolicy(this, 'SocialImagesPolicy', {
+      bucket: socialBucket.ref,
+      policyDocument: policy([
+        {
+          Effect: 'Deny',
+          Principal: '*',
+          Action: 's3:*',
+          Resource: [`arn:aws:s3:::${SOCIAL_BUCKET}`, `arn:aws:s3:::${SOCIAL_BUCKET}/*`],
+          Condition: { Bool: { 'aws:SecureTransport': 'false' } },
+        },
+      ]),
+    });
+
     const policies = rolePolicies();
     for (const name of ROLE_NAMES) {
       const role = new CfnRole(this, `${name}Role`, {
@@ -86,5 +128,6 @@ export class FoundationStack extends Stack {
       new CfnOutput(this, `${name}RoleArn`, { value: role.attrArn });
     }
     new CfnOutput(this, 'DeploymentBucket', { value: bucket.ref });
+    new CfnOutput(this, 'SocialImagesBucket', { value: socialBucket.ref });
   }
 }

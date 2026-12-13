@@ -27,6 +27,9 @@ import {
   PLAYLIST_SCHEDULE_NAME,
   roleArn,
   SCHEDULE_NAME,
+  SOCIAL_BUCKET,
+  SOCIAL_IMAGE_PREFIX,
+  SOCIAL_SCHEDULE_NAME,
   SSM_PREFIX,
   TABLE_NAME,
   X_POST_SCHEDULE_NAME,
@@ -40,6 +43,7 @@ export interface LambdaCode {
   xPost: lambda.Code;
   admin: lambda.Code;
   editorial: lambda.Code;
+  social: lambda.Code;
 }
 
 export interface Tracks365ApiStackProps extends StackProps {
@@ -67,6 +71,7 @@ export class Tracks365ApiStack extends Stack {
       xPost: builtCode('x-post'),
       admin: builtCode('admin'),
       editorial: builtCode('editorial'),
+      social: builtCode('social'),
     };
 
     // Un ítem por fecha: pk constante + sk = fecha. Permite GetItem por fecha, Query ordenado
@@ -216,6 +221,37 @@ export class Tracks365ApiStack extends Stack {
       maximumRetryAttempts: 0,
     });
 
+    // Distribución en Meta (10): Instagram, Threads y Facebook. Rol propio bajo su boundary: lee
+    // ediciones y extras, escribe solo DIST, sube las imágenes al bucket de la fundación y lee
+    // las credenciales de Parameter Store. Un fallo acá no toca la web ni los demás procesos.
+    const socialFunction = new lambda.Function(this, 'SocialFunction', {
+      ...commonFunctionProps,
+      functionName: FUNCTIONS.social,
+      code: code.social,
+      // Renderiza las imágenes y espera el procesamiento de los contenedores de Meta.
+      memorySize: 1024,
+      timeout: Duration.seconds(120),
+      environment: {
+        ...commonFunctionProps.environment,
+        SSM_PARAMETER_PREFIX: SSM_PREFIX,
+        SOCIAL_BUCKET,
+        SOCIAL_IMAGE_PREFIX,
+        // Interruptor por canal, versionado en deploy/production.json. Vacío = no publica nada.
+        SOCIAL_CHANNELS: config.socialChannels.join(','),
+      },
+      role: this.importRole('SocialRole', 'social'),
+      logGroup: this.logGroup('SocialLogs', FUNCTIONS.social),
+    });
+
+    // Sin reintentos automáticos: un reintento después de un resultado ambiguo podría duplicar.
+    // La recuperación la hace el próximo disparo leyendo el estado DIST y reconciliando.
+    new lambda.CfnEventInvokeConfig(this, 'SocialAsyncConfig', {
+      functionName: socialFunction.functionName,
+      qualifier: '$LATEST',
+      maximumEventAgeInSeconds: 900,
+      maximumRetryAttempts: 0,
+    });
+
     // API protegida: otra API HTTP para que el CORS de la pública no la alcance (en HTTP API el
     // CORS es de toda la API) y con su propio throttle. Todas las rutas exigen SigV4: solo una
     // identidad con execute-api:Invoke sobre ellas (el perfil de Mati) puede llamarlas.
@@ -309,11 +345,29 @@ export class Tracks365ApiStack extends Stack {
       },
     });
 
+    // Distribución en Meta: cada 15 minutos; cada canal decide si le toca (edición visible y
+    // sin DIST terminado). Nace DISABLED y solo lo enciende `socialScheduleEnabled`.
+    new scheduler.CfnSchedule(this, 'SocialSchedule', {
+      name: SOCIAL_SCHEDULE_NAME,
+      description: 'Distribuye en Instagram, Threads y Facebook las ediciones ya visibles.',
+      scheduleExpression: 'cron(0/15 * * * ? *)',
+      scheduleExpressionTimezone: 'UTC',
+      flexibleTimeWindow: { mode: 'OFF' },
+      state: config.socialScheduleEnabled ? 'ENABLED' : 'DISABLED',
+      target: {
+        arn: socialFunction.functionArn,
+        roleArn: roleArn('scheduler'),
+        input: JSON.stringify({ scheduledTime: '<aws.scheduler.scheduled-time>' }),
+        retryPolicy: { maximumRetryAttempts: 0, maximumEventAgeInSeconds: 900 },
+      },
+    });
+
     this.alarms(alertsTopic, {
       generate: generateFunction,
       playlist: playlistFunction,
       xpost: xPostFunction,
       editorial: editorialFunction,
+      social: socialFunction,
     });
 
     new CfnOutput(this, 'ApiUrl', { value: stage.url });

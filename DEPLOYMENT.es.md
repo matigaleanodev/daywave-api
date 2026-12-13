@@ -7,31 +7,32 @@ Cómo levantar y desplegar el proyecto. Integrar en `main` despliega automática
 - Cuenta `650387442642`, región `us-east-1` (fijas en `infra/delivery.ts`).
 - Dos stacks: **`tracks365-foundation`** (bucket de assets y roles) y **`tracks365-api`** (la aplicación).
 - El stack de la API **no crea ni modifica IAM**: importa los roles que crea la fundación. Los assets van al bucket de la fundación (`CliCredentialsStackSynthesizer`).
-- Los roles de aplicación y entrega llevan respectivamente las boundaries `tracks365-runtime-ceiling` y `tracks365-delivery-ceiling`. Cada una reúne los permisos de su grupo y la administra un administrador.
+- Cada rol lleva la boundary de su grupo: `tracks365-runtime-ceiling` (aplicación), `tracks365-distribution-ceiling` (distribución en redes), `tracks365-delivery-ceiling` (pipeline y secretos) y `tracks365-deploy-ceiling` (CloudFormation de la API). Cada una reúne los permisos de su grupo y la administra un administrador.
 - Autenticación con OIDC de GitHub y subject inmutable (owner e id de repositorio). Sin claves de larga duración y sin variables de GitHub.
 
-| Rol                                                                                                                                              | Lo asume                                     | Para qué                                          |
-| ------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- | ------------------------------------------------- |
-| `tracks365-foundation`                                                                                                                           | workflow `foundation` (entorno `foundation`) | Gestiona el change set de la fundación            |
-| `tracks365-foundation-cloudformation`                                                                                                            | CloudFormation                               | Crea los roles (solo con la boundary) y el bucket |
-| `tracks365-prepare`                                                                                                                              | job `plan` (entorno `plan`)                  | Sube assets y crea el change set                  |
-| `tracks365-execute`                                                                                                                              | job `deploy` (entorno `production`)          | Ejecuta el change set revisado                    |
-| `tracks365-cloudformation`                                                                                                                       | CloudFormation                               | Crea los recursos de la API                       |
-| `tracks365-secrets`                                                                                                                              | workflow `sync-secrets` (entorno `secrets`)  | Escribe los parámetros de Spotify y X             |
-| `tracks365-http`, `tracks365-generate`, `tracks365-playlist`, `tracks365-xpost`, `tracks365-admin`, `tracks365-editorial`, `tracks365-scheduler` | Lambda / Scheduler                           | Runtime, con permisos mínimos                     |
+| Rol                                                                                                                                              | Lo asume                                     | Para qué                                             |
+| ------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- | ---------------------------------------------------- |
+| `tracks365-foundation`                                                                                                                           | workflow `foundation` (entorno `foundation`) | Gestiona el change set de la fundación               |
+| `tracks365-foundation-cloudformation`                                                                                                            | CloudFormation                               | Crea los roles (solo con la boundary) y el bucket    |
+| `tracks365-prepare`                                                                                                                              | job `plan` (entorno `plan`)                  | Sube assets y crea el change set                     |
+| `tracks365-execute`                                                                                                                              | job `deploy` (entorno `production`)          | Ejecuta el change set revisado                       |
+| `tracks365-cloudformation`                                                                                                                       | CloudFormation                               | Crea los recursos de la API                          |
+| `tracks365-secrets`                                                                                                                              | workflow `sync-secrets` (entorno `secrets`)  | Escribe los parámetros de Spotify, X, Meta y Threads |
+| `tracks365-http`, `tracks365-generate`, `tracks365-playlist`, `tracks365-xpost`, `tracks365-admin`, `tracks365-editorial`, `tracks365-scheduler` | Lambda / Scheduler                           | Runtime, con permisos mínimos                        |
+| `tracks365-social`                                                                                                                               | Lambda                                       | Distribución en Instagram, Threads y Facebook        |
 
 ## Prerrequisitos (una vez, con permisos de administración)
 
 Los documentos están generados en `deploy/admin/` (`npm run admin:policies` los regenera; un test verifica que estén al día).
 
 1. Provider OIDC `token.actions.githubusercontent.com` en la cuenta (ya existe si otro repo lo usa).
-2. Políticas gestionadas para ejecución y entrega:
+2. Políticas gestionadas de los cuatro grupos:
 
    ```bash
-   aws --profile PERFIL_ADMIN --region us-east-1 iam create-policy --policy-name tracks365-runtime-ceiling \
-     --policy-document file://deploy/admin/tracks365-runtime-ceiling.policy.json
-   aws --profile PERFIL_ADMIN --region us-east-1 iam create-policy --policy-name tracks365-delivery-ceiling \
-     --policy-document file://deploy/admin/tracks365-delivery-ceiling.policy.json
+   for group in runtime distribution delivery deploy; do
+     aws --profile PERFIL_ADMIN --region us-east-1 iam create-policy --policy-name tracks365-$group-ceiling \
+       --policy-document file://deploy/admin/tracks365-$group-ceiling.policy.json
+   done
    ```
 
 3. Rol de CloudFormation de la fundación:
@@ -106,6 +107,18 @@ Con el release ya en `main`, el workflow **foundation** no encontraría nada que
 3. Revisá y ejecutá el change set de la fundación. Los roles existentes deben actualizarse sin reemplazo y conservar sus nombres y relaciones de confianza. Verificá que el stack termine correctamente y que cada rol tenga el ARN de boundary de su grupo.
 4. Aplicá `deploy/admin/tracks365-foundation-cloudformation.policy.json` como política `project` para cerrar la transición. Conservá la boundary anterior disponible para recuperación mientras dure la ventana de rollback. Recién entonces integrá el release de la API.
 
+### Migración a cuatro boundaries
+
+Separa la distribución en redes (`tracks365-social`) y el rol de CloudFormation de la API (`tracks365-cloudformation`) en boundaries propias, porque `runtime` y `delivery` superarían la cuota de 6144 caracteres. El orden importa: la nueva versión de `tracks365-delivery-ceiling` ya no incluye los permisos de CloudFormation.
+
+1. Guardá el template en uso de `tracks365-foundation`, la política `project` de su rol de CloudFormation y las versiones activas de `tracks365-runtime-ceiling` y `tracks365-delivery-ceiling`.
+2. Creá `tracks365-distribution-ceiling` y `tracks365-deploy-ceiling` y publicá la nueva versión de `tracks365-runtime-ceiling` (solo agrega permisos). Todavía no publiques la de `tracks365-delivery-ceiling`.
+3. Aplicá `deploy/admin/tracks365-foundation-cloudformation-transition.policy.json` como política `project`: además de crear los roles nuevos, permite devolverle a `tracks365-cloudformation` la boundary de entrega si hay que volver atrás.
+4. Revisá y ejecutá el change set de la fundación desde la rama del release (ver arriba): crea `tracks365-social` y el bucket de imágenes, y mueve `tracks365-cloudformation` a `tracks365-deploy-ceiling` sin reemplazo. Verificá el ARN de boundary de cada rol.
+5. Publicá la nueva versión de `tracks365-delivery-ceiling` y aplicá `deploy/admin/tracks365-foundation-cloudformation.policy.json` como política `project`. Recién entonces integrá el release de la API.
+
+Rollback: con la política de transición, volvé al template guardado (devuelve `tracks365-cloudformation` a la boundary de entrega) y restaurá la versión anterior de `tracks365-delivery-ceiling` antes de borrar las boundaries nuevas.
+
 ### Renombrar el repositorio
 
 El subject de OIDC incluye el nombre del repositorio (`repo:<owner>@<id del owner>/<nombre>@<id del repositorio>:environment:<entorno>`; `gh api repos/<owner>/<nombre>/actions/oidc/customization/sub` muestra el prefijo vigente), así que un renombramiento invalida todas las trust policies hasta actualizarlas. El workflow `foundation` no puede corregirlo: asume `tracks365-foundation`, cuya trust policy es uno de los cambios. Orden, con permisos de administrador y antes de integrar cualquier release que despliegue:
@@ -125,7 +138,9 @@ La configuración del despliegue está versionada en [`deploy/production.json`](
   "scheduleEnabled": false,
   "playlistScheduleEnabled": false,
   "xPostScheduleEnabled": false,
-  "editorialScheduleEnabled": false
+  "editorialScheduleEnabled": false,
+  "socialScheduleEnabled": false,
+  "socialChannels": []
 }
 ```
 
@@ -133,8 +148,10 @@ La configuración del despliegue está versionada en [`deploy/production.json`](
 - `playlistScheduleEnabled`: sincronización de la playlist anual (12:30 UTC).
 - `xPostScheduleEnabled`: publicación diaria en X (12:00 UTC).
 - `editorialScheduleEnabled`: tick editorial cada hora (`cron(0 * * * ? *)`).
+- `socialScheduleEnabled`: distribución en Instagram, Threads y Facebook cada 15 minutos (`cron(0/15 * * * ? *)`).
+- `socialChannels`: canales que la Lambda social puede usar (`instagram`, `threads`, `facebook`). Vacío = ninguno. X no se habilita por acá.
 
-En el archivo **los cuatro Schedulers están deshabilitados**. Cambiar su estado, o la lista de CORS, es un cambio revisado a ese archivo que llega a producción con el siguiente release; un despliegue de código nunca los cambia por sí solo. El workflow se los pasa a CDK como contexto e ignora `PUBLISH_TIME_UTC`, `SCHEDULE_ENABLED`, `PLAYLIST_SCHEDULE_ENABLED`, `PLAYLIST_SYNC_TIME_UTC`, `X_POST_SCHEDULE_ENABLED` y `EDITORIAL_SCHEDULE_ENABLED` heredadas. El job `plan` sintetiza una sola vez y falla, antes de crear el change set, si el estado sintetizado difiere del archivo; luego prepara el change set con ese mismo ensamblado verificado. El resumen del run lista cada schedule con su estado y hora UTC. Habilitá cada uno recién cuando existan sus credenciales y se haya verificado una ejecución manual. La hora de la playlist debe ser 12:00 UTC o posterior.
+En el archivo **los cinco Schedulers están deshabilitados** y no hay canales sociales habilitados. Cambiar su estado, o la lista de CORS, es un cambio revisado a ese archivo que llega a producción con el siguiente release; un despliegue de código nunca los cambia por sí solo. El workflow se los pasa a CDK como contexto e ignora `PUBLISH_TIME_UTC`, `SCHEDULE_ENABLED`, `PLAYLIST_SCHEDULE_ENABLED`, `PLAYLIST_SYNC_TIME_UTC`, `X_POST_SCHEDULE_ENABLED`, `EDITORIAL_SCHEDULE_ENABLED`, `SOCIAL_SCHEDULE_ENABLED` y `SOCIAL_CHANNELS` heredadas. El job `plan` sintetiza una sola vez y falla, antes de crear el change set, si el estado sintetizado difiere del archivo; luego prepara el change set con ese mismo ensamblado verificado. El resumen del run lista cada schedule con su estado y hora UTC. Habilitá cada uno recién cuando existan sus credenciales y se haya verificado una ejecución manual. La hora de la playlist debe ser 12:00 UTC o posterior.
 
 ### Credenciales (Parameter Store)
 
@@ -153,6 +170,13 @@ Parameter Store es la fuente operativa que lee el backend: parámetros `SecureSt
 | `/tracks365/x/consumer-secret`                 | Consumer Secret de X                                   | xpost              | `sync-secrets`           |
 | `/tracks365/x/access-token`                    | Access Token de @daywave365                            | xpost              | `sync-secrets`           |
 | `/tracks365/x/access-token-secret`             | Access Token Secret de @daywave365                     | xpost              | `sync-secrets`           |
+| `/tracks365/meta/app-secret`                   | Secreto de la app de Meta                              | social             | `sync-secrets`           |
+| `/tracks365/meta/page-id`                      | Id de la página de Facebook                            | social             | `sync-secrets`           |
+| `/tracks365/meta/page-access-token`            | Token de página (Facebook e Instagram)                 | social             | `sync-secrets`           |
+| `/tracks365/meta/instagram-user-id`            | Id de la cuenta profesional de Instagram               | social             | `sync-secrets`           |
+| `/tracks365/threads/user-id`                   | Id de usuario de Threads                               | social             | `sync-secrets`           |
+| `/tracks365/threads/access-token`              | Token de larga duración de Threads                     | social             | `sync-secrets`, social   |
+| `/tracks365/threads/access-token-seed-sha256`  | SHA-256 del último token de Threads sembrado           | -                  | `sync-secrets`           |
 
 #### Credenciales de Spotify: GitHub Secrets → Parameter Store
 
@@ -189,6 +213,16 @@ aws --profile PERFIL_ADMIN --region us-east-1 ssm put-parameter --type SecureStr
 #### Credenciales de X
 
 Cargá los cuatro secretos de OAuth 1.0a con [el procedimiento de publicaciones en X](docs/x-posts.es.md#operación). El workflow verifica `GET /2/users/me` antes de sincronizar. Usá la comprobación de identidad del operador después de sincronizar y antes de autorizar publicaciones reales.
+
+#### Credenciales de Meta y Threads
+
+Fuente: entorno `secrets` de GitHub, cargado con `bash scripts/setup-github-secrets.sh --meta` (`META_APP_SECRET`, `META_PAGE_ID`, `META_PAGE_ACCESS_TOKEN`, `META_INSTAGRAM_USER_ID`) y `--threads` (`THREADS_USER_ID`, `THREADS_ACCESS_TOKEN`). **sync-secrets** los copia a Parameter Store, nunca a Secrets Manager.
+
+- Cada grupo es todo o nada: si falta o es inválido algún secreto de un grupo, no se escribe nada. Un grupo sin ningún secreto se saltea (`skipped`), así un canal se puede habilitar antes que otro.
+- El token de Threads dura 60 días y la Lambda social lo renueva. Se siembra con huella, como el refresh token de Spotify: una sincronización posterior no restaura un token viejo.
+- La sincronización no llama a Meta. La identidad de las cuentas, los permisos y la conectividad se comprueban con `node scripts/social.ts check` antes de habilitar un canal.
+
+Las imágenes sociales se suben a `tracks365-social-650387442642-us-east-1` (privado, solo TLS, vencen a los 30 días) y Meta las descarga desde una URL firmada de una hora.
 
 ### Configuración manual en Spotify Developer
 

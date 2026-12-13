@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { adminDocuments } from '../../infra/admin-documents.ts';
 import {
   BUCKET,
+  BOUNDARY_GROUPS,
   BOUNDARY_NAMES,
   ceilingPolicy,
   EDITORIAL_WRITE_PARTITIONS,
@@ -56,24 +57,27 @@ describe('modelo de entrega', () => {
           ),
         ),
       );
-    for (const group of ['runtime', 'delivery'] as const) {
+    const expectedRoles = {
+      runtime: ['admin', 'editorial', 'generate', 'http', 'playlist', 'scheduler', 'xpost'],
+      distribution: ['social'],
+      delivery: ['execute', 'prepare', 'secrets'],
+      deploy: ['cloudformation'],
+    };
+    expect(BOUNDARY_GROUPS).toEqual(Object.keys(expectedRoles));
+    for (const group of BOUNDARY_GROUPS) {
       const groupRoles = ROLE_NAMES.filter((name) =>
-        roleBoundary(name).endsWith(BOUNDARY_NAMES[group]),
+        roleBoundary(name).endsWith(`/${BOUNDARY_NAMES[group]}`),
       );
       const union = groupRoles.flatMap((name) => rolePolicies()[name]) as Statement[];
       expect(grants(statements(ceilingPolicy(group)))).toEqual(grants(union));
-      expect(groupRoles.sort()).toEqual(
-        group === 'runtime'
-          ? ['admin', 'editorial', 'generate', 'http', 'playlist', 'scheduler', 'xpost']
-          : ['cloudformation', 'execute', 'prepare', 'secrets'],
-      );
+      expect(groupRoles.sort()).toEqual(expectedRoles[group]);
     }
   });
 
   it('los documentos administrativos respetan las cuotas de tamaño de IAM', () => {
     const size = (document: unknown) => JSON.stringify(document).length;
     // Política administrada (ceiling) y política inline de un rol, medidas sin espacios.
-    for (const group of ['runtime', 'delivery'] as const) {
+    for (const group of BOUNDARY_GROUPS) {
       expect(size(ceilingPolicy(group)), group).toBeLessThanOrEqual(MANAGED_POLICY_MAX_CHARS);
     }
     expect(size(foundationCloudformationPolicy(true))).toBeLessThanOrEqual(10240);
@@ -91,15 +95,24 @@ describe('modelo de entrega', () => {
   it('el rol de secretos solo lee y escribe los parámetros exactos, desde el entorno secrets', () => {
     const arn = (name: string) =>
       `arn:aws:ssm:us-east-1:650387442642:parameter/tracks365/spotify/${name}`;
+    const ssmArn = (path: string) =>
+      `arn:aws:ssm:us-east-1:650387442642:parameter/tracks365/${path}`;
     const [history, readWrite, ...rest] = rolePolicies().secrets as Statement[];
     expect(rest).toEqual([]);
     expect(history!.Action).toEqual(['ssm:GetParameterHistory']);
-    expect(history!.Resource).toEqual([arn('refresh-token')]);
+    // Historial solo de los tokens que rota el backend: el refresh token de Spotify y el de Threads.
+    expect(history!.Resource).toEqual([arn('refresh-token'), ssmArn('threads/access-token')]);
     expect(readWrite!.Action).toEqual(['ssm:GetParameters', 'ssm:PutParameter']);
     expect(readWrite!.Resource).toEqual([
       ...['client-id', 'client-secret', 'refresh-token', 'refresh-token-seed-sha256'].map(arn),
-      ...['consumer-key', 'consumer-secret', 'access-token', 'access-token-secret'].map(
-        (name) => `arn:aws:ssm:us-east-1:650387442642:parameter/tracks365/x/${name}`,
+      ...['consumer-key', 'consumer-secret', 'access-token', 'access-token-secret'].map((name) =>
+        ssmArn(`x/${name}`),
+      ),
+      ...['app-secret', 'page-id', 'page-access-token', 'instagram-user-id'].map((name) =>
+        ssmArn(`meta/${name}`),
+      ),
+      ...['user-id', 'access-token', 'access-token-seed-sha256'].map((name) =>
+        ssmArn(`threads/${name}`),
       ),
     ]);
     expect(trustSubject('secrets')).toMatch(/@1466117945:environment:secrets$/);
@@ -174,9 +187,9 @@ describe('modelo de entrega', () => {
         /^(?:\*|iam:.*[?*]|iam:CreateRole|iam:PutRolePermissionsBoundary)$/i.test(action),
       ),
     );
-    const expectedGrants = ['runtime', 'delivery'].map((group) => {
+    const expectedGrants = BOUNDARY_GROUPS.map((group) => {
       const roles = ROLE_NAMES.filter((name) =>
-        roleBoundary(name).endsWith('-' + group + '-ceiling'),
+        roleBoundary(name).endsWith('/tracks365-' + group + '-ceiling'),
       );
       return {
         Effect: 'Allow',
@@ -197,10 +210,35 @@ describe('modelo de entrega', () => {
       {
         Effect: 'Allow',
         Action: ['iam:PutRolePermissionsBoundary'],
-        Resource: ROLE_NAMES.filter((name) => name !== 'xpost').map(roleArn),
+        // Los roles de la época de la boundary única: ni `xpost` ni `social` existían.
+        Resource: [
+          'http',
+          'generate',
+          'playlist',
+          'scheduler',
+          'admin',
+          'editorial',
+          'cloudformation',
+          'prepare',
+          'execute',
+          'secrets',
+        ].map(roleArn),
         Condition: {
           StringEquals: {
             'iam:PermissionsBoundary': 'arn:aws:iam::650387442642:policy/tracks365-ceiling',
+          },
+        },
+      },
+      {
+        // Sesión 10: el rol de CloudFormation pasa de la boundary de entrega a `deploy`; el rollback
+        // de la fundación puede devolverlo a la anterior mientras dure la transición.
+        Effect: 'Allow',
+        Action: ['iam:PutRolePermissionsBoundary'],
+        Resource: [roleArn('cloudformation')],
+        Condition: {
+          StringEquals: {
+            'iam:PermissionsBoundary':
+              'arn:aws:iam::650387442642:policy/tracks365-delivery-ceiling',
           },
         },
       },
@@ -210,7 +248,7 @@ describe('modelo de entrega', () => {
     ).toBe(false);
   });
 
-  it('acota la configuración asíncrona de Lambda a la versión editorial del Scheduler', () => {
+  it('acota la configuración asíncrona de Lambda a las versiones editorial y social del Scheduler', () => {
     const actions = [
       'lambda:PutFunctionEventInvokeConfig',
       'lambda:GetFunctionEventInvokeConfig',
@@ -225,6 +263,7 @@ describe('modelo de entrega', () => {
         Action: actions,
         Resource: [
           'arn:aws:lambda:us-east-1:650387442642:function:tracks365-api-editorial:$LATEST',
+          'arn:aws:lambda:us-east-1:650387442642:function:tracks365-api-social:$LATEST',
         ],
       }),
     ]);
@@ -250,6 +289,11 @@ describe('modelo de entrega', () => {
   });
 
   it('el boundary de ejecución carece de operaciones de entrega y administración', () => {
+    // La distribución solo suma s3:GetObject/PutObject sobre su prefijo de imágenes (ver social.test.ts).
+    const distribution = statements(ceilingPolicy('distribution')).flatMap((s) => s.Action);
+    expect(
+      distribution.some((action) => /^(iam|cloudformation|scheduler|lambda|sts):/.test(action)),
+    ).toBe(false);
     const actions = statements(ceilingPolicy('runtime')).flatMap((s) => s.Action);
     expect(actions).not.toContain('sts:AssumeRole');
     expect(actions).not.toContain('sts:AssumeRoleWithWebIdentity');
