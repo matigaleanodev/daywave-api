@@ -1,5 +1,5 @@
 import type { MbEntityKind, WikidataDatedStatement } from '../../catalog/sources/wikidata.ts';
-import type { EphemerisKind, EphemerisSource } from './contract.ts';
+import type { EphemerisKind, EphemerisSource } from '../model.ts';
 import { fromWikidataTime, parsePartialDate, type PartialDate } from './partial-date.ts';
 
 /** Ítem de Wikidata de MusicBrainz: una cita a él no es una fuente independiente. */
