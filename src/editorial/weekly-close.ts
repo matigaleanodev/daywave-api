@@ -56,7 +56,31 @@ export function parseCloseConfig(raw: unknown): CloseConfig {
   if (typeof value.timeZone !== 'string' || !isValidTimeZone(value.timeZone)) {
     throw new RangeError('La zona del cierre no es una zona IANA válida');
   }
-  return { weekday: value.weekday as number, time: value.time, timeZone: value.timeZone };
+  const config = { weekday: value.weekday as number, time: value.time, timeZone: value.timeZone };
+  if (!closesBeforeVisibility(config)) {
+    throw new RangeError(
+      'El cierre tiene que ocurrir al menos dos horas antes de que el lunes empiece a verse (domingo 10:00 UTC)',
+    );
+  }
+  return config;
+}
+
+/** Margen entre el cierre y el primer instante visible del lunes: deja correr al menos un tick. */
+const CLOSE_LEAD_MS = 2 * 3_600_000;
+/** Semanas de referencia en invierno y verano de ambos hemisferios. */
+const REFERENCE_MONDAYS: readonly IsoDate[] = ['2027-01-11', '2027-07-12'];
+
+/**
+ * Un cierre que llega después de que el lunes empezó a verse en UTC+14 nunca protegería esa
+ * semana. Se comprueba con el desplazamiento de invierno y de verano de la zona.
+ */
+function closesBeforeVisibility(config: CloseConfig): boolean {
+  return REFERENCE_MONDAYS.every((monday) => {
+    const back = (weekdayOf(monday) - config.weekday + 7) % 7 || 7;
+    const closeDay = addDays(monday, -back);
+    const at = zonedTimeToUtc(closeDay, config.time, config.timeZone).getTime();
+    return at <= Date.parse(`${monday}T00:00:00Z`) - 14 * 3_600_000 - CLOSE_LEAD_MS;
+  });
 }
 
 const offsetFormatters = new Map<string, Intl.DateTimeFormat>();
@@ -89,13 +113,18 @@ function offsetAt(ms: number, timeZone: string): number {
   return local - Math.floor(ms / 1000) * 1000;
 }
 
-/** Instante UTC de una hora local. En un salto de horario de verano toma el instante posterior. */
+/**
+ * Instante UTC de una hora local. Si la hora se repite (fin del horario de verano) toma la
+ * primera; si no existe (salto hacia adelante) toma el instante posterior al salto.
+ */
 export function zonedTimeToUtc(date: IsoDate, time: string, timeZone: string): Date {
   const [hour, minute] = time.split(':').map(Number) as [number, number];
   const wall = Date.parse(`${date}T00:00:00Z`) + (hour * 60 + minute) * 60_000;
-  let guess = wall - offsetAt(wall, timeZone);
-  guess = wall - offsetAt(guess, timeZone);
-  return new Date(guess);
+  // Un cambio de horario por día como mucho: los desplazamientos de la víspera y del día
+  // siguiente son los dos posibles.
+  const candidates = [-86_400_000, 86_400_000].map((d) => wall - offsetAt(wall + d, timeZone));
+  const exact = candidates.filter((c) => c + offsetAt(c, timeZone) === wall);
+  return new Date(exact.length > 0 ? Math.min(...exact) : Math.max(...candidates));
 }
 
 const weekdayOf = (date: IsoDate) => new Date(`${date}T00:00:00Z`).getUTCDay();

@@ -59,9 +59,9 @@ describe('cierre semanal y contingencia sobre DynamoDB Local', () => {
 
   it('guarda el horario del cierre y lo aplica desde el próximo cierre', async () => {
     const { store } = await world(0);
-    await setCloseConfig(store, { weekday: 0, time: '09:30' }, AFTER_CLOSE, 'prueba');
+    await setCloseConfig(store, { weekday: 0, time: '05:00' }, AFTER_CLOSE, 'prueba');
     const status = await protectionStatus({ store, now: AFTER_CLOSE });
-    expect(status.config).toEqual({ ...DEFAULT_CLOSE_CONFIG, weekday: 0, time: '09:30' });
+    expect(status.config).toEqual({ ...DEFAULT_CLOSE_CONFIG, weekday: 0, time: '05:00' });
     expect(status.protectedThrough).toBe('2027-02-07');
   });
 

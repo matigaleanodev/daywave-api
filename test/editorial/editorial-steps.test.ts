@@ -122,12 +122,12 @@ describe('paso de cierre semanal', () => {
   it('un cambio de horario rige desde el próximo cierre (P-16)', async () => {
     const w = await setup(1);
     await w.service.assign('2027-02-09', w.ids[0]!);
-    await setCloseConfig(w.store, { weekday: 0, time: '09:30' }, w.clock.now);
+    await setCloseConfig(w.store, { weekday: 0, time: '05:00' }, w.clock.now);
     const saturdayNight = new Date('2027-02-06T23:30:00Z');
     w.clock.now = saturdayNight;
     await w.steps.close.run(context(saturdayNight));
     expect(await closes(w.store)).toEqual(['CLOSE#2027-02-01']);
-    const sunday = new Date('2027-02-07T12:31:00Z');
+    const sunday = new Date('2027-02-07T08:01:00Z');
     w.clock.now = sunday;
     await w.steps.close.run(context(sunday));
     expect(await closes(w.store)).toEqual(['CLOSE#2027-02-01', 'CLOSE#2027-02-08']);

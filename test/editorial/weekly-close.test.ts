@@ -98,6 +98,35 @@ describe('horario del cierre semanal', () => {
       /zona/,
     );
   });
+
+  it('rechaza un cierre que llega cuando el lunes ya empezó a verse', () => {
+    // Domingo 08:00 en Buenos Aires = 11:00 UTC: el lunes ya se ve en UTC+14 desde las 10:00.
+    expect(() =>
+      parseCloseConfig({ weekday: 0, time: '08:00', timeZone: 'America/Argentina/Buenos_Aires' }),
+    ).toThrow(/antes/);
+    // Sábado tarde en UTC-12 también es domingo por la mañana en UTC.
+    expect(() => parseCloseConfig({ weekday: 6, time: '23:00', timeZone: 'Etc/GMT+12' })).toThrow(
+      /antes/,
+    );
+    expect(
+      parseCloseConfig({ weekday: 0, time: '05:00', timeZone: 'America/Argentina/Buenos_Aires' }),
+    ).toMatchObject({ weekday: 0 });
+  });
+
+  it('en un salto de horario de verano toma el instante posterior, nunca el día anterior', () => {
+    // 02:30 no existe el 14/3/2027 en Nueva York: pasa a 03:30 EDT.
+    expect(zonedTimeToUtc('2027-03-14', '02:30', 'America/New_York').toISOString()).toBe(
+      '2027-03-14T07:30:00.000Z',
+    );
+    // 00:00 no existe el 5/9/2027 en Santiago: pasa a 01:00 del mismo domingo.
+    expect(zonedTimeToUtc('2027-09-05', '00:00', 'America/Santiago').toISOString()).toBe(
+      '2027-09-05T04:00:00.000Z',
+    );
+    // 01:30 se repite el 7/11/2027 en Nueva York: toma la primera (EDT).
+    expect(zonedTimeToUtc('2027-11-07', '01:30', 'America/New_York').toISOString()).toBe(
+      '2027-11-07T05:30:00.000Z',
+    );
+  });
 });
 
 describe('protección derivada y registro CLOSE', () => {
