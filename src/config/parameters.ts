@@ -18,6 +18,13 @@ export const PARAMETER_KEYS = {
   openaiApiKey: 'openai/api-key',
   openaiModel: 'openai/model',
   criteriaWeights: 'selection/criteria-weights',
+  metaAppSecret: 'meta/app-secret',
+  metaPageId: 'meta/page-id',
+  metaPageAccessToken: 'meta/page-access-token',
+  metaInstagramUserId: 'meta/instagram-user-id',
+  threadsUserId: 'threads/user-id',
+  threadsAccessToken: 'threads/access-token',
+  threadsAccessTokenSeed: 'threads/access-token-seed-sha256',
 } as const;
 
 export type ParameterKey = (typeof PARAMETER_KEYS)[keyof typeof PARAMETER_KEYS];
