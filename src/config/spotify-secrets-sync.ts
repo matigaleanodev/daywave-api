@@ -100,38 +100,55 @@ export async function syncSpotifySecrets(
     results.push({ name: names[key], action: existing === undefined ? 'created' : 'updated' });
   }
 
-  const fingerprint = seedFingerprint(secrets.refreshToken);
-  const existingToken = current.get(names.refreshToken);
-  const existingSeed = current.get(names.refreshTokenSeed);
-  const token = names.refreshToken;
+  results.push(
+    await syncSeededToken(
+      store,
+      { token: names.refreshToken, seed: names.refreshTokenSeed },
+      secrets.refreshToken,
+      current,
+      { tokenHistory },
+    ),
+  );
+  return results;
+}
+
+/**
+ * Siembra un token que un proceso rota en Parameter Store (refresh token de Spotify, token de larga
+ * duración de Threads) sin restaurar nunca un valor viejo de la fuente. `current` es una lectura
+ * previa que incluye el token y su huella.
+ */
+export async function syncSeededToken(
+  store: ParameterStore,
+  names: { token: string; seed: string },
+  value: string,
+  current: ReadonlyMap<string, string>,
+  { tokenHistory }: SyncOptions = {},
+): Promise<SyncResult> {
+  const fingerprint = seedFingerprint(value);
+  const existingToken = current.get(names.token);
+  const existingSeed = current.get(names.seed);
+  const token = names.token;
   if (existingToken !== undefined && existingSeed === fingerprint) {
-    // Misma siembra que la última vez: si Spotify rotó el token, el de Parameter Store es el vigente.
-    results.push({
-      name: token,
-      action: existingToken === secrets.refreshToken ? 'unchanged' : 'kept-rotated',
-    });
-    return results;
+    // Misma siembra que la última vez: si el token rotó, el de Parameter Store es el vigente.
+    return { name: token, action: existingToken === value ? 'unchanged' : 'kept-rotated' };
   }
-  if (existingToken === secrets.refreshToken) {
-    if (existingSeed !== fingerprint) await store.put(names.refreshTokenSeed, fingerprint);
-    results.push({ name: token, action: 'unchanged' });
-    return results;
+  if (existingToken === value) {
+    if (existingSeed !== fingerprint) await store.put(names.seed, fingerprint);
+    return { name: token, action: 'unchanged' };
   }
   if (existingToken !== undefined && tokenHistory) {
     const previous = await tokenHistory(token);
-    if (previous.includes(secrets.refreshToken)) {
+    if (previous.includes(value)) {
       // El valor de la fuente ya fue sembrado y después reemplazado (rotación o reautorización):
       // restaurarlo podría invalidar la autorización.
-      await store.put(names.refreshTokenSeed, fingerprint);
-      results.push({ name: token, action: 'kept-rotated' });
-      return results;
+      await store.put(names.seed, fingerprint);
+      return { name: token, action: 'kept-rotated' };
     }
   }
   // Autorización nueva en la fuente (o primera siembra): primero el token, después la huella.
-  await store.put(token, secrets.refreshToken);
-  await store.put(names.refreshTokenSeed, fingerprint);
-  results.push({ name: token, action: existingToken === undefined ? 'created' : 'updated' });
-  return results;
+  await store.put(token, value);
+  await store.put(names.seed, fingerprint);
+  return { name: token, action: existingToken === undefined ? 'created' : 'updated' };
 }
 
 /**

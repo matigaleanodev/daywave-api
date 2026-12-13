@@ -30,6 +30,8 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   plan:
+    # Permite integrar tooling de infraestructura sin ejecutar ni publicar el release.
+    if: vars.DAYWAVE_PAUSE_API_DEPLOY != 'true'
     needs: validate
     runs-on: ubuntu-24.04
     environment: plan
@@ -65,32 +67,36 @@ jobs:
           # Configuración versionada del despliegue: CORS (lo valida infra/config.ts, que rechaza `*`)
           # y el estado de cada Scheduler, solo `true` o `false`.
           config=deploy/production.json
-          jq -e '(.corsAllowedOrigins | type == "array" and all(type == "string")) and (.scheduleEnabled | type == "boolean") and (.playlistScheduleEnabled | type == "boolean") and (.xPostScheduleEnabled | type == "boolean") and (.editorialScheduleEnabled | type == "boolean")' "$config" > /dev/null \
+          jq -e '(.corsAllowedOrigins | type == "array" and all(type == "string")) and (.scheduleEnabled | type == "boolean") and (.playlistScheduleEnabled | type == "boolean") and (.xPostScheduleEnabled | type == "boolean") and (.editorialScheduleEnabled | type == "boolean") and (.socialScheduleEnabled | type == "boolean") and (.socialChannels | type == "array" and all(. == "instagram" or . == "threads" or . == "facebook"))' "$config" > /dev/null \
             || { echo "$config inválido"; exit 1; }
           CORS_ALLOWED_ORIGINS=$(jq -r '.corsAllowedOrigins | join(",")' "$config")
           SCHEDULE_ENABLED_INPUT=$(jq -r '.scheduleEnabled' "$config")
           PLAYLIST_SCHEDULE_ENABLED_INPUT=$(jq -r '.playlistScheduleEnabled' "$config")
           X_POST_SCHEDULE_ENABLED_INPUT=$(jq -r '.xPostScheduleEnabled' "$config")
           EDITORIAL_SCHEDULE_ENABLED_INPUT=$(jq -r '.editorialScheduleEnabled' "$config")
+          SOCIAL_SCHEDULE_ENABLED_INPUT=$(jq -r '.socialScheduleEnabled' "$config")
+          SOCIAL_CHANNELS_INPUT=$(jq -r '.socialChannels | join(",")' "$config")
           export CORS_ALLOWED_ORIGINS
           # Una variable heredada no puede cambiar el estado ni las horas: quedan en los defaults de config.ts.
-          unset PUBLISH_TIME_UTC SCHEDULE_ENABLED PLAYLIST_SCHEDULE_ENABLED PLAYLIST_SYNC_TIME_UTC X_POST_SCHEDULE_ENABLED EDITORIAL_SCHEDULE_ENABLED
-          schedule_context=(-c "scheduleEnabled=$SCHEDULE_ENABLED_INPUT" -c "playlistScheduleEnabled=$PLAYLIST_SCHEDULE_ENABLED_INPUT" -c "xPostScheduleEnabled=$X_POST_SCHEDULE_ENABLED_INPUT" -c "editorialScheduleEnabled=$EDITORIAL_SCHEDULE_ENABLED_INPUT")
+          unset PUBLISH_TIME_UTC SCHEDULE_ENABLED PLAYLIST_SCHEDULE_ENABLED PLAYLIST_SYNC_TIME_UTC X_POST_SCHEDULE_ENABLED EDITORIAL_SCHEDULE_ENABLED SOCIAL_SCHEDULE_ENABLED SOCIAL_CHANNELS
+          schedule_context=(-c "scheduleEnabled=$SCHEDULE_ENABLED_INPUT" -c "playlistScheduleEnabled=$PLAYLIST_SCHEDULE_ENABLED_INPUT" -c "xPostScheduleEnabled=$X_POST_SCHEDULE_ENABLED_INPUT" -c "editorialScheduleEnabled=$EDITORIAL_SCHEDULE_ENABLED_INPUT" -c "socialScheduleEnabled=$SOCIAL_SCHEDULE_ENABLED_INPUT" -c "socialChannels=$SOCIAL_CHANNELS_INPUT")
 
           # Se sintetiza una sola vez y se verifica antes de crear el change set; el deploy usa ese mismo ensamblado.
           npx cdk synth Tracks365ApiStack "${schedule_context[@]}" --quiet --no-lookups
           template=cdk.out/Tracks365ApiStack.template.json
           schedules=$(jq -c '[.Resources[] | select(.Type == "AWS::Scheduler::Schedule") | .Properties | {name: .Name, state: .State, cron: .ScheduleExpression}]' "$template")
           expected() { if [[ "$1" == true ]]; then echo ENABLED; else echo DISABLED; fi; }
-          [[ "$(jq -r 'length' <<< "$schedules")" == 4 ]] || { echo "Se esperaban 4 Schedulers: $schedules"; exit 1; }
+          [[ "$(jq -r 'length' <<< "$schedules")" == 5 ]] || { echo "Se esperaban 5 Schedulers: $schedules"; exit 1; }
           daily=$(jq -c 'map(select(.name == "tracks365-daily-track"))[0]' <<< "$schedules")
           playlist=$(jq -c 'map(select(.name == "tracks365-playlist-sync"))[0]' <<< "$schedules")
           xpost=$(jq -c 'map(select(.name == "tracks365-x-post"))[0]' <<< "$schedules")
           editorial=$(jq -c 'map(select(.name == "tracks365-editorial-tick"))[0]' <<< "$schedules")
+          social=$(jq -c 'map(select(.name == "tracks365-social"))[0]' <<< "$schedules")
           [[ "$(jq -r .state <<< "$daily")" == "$(expected "$SCHEDULE_ENABLED_INPUT")" ]] || { echo "El Scheduler diario no coincide con scheduleEnabled: $daily"; exit 1; }
           [[ "$(jq -r .state <<< "$playlist")" == "$(expected "$PLAYLIST_SCHEDULE_ENABLED_INPUT")" ]] || { echo "El Scheduler de la playlist no coincide con playlistScheduleEnabled: $playlist"; exit 1; }
           [[ "$(jq -r .state <<< "$xpost")" == "$(expected "$X_POST_SCHEDULE_ENABLED_INPUT")" ]] || { echo "El Scheduler de X no coincide con xPostScheduleEnabled: $xpost"; exit 1; }
           [[ "$(jq -r .state <<< "$editorial")" == "$(expected "$EDITORIAL_SCHEDULE_ENABLED_INPUT")" ]] || { echo "El tick editorial no coincide con editorialScheduleEnabled: $editorial"; exit 1; }
+          [[ "$(jq -r .state <<< "$social")" == "$(expected "$SOCIAL_SCHEDULE_ENABLED_INPUT")" ]] || { echo "La distribución en Meta no coincide con socialScheduleEnabled: $social"; exit 1; }
 
           identity=$(aws sts get-caller-identity --output json)
           test "$(jq -r .Account <<< "$identity")" = "$ACCOUNT"

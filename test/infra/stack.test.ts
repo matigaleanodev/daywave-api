@@ -29,6 +29,8 @@ const baseConfig: StackConfig = {
   playlistScheduleEnabled: false,
   xPostScheduleEnabled: false,
   editorialScheduleEnabled: false,
+  socialScheduleEnabled: false,
+  socialChannels: [],
 };
 
 function synth(config: StackConfig = baseConfig): Template {
@@ -42,6 +44,7 @@ function synth(config: StackConfig = baseConfig): Template {
       xPost: Code.fromInline('x'),
       admin: Code.fromInline('x'),
       editorial: Code.fromInline('x'),
+      social: Code.fromInline('x'),
     },
   });
   return Template.fromStack(stack);
@@ -91,9 +94,9 @@ describe('Tracks365ApiStack', () => {
     });
   });
 
-  it('crea seis Lambdas ARM64 con Node.js 24', () => {
+  it('crea siete Lambdas ARM64 con Node.js 24', () => {
     const template = synth();
-    template.resourceCountIs('AWS::Lambda::Function', 6);
+    template.resourceCountIs('AWS::Lambda::Function', 7);
     template.allResourcesProperties('AWS::Lambda::Function', {
       Runtime: 'nodejs24.x',
       Architectures: ['arm64'],
@@ -177,7 +180,8 @@ describe('Tracks365ApiStack', () => {
 
   it('limita la cola asíncrona de la Lambda editorial, aparte de la entrega del Scheduler', () => {
     const template = synth();
-    template.resourceCountIs('AWS::Lambda::EventInvokeConfig', 1);
+    // Editorial y social (sesión 10); la social se verifica en social.test.ts.
+    template.resourceCountIs('AWS::Lambda::EventInvokeConfig', 2);
     template.hasResourceProperties('AWS::Lambda::EventInvokeConfig', {
       FunctionName: {
         Ref: template.getResourceId('AWS::Lambda::Function', {
@@ -225,7 +229,13 @@ describe('Tracks365ApiStack', () => {
       (alarm) => alarm.Properties as Record<string, unknown>,
     );
     expect(alarms.map((a) => a.AlarmName).sort()).toEqual(
-      [FUNCTIONS.editorial, FUNCTIONS.generate, FUNCTIONS.playlist, FUNCTIONS.xpost]
+      [
+        FUNCTIONS.editorial,
+        FUNCTIONS.generate,
+        FUNCTIONS.playlist,
+        FUNCTIONS.xpost,
+        FUNCTIONS.social,
+      ]
         .map((name) => `${name}-errors`)
         .sort(),
     );
@@ -283,7 +293,7 @@ describe('Tracks365ApiStack', () => {
 
   it('programa la playlist a las 12:30 UTC, deshabilitada por defecto y separada de la reposición', () => {
     const template = synth();
-    template.resourceCountIs('AWS::Scheduler::Schedule', 4);
+    template.resourceCountIs('AWS::Scheduler::Schedule', 5);
     template.hasResourceProperties('AWS::Scheduler::Schedule', {
       Name: PLAYLIST_SCHEDULE_NAME,
       ScheduleExpression: 'cron(30 12 * * ? *)',
@@ -376,7 +386,7 @@ describe('Tracks365ApiStack', () => {
       (fn) => fn.Properties.Role,
     );
     expect(roles.sort()).toEqual(
-      (['admin', 'editorial', 'generate', 'http', 'playlist', 'xpost'] as const)
+      (['admin', 'editorial', 'generate', 'http', 'playlist', 'social', 'xpost'] as const)
         .map(roleArn)
         .sort(),
     );

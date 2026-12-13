@@ -15,6 +15,16 @@ export const PARAMETER_KEYS = {
   xConsumerSecret: 'x/consumer-secret',
   xAccessToken: 'x/access-token',
   xAccessTokenSecret: 'x/access-token-secret',
+  // Distribución en Meta (10): Facebook e Instagram con Facebook Login comparten el token de página.
+  metaAppId: 'meta/app-id',
+  metaAppSecret: 'meta/app-secret',
+  metaPageId: 'meta/page-id',
+  metaPageAccessToken: 'meta/page-access-token',
+  metaInstagramUserId: 'meta/instagram-user-id',
+  threadsUserId: 'threads/user-id',
+  // Token de larga duración (60 días): la Lambda social lo renueva y lo reescribe.
+  threadsAccessToken: 'threads/access-token',
+  threadsAccessTokenSeed: 'threads/access-token-seed-sha256',
   openaiApiKey: 'openai/api-key',
   openaiModel: 'openai/model',
   criteriaWeights: 'selection/criteria-weights',
@@ -79,9 +89,13 @@ export class SsmParameterStore implements ParameterStore {
     return values;
   }
 
-  async put(name: string, value: string): Promise<void> {
+  async put(
+    name: string,
+    value: string,
+    type: 'SecureString' | 'String' = 'SecureString',
+  ): Promise<void> {
     await this.#client.send(
-      new PutParameterCommand({ Name: name, Value: value, Type: 'SecureString', Overwrite: true }),
+      new PutParameterCommand({ Name: name, Value: value, Type: type, Overwrite: true }),
     );
   }
 }

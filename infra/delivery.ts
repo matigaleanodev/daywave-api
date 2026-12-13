@@ -34,6 +34,16 @@ export const PLAYLIST_SCHEDULE_NAME = 'tracks365-playlist-sync';
 export const X_POST_SCHEDULE_NAME = 'tracks365-x-post';
 /** Tick horario de la Lambda editorial; se sintetiza siempre deshabilitado salvo autorización. */
 export const EDITORIAL_SCHEDULE_NAME = 'tracks365-editorial-tick';
+/** Distribución en Instagram, Threads y Facebook (sesión 10); se sintetiza siempre deshabilitado. */
+export const SOCIAL_SCHEDULE_NAME = 'tracks365-social';
+/**
+ * Imágenes propias de Daywave para Meta. Instagram y Threads publican imágenes solo por URL: la
+ * Lambda social sube el JPEG bajo `SOCIAL_IMAGE_PREFIX` y entrega a Meta una URL prefirmada de corta
+ * duración. Privado; lo crea la fundación (como el bucket de assets) y no el stack de la API.
+ */
+export const SOCIAL_BUCKET = `tracks365-social-${ACCOUNT}-${REGION}`;
+export const SOCIAL_IMAGE_PREFIX = 'social/';
+export const META_APP_ID_PARAMETER = '/tracks365/meta/app-id';
 /** Avisos operativos de la operación editorial (correo por suscripción confirmada a mano). */
 export const ALERTS_TOPIC_NAME = 'tracks365-editorial-alerts';
 /** Prefijo de las alarmas de CloudWatch del stack (las crea el stack de la API). */
@@ -46,6 +56,7 @@ export const FUNCTIONS = {
   xpost: `${STACK}-xpost`,
   admin: `${STACK}-admin`,
   editorial: `${STACK}-editorial`,
+  social: `${STACK}-social`,
 } as const;
 
 /**
@@ -71,14 +82,41 @@ export const X_SSM_PARAMETERS = [
   'access-token-secret',
 ].map((name) => `${SSM_PREFIX}/x/${name}`);
 
+/**
+ * Credenciales de Meta (sesión 10). Facebook e Instagram usan el token de la página (Facebook Login
+ * for Business); Threads tiene su propio token de 60 días, que la Lambda social renueva y reescribe.
+ */
+export const META_SSM_PARAMETERS = [
+  ...['app-secret', 'page-id', 'page-access-token', 'instagram-user-id'].map(
+    (name) => `${SSM_PREFIX}/meta/${name}`,
+  ),
+  ...['user-id', 'access-token'].map((name) => `${SSM_PREFIX}/threads/${name}`),
+];
+/** Tokens que la Lambda social renueva: el rol los reescribe y `secrets` guarda su huella de siembra. */
+export const SOCIAL_ROTATING_PARAMETERS = [`${SSM_PREFIX}/threads/access-token`];
+
 const parameterArn = (name: string) => `arn:aws:ssm:${REGION}:${ACCOUNT}:parameter${name}`;
 
-/** Roles que crea la fundación y que el stack de la API solo importa. */
+/**
+ * Roles que crea la fundación y que el stack de la API solo importa, agrupados por boundary. Cada
+ * boundary es una política administrada de como mucho 6144 caracteres: con la distribución en Meta
+ * (sesión 10) la de ejecución y la de entrega no entraban, así que la Lambda social tiene su propia
+ * boundary (`distribution`) y el rol de CloudFormation del stack de la API también (`deploy`).
+ */
 const BOUNDARY_ROLES = {
   runtime: ['http', 'generate', 'playlist', 'scheduler', 'xpost', 'admin', 'editorial'],
-  delivery: ['cloudformation', 'prepare', 'execute', 'secrets'],
+  distribution: ['social', 'meta-secrets', 'social-operator'],
+  delivery: ['prepare', 'execute', 'secrets'],
+  deploy: ['cloudformation'],
 } as const;
-export const ROLE_NAMES = [...BOUNDARY_ROLES.runtime, ...BOUNDARY_ROLES.delivery] as const;
+/** Grupos de roles de ejecución (los asume un servicio de AWS para correr código del proyecto). */
+export const RUNTIME_BOUNDARY_GROUPS = ['runtime', 'distribution'] as const;
+export const ROLE_NAMES = [
+  ...BOUNDARY_ROLES.runtime,
+  ...BOUNDARY_ROLES.distribution,
+  ...BOUNDARY_ROLES.delivery,
+  ...BOUNDARY_ROLES.deploy,
+] as const;
 export type RoleName = (typeof ROLE_NAMES)[number];
 
 /** Roles de la propia fundación: los crea el administrador, no el stack de fundación. */
@@ -88,15 +126,18 @@ export const roleArn = (name: string) => `arn:aws:iam::${ACCOUNT}:role/${PREFIX}
 const LEGACY_CEILING = `arn:aws:iam::${ACCOUNT}:policy/${PREFIX}ceiling`;
 export const BOUNDARY_NAMES = {
   runtime: `${PREFIX}runtime-ceiling`,
+  distribution: `${PREFIX}distribution-ceiling`,
   delivery: `${PREFIX}delivery-ceiling`,
+  deploy: `${PREFIX}deploy-ceiling`,
 } as const;
 export type BoundaryGroup = keyof typeof BOUNDARY_NAMES;
 const boundaryArn = (group: BoundaryGroup) =>
   `arn:aws:iam::${ACCOUNT}:policy/${BOUNDARY_NAMES[group]}`;
-const boundaryGroups: BoundaryGroup[] = ['runtime', 'delivery'];
+export const BOUNDARY_GROUPS = Object.keys(BOUNDARY_NAMES) as BoundaryGroup[];
 
-export const roleBoundary = (name: RoleName) =>
-  boundaryArn(BOUNDARY_ROLES.runtime.some((role) => role === name) ? 'runtime' : 'delivery');
+export const roleGroup = (name: RoleName): BoundaryGroup =>
+  BOUNDARY_GROUPS.find((group) => (BOUNDARY_ROLES[group] as readonly string[]).includes(name))!;
+export const roleBoundary = (name: RoleName) => boundaryArn(roleGroup(name));
 export const OIDC_PROVIDER = `arn:aws:iam::${ACCOUNT}:oidc-provider/token.actions.githubusercontent.com`;
 
 /**
@@ -115,6 +156,7 @@ type Json = Record<string, unknown>;
 
 const stackArn = (stack: string) => `arn:aws:cloudformation:${REGION}:${ACCOUNT}:stack/${stack}/*`;
 const assetArn = `arn:aws:s3:::${BUCKET}/${ASSET_PREFIX}*`;
+const socialImagesArn = `arn:aws:s3:::${SOCIAL_BUCKET}/${SOCIAL_IMAGE_PREFIX}*`;
 const tableArn = `arn:aws:dynamodb:${REGION}:${ACCOUNT}:table/${TABLE_NAME}`;
 export const alertsTopicArn = `arn:aws:sns:${REGION}:${ACCOUNT}:${ALERTS_TOPIC_NAME}`;
 const scheduleArn = (name: string) =>
@@ -224,6 +266,13 @@ export const PLAYLIST_WRITE_PARTITIONS = ['PLAYLIST', 'PLAYLIST#*', 'PLAYLIST_LO
 export const EXTRA_READ_PARTITIONS = ['EXTRA'] as const;
 
 /**
+ * Distribución (sesión 10): un registro `DIST` por edición y canal. La Lambda social lee las
+ * proyecciones públicas (ordinaria y extraordinaria) y su estado; nunca la planificación editorial.
+ */
+export const SOCIAL_WRITE_PARTITIONS = ['DIST'] as const;
+export const SOCIAL_READ_PARTITIONS = ['TRACK', 'EXTRA', ...SOCIAL_WRITE_PARTITIONS] as const;
+
+/**
  * Admin y editorial usan los mismos casos de uso. Las transacciones condicionales piden cada acción
  * por ítem (Put, Delete y ConditionCheck); no hay Scan ni UpdateItem.
  */
@@ -330,6 +379,22 @@ export function rolePolicies(): Record<RoleName, Json[]> {
       allow(['dynamodb:UpdateItem'], [tableArn], leadingKeys('xpost')),
       allow(['ssm:GetParameters'], X_SSM_PARAMETERS.map(parameterArn)),
     ],
+    // Distribución en Meta: lee las ediciones visibles y su estado por canal, escribe solo `DIST`
+    // (reserva condicional y resultado), sube sus imágenes y renueva el token de Threads.
+    social: [
+      lambdaLogs(FUNCTIONS.social),
+      allow(
+        ['dynamodb:GetItem', 'dynamodb:Query'],
+        [tableArn],
+        leadingKeys(...SOCIAL_READ_PARTITIONS),
+      ),
+      // DIST avanza solo con UpdateItem condicional (reserva, resultado, reconciliación).
+      allow(['dynamodb:UpdateItem'], [tableArn], leadingKeys(...SOCIAL_WRITE_PARTITIONS)),
+      allow(['ssm:GetParameters'], META_SSM_PARAMETERS.map(parameterArn)),
+      // El token de Threads se lee con su fecha de modificación para saber si toca renovarlo.
+      allow(['ssm:GetParameter', 'ssm:PutParameter'], SOCIAL_ROTATING_PARAMETERS.map(parameterArn)),
+      allow(['s3:GetObject', 's3:PutObject'], [socialImagesArn]),
+    ],
     // API protegida: casos de uso editoriales y del catálogo. Sin credenciales de terceros.
     admin: [lambdaLogs(FUNCTIONS.admin), ...adminData()],
     // Tick editorial: casos de uso, avisos por SNS y lectura de disponibilidad en Spotify con la
@@ -343,10 +408,39 @@ export function rolePolicies(): Record<RoleName, Json[]> {
         [SSM_PARAMETERS.spotifyClientId, SSM_PARAMETERS.spotifyClientSecret].map(parameterArn),
       ),
     ],
+    // El ensayo opera sobre la misma tabla y bucket, con claves DISTPRE e imágenes pre_.
+    'social-operator': [
+      allow(
+        ['dynamodb:GetItem', 'dynamodb:Query'],
+        [tableArn],
+        leadingKeys('TRACK', 'EXTRA', 'DISTPRE'),
+      ),
+      allow(['dynamodb:UpdateItem'], [tableArn], leadingKeys('DISTPRE')),
+      allow(
+        ['s3:GetObject', 's3:PutObject'],
+        [`arn:aws:s3:::${SOCIAL_BUCKET}/${SOCIAL_IMAGE_PREFIX}pre_*`],
+      ),
+      allow(['ssm:GetParameters'], META_SSM_PARAMETERS.map(parameterArn)),
+      allow(
+        ['ssm:GetParameter'],
+        [META_APP_ID_PARAMETER, ...SOCIAL_ROTATING_PARAMETERS].map(parameterArn),
+      ),
+    ],
+    'meta-secrets': [
+      allow(
+        ['ssm:GetParameters', 'ssm:PutParameter'],
+        [
+          ...META_SSM_PARAMETERS,
+          META_APP_ID_PARAMETER,
+          ...SOCIAL_ROTATING_PARAMETERS.map((name) => `${name}-seed-sha256`),
+        ].map(parameterArn),
+      ),
+      allow(['ssm:GetParameterHistory'], SOCIAL_ROTATING_PARAMETERS.map(parameterArn)),
+    ],
     // Sincroniza los parámetros exactos y respeta el refresh token de Spotify si ya rotó.
     secrets: [
       // Historial solo del refresh token: detecta un valor de la fuente que ya fue reemplazado.
-      allow(['ssm:GetParameterHistory'], [parameterArn(SSM_PARAMETERS.spotifyRefreshToken)]),
+      allow(['ssm:GetParameterHistory'], [SSM_PARAMETERS.spotifyRefreshToken].map(parameterArn)),
       allow(
         ['ssm:GetParameters', 'ssm:PutParameter'],
         [
@@ -366,6 +460,7 @@ export function rolePolicies(): Record<RoleName, Json[]> {
           functionArn(FUNCTIONS.playlist),
           functionArn(FUNCTIONS.xpost),
           functionArn(FUNCTIONS.editorial),
+          functionArn(FUNCTIONS.social),
         ],
       ),
     ],
@@ -441,11 +536,11 @@ export function rolePolicies(): Record<RoleName, Json[]> {
           'lambda:UpdateFunctionEventInvokeConfig',
           'lambda:DeleteFunctionEventInvokeConfig',
         ],
-        [functionArn(FUNCTIONS.editorial + ':$LATEST')],
+        [functionArn(FUNCTIONS.editorial + ':$LATEST'), functionArn(FUNCTIONS.social + ':$LATEST')],
       ),
       allow(
         ['iam:PassRole'],
-        ['http', 'generate', 'playlist', 'xpost', 'admin', 'editorial'].map(roleArn),
+        ['http', 'generate', 'playlist', 'xpost', 'admin', 'editorial', 'social'].map(roleArn),
         {
           StringEquals: { 'iam:PassedToService': 'lambda.amazonaws.com' },
         },
@@ -460,9 +555,13 @@ export function rolePolicies(): Record<RoleName, Json[]> {
           'scheduler:UpdateSchedule',
           'scheduler:DeleteSchedule',
         ],
-        [SCHEDULE_NAME, PLAYLIST_SCHEDULE_NAME, X_POST_SCHEDULE_NAME, EDITORIAL_SCHEDULE_NAME].map(
-          scheduleArn,
-        ),
+        [
+          SCHEDULE_NAME,
+          PLAYLIST_SCHEDULE_NAME,
+          X_POST_SCHEDULE_NAME,
+          EDITORIAL_SCHEDULE_NAME,
+          SOCIAL_SCHEDULE_NAME,
+        ].map(scheduleArn),
       ),
       allow(
         [
@@ -539,6 +638,7 @@ export const roleTrust = (name: RoleName): Json => {
     case 'xpost':
     case 'admin':
     case 'editorial':
+    case 'social':
       return serviceTrust('lambda.amazonaws.com');
     case 'scheduler':
       return serviceTrust('scheduler.amazonaws.com');
@@ -549,7 +649,10 @@ export const roleTrust = (name: RoleName): Json => {
     case 'execute':
       return githubTrust(ENVIRONMENTS.production);
     case 'secrets':
+    case 'meta-secrets':
       return githubTrust(ENVIRONMENTS.secrets);
+    case 'social-operator':
+      return githubTrust(ENVIRONMENTS.foundation);
   }
 };
 
@@ -632,11 +735,25 @@ export function foundationPipelinePolicy(): Json {
   ]);
 }
 
+/** Roles que existían cuando había una única boundary (`tracks365-ceiling`). */
+const LEGACY_BOUNDARY_ROLES = [
+  'http',
+  'generate',
+  'playlist',
+  'scheduler',
+  'admin',
+  'editorial',
+  'cloudformation',
+  'prepare',
+  'execute',
+  'secrets',
+] as const satisfies readonly RoleName[];
+
 /** Rol que usa CloudFormation para el stack de fundación: crea roles solo bajo la boundary. */
 export function foundationCloudformationPolicy(allowLegacyRollback = false): Json {
   const roles = ROLE_NAMES.map(roleArn);
   return policy([
-    ...boundaryGroups.map((group) =>
+    ...BOUNDARY_GROUPS.map((group) =>
       allow(
         ['iam:CreateRole', 'iam:PutRolePermissionsBoundary'],
         BOUNDARY_ROLES[group].map(roleArn),
@@ -645,14 +762,17 @@ export function foundationCloudformationPolicy(allowLegacyRollback = false): Jso
         },
       ),
     ),
-    // Solo la transición admite restaurar la boundary anterior a los roles preexistentes.
+    // Solo la transición admite restaurar la boundary anterior a los roles preexistentes: la única
+    // `tracks365-ceiling` y, desde la sesión 10, la de entrega para el rol de CloudFormation, que
+    // pasa a la boundary `deploy`. Los roles nuevos (`social`) nacen con la suya.
     ...(allowLegacyRollback
       ? [
-          allow(
-            ['iam:PutRolePermissionsBoundary'],
-            ROLE_NAMES.filter((role) => role !== 'xpost').map(roleArn),
-            { StringEquals: { 'iam:PermissionsBoundary': LEGACY_CEILING } },
-          ),
+          allow(['iam:PutRolePermissionsBoundary'], LEGACY_BOUNDARY_ROLES.map(roleArn), {
+            StringEquals: { 'iam:PermissionsBoundary': LEGACY_CEILING },
+          }),
+          allow(['iam:PutRolePermissionsBoundary'], [roleArn('cloudformation')], {
+            StringEquals: { 'iam:PermissionsBoundary': boundaryArn('delivery') },
+          }),
         ]
       : []),
     allow(
@@ -692,7 +812,7 @@ export function foundationCloudformationPolicy(allowLegacyRollback = false): Jso
         's3:GetLifecycleConfiguration',
         's3:PutLifecycleConfiguration',
       ],
-      [`arn:aws:s3:::${BUCKET}`],
+      [`arn:aws:s3:::${BUCKET}`, `arn:aws:s3:::${SOCIAL_BUCKET}`],
     ),
   ]);
 }
