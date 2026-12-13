@@ -51,6 +51,9 @@ import {
 } from './x-note.ts';
 import { availabilityOf } from './availability.ts';
 
+/** Formato de los identificadores de idempotencia de las órdenes (CLI, API y tick). */
+export const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,100}$/;
+
 export type EditorialErrorCode =
   | 'INVALID'
   | 'NOT_FOUND'
@@ -192,7 +195,7 @@ export function createEditorialService({
     body: (tx: Tx) => Promise<Result<T>>,
   ): Promise<Outcome<T>> {
     const { requestId = `req_${newId()}`, actor = 'mati', reason, dryRun = false } = command;
-    if (!/^[A-Za-z0-9_-]{1,100}$/.test(requestId)) fail('INVALID', 'requestId no válido');
+    if (!REQUEST_ID_PATTERN.test(requestId)) fail('INVALID', 'requestId no válido');
     const fingerprint = createHash('sha256')
       .update(canonical([name, payload, actor, reason ?? null]))
       .digest('hex');

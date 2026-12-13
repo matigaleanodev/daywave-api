@@ -15,6 +15,7 @@ export type AdminErrorCode =
   | 'REVIEW_REQUIRED'
   | 'DATE_TAKEN'
   | 'VERSION_CONFLICT'
+  | 'EDITORIAL_MODEL_INACTIVE'
   | 'REQUEST_REUSED'
   | 'ALREADY_VISIBLE'
   | 'PINNED'
@@ -62,3 +63,9 @@ export const routeNotFound = () => new AdminError('ROUTE_NOT_FOUND', 404, 'Route
 export const forbidden = () => new AdminError('FORBIDDEN', 403, 'Forbidden');
 export const notImplemented = (what: string) =>
   new AdminError('NOT_IMPLEMENTED', 501, `${what} is not available yet`);
+export const editorialModelInactive = () =>
+  new AdminError(
+    'EDITORIAL_MODEL_INACTIVE',
+    409,
+    'The editorial model is not active: run and verify the initial load first',
+  );

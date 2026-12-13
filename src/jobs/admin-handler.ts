@@ -7,6 +7,7 @@ import { createBankService } from '../editorial/bank.ts';
 import { DynamoEditorialStore } from '../editorial/dynamo-store.ts';
 import { createEditorialService } from '../editorial/service.ts';
 import { createProtectionReader } from '../editorial/weekly-close.ts';
+import { EDITORIAL_MARKER } from '../tracks/legacy-guard.ts';
 
 function requiredEnv(env: NodeJS.ProcessEnv, name: string): string {
   const value = env[name];
@@ -26,6 +27,7 @@ export function createAdminDependencies(env: NodeJS.ProcessEnv): AdminAppOptions
   const catalog = new DynamoCatalogRepository(client, tableName);
   return {
     accountId,
+    modelActive: async () => (await store.get(EDITORIAL_MARKER.pk, EDITORIAL_MARKER.date)) !== null,
     service: createEditorialService({ store, catalog }),
     alerts: createAlertService({ store }),
     protection: createProtectionReader({ store }),

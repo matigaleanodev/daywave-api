@@ -18,7 +18,13 @@ import type { IsoDate } from '../shared/dates.ts';
 import { availabilityOf, type LinkWithAvailability } from './availability.ts';
 import { approvalsOf, candidateOf, loadSong } from './context.ts';
 import { evaluate } from './rules.ts';
-import { EditorialError, type Command, type EditorialService, type Outcome } from './service.ts';
+import {
+  EditorialError,
+  REQUEST_ID_PATTERN,
+  type Command,
+  type EditorialService,
+  type Outcome,
+} from './service.ts';
 import { EditorialConflictError, type EditorialStore } from './store.ts';
 import { RULES_VERSION, type Actor, type EditorialEvent, type Entry, type Veto } from './types.ts';
 import { UnitOfWork } from './unit-of-work.ts';
@@ -190,7 +196,7 @@ export function createBankService({
     body: (tx: Tx) => Promise<{ data: T; warnings?: string[] }>,
   ): Promise<Outcome<T>> {
     const { requestId = `req_${newId()}`, actor = 'mati', reason, dryRun = false } = command;
-    if (!/^[A-Za-z0-9_-]{1,100}$/.test(requestId)) fail('INVALID', 'requestId no válido');
+    if (!REQUEST_ID_PATTERN.test(requestId)) fail('INVALID', 'requestId no válido');
     const fingerprint = createHash('sha256')
       .update(canonical([name, payload, actor, reason ?? null]))
       .digest('hex');

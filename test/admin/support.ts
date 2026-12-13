@@ -35,10 +35,15 @@ function pathParameters(method: string, path: string) {
   return undefined;
 }
 
-export function adminClient(options: Omit<AdminAppOptions, 'accountId'> & { accountId?: string }) {
+export function adminClient(
+  options: Omit<AdminAppOptions, 'accountId' | 'modelActive'> &
+    Partial<Pick<AdminAppOptions, 'accountId' | 'modelActive'>>,
+) {
   const logs: string[] = [];
   const handler = createAdminHandler({
     accountId: ACCOUNT,
+    // Por defecto, una tabla con la carga inicial hecha.
+    modelActive: () => Promise.resolve(true),
     log: (line) => logs.push(line),
     ...options,
   });

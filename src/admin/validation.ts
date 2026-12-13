@@ -8,7 +8,8 @@ import { AdminError, invalidBody, invalidPath, invalidQuery } from './errors.ts'
 export const MAX_BODY_BYTES = 16 * 1024;
 /** Identificadores del dominio (ent_, wrk_, art_, …) y de idempotencia. */
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
-export const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/;
+/** Subconjunto del formato del dominio (`REQUEST_ID_PATTERN`): lo que pasa acá, pasa allá. */
+export const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{7,99}$/;
 
 type Spec =
   | { kind: 'string'; max: number; pattern?: RegExp; required?: boolean }
@@ -38,7 +39,7 @@ export type Parsed<T extends Record<string, Spec>> = {
 
 /** Campos comunes de toda escritura. `requestId` es obligatorio: hace idempotente la orden. */
 export const COMMAND_FIELDS = {
-  requestId: { kind: 'string', max: 128, pattern: REQUEST_ID, required: true },
+  requestId: { kind: 'string', max: 100, pattern: REQUEST_ID, required: true },
   reason: { kind: 'string', max: 500 },
   dryRun: { kind: 'boolean' },
 } as const satisfies Record<string, Spec>;

@@ -86,6 +86,29 @@ describe('API admin: acceso', () => {
   });
 });
 
+describe('API admin: sin carga inicial', () => {
+  it('no escribe ni activa el modelo editorial; las lecturas y los ensayos siguen', async () => {
+    const w = world([work(1)]);
+    const id = await w.approved(1);
+    const { call } = adminClient({ service: w.service, modelActive: () => Promise.resolve(false) });
+    const path = `/api/admin/days/${DATE}`;
+    const write = await call('PUT', path, { body: cmd('req-inactive-01', { entryId: id }) });
+    expect(write.status).toBe(409);
+    expect(write.body.error.code).toBe('EDITORIAL_MODEL_INACTIVE');
+    const veto = await call('PUT', '/api/admin/vetoes/work/wrk_1', {
+      body: cmd('req-inactive-02', { reason: 'prueba' }),
+    });
+    expect(veto.body.error.code).toBe('EDITORIAL_MODEL_INACTIVE');
+    const dry = await call('PUT', path, {
+      body: cmd('req-inactive-03', { entryId: id, dryRun: true }),
+    });
+    expect(dry.status).toBe(200);
+    expect((await call('GET', '/api/admin/entries')).status).toBe(200);
+    expect(await w.store.get('CONFIG', 'editorial-model')).toBeNull();
+    expect(await w.store.list('DAY')).toEqual([]);
+  });
+});
+
 describe('API admin: validación estricta', () => {
   it('exige JSON, requestId y rechaza campos desconocidos', async () => {
     const { call, w } = setup();
@@ -109,6 +132,21 @@ describe('API admin: validación estricta', () => {
     const shortId = await call('PUT', path, { body: cmd('short', { entryId: id }) });
     expect(shortId.body.error.message).toBe('requestId has an invalid format');
     expect(await w.store.list('DAY')).toEqual([]);
+  });
+
+  it('solo acepta requestId que el dominio también acepta', async () => {
+    const { call, w } = setup();
+    const id = await w.approved(1);
+    const path = `/api/admin/days/${DATE}`;
+    for (const requestId of ['req.probe-02', 'req:probe-02', `r${'x'.repeat(100)}`]) {
+      const response = await call('PUT', path, { body: cmd(requestId, { entryId: id }) });
+      expect(response.status).toBe(400);
+      expect(response.body.error.code).toBe('INVALID_BODY');
+    }
+    const longest = await call('PUT', path, {
+      body: cmd(`r${'x'.repeat(99)}`, { entryId: id }),
+    });
+    expect(longest.status).toBe(200);
   });
 
   it('limita el tamaño del cuerpo', async () => {
