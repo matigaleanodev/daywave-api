@@ -49,6 +49,7 @@ import {
   type XPostStatus,
   type XPostView,
 } from './x-note.ts';
+import { availabilityOf } from './availability.ts';
 
 export type EditorialErrorCode =
   | 'INVALID'
@@ -468,10 +469,8 @@ export function createEditorialService({
       accepted: [...new Set([...day.acceptedReviews, ...(entry.selection?.acceptedReviews ?? [])])],
     });
     const code = (r: { rule: string; code: string }) => `${r.rule}:${r.code}`;
-    const status = (link as { availability?: { status?: string } } | undefined)?.availability
-      ?.status;
-    const availability =
-      status === 'ok' || status === 'unavailable' ? status : link ? 'unknown' : undefined;
+    // Solo vale la disponibilidad comprobada para la pista enlazada hoy.
+    const availability = link ? availabilityOf(link) : undefined;
     const blocking = [
       ...evaluation.blocking.map(code),
       ...pending.filter((p) => HARD_PENDING.has(p)),

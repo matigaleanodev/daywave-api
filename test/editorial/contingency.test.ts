@@ -33,7 +33,10 @@ async function setAvailability(store: EditorialStore, recordingId: string, statu
       item: {
         ...link,
         version: (link.version ?? 0) + 1,
-        data: { ...(link.data as object), availability: { status, checkedAt: 'x' } },
+        data: {
+          ...(link.data as object),
+          availability: { trackId: (link.data as { trackId: string }).trackId, status },
+        },
       },
       expect: link.version ?? 'absent',
     },
@@ -228,6 +231,30 @@ describe('contingencia editorial', () => {
     await setAvailability(w.store, 'rec_1', 'unavailable');
     expect(await w.contingency.resolve(FIRM)).toMatchObject({ action: 'replaced', to: w.ids[1] });
     expect((await dayOf(w.store, FIRM))?.entryId).toBe(w.ids[1]);
+  });
+
+  it('una caída comprobada para otra pista no compromete la edición', async () => {
+    const w = await setup(2);
+    await w.service.assign(FIRM, w.ids[0]!);
+    await setBank(w.store, [w.ids[1]!]);
+    w.clock.now = AFTER_CLOSE;
+    const link = (await w.store.get('LINK', 'spotify#rec_1'))!;
+    await w.store.transact([
+      {
+        type: 'put',
+        item: {
+          ...link,
+          version: (link.version ?? 0) + 1,
+          data: {
+            ...(link.data as object),
+            availability: { trackId: 'otraPista000000000000', status: 'unavailable' },
+          },
+        },
+        expect: link.version ?? 'absent',
+      },
+    ]);
+    expect(await w.contingency.resolve(FIRM)).toMatchObject({ action: 'kept', step: 1 });
+    expect((await dayOf(w.store, FIRM))?.entryId).toBe(w.ids[0]);
   });
 
   it('una reserva con la pista no disponible no se usa', async () => {

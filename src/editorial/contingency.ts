@@ -9,6 +9,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { CatalogRepository } from '../catalog/repository.ts';
+import { isConfirmedUnavailable, type LinkWithAvailability } from './availability.ts';
 import type { IsoDate } from '../shared/dates.ts';
 import { addDays } from '../shared/dates.ts';
 import { EDITORIAL_MARKER } from '../tracks/legacy-guard.ts';
@@ -47,10 +48,6 @@ export interface ContingencyOptions {
   allowFlexible?: boolean;
 }
 
-interface LinkData {
-  availability?: { status?: string };
-}
-
 export function createContingency({
   store,
   service,
@@ -80,7 +77,7 @@ export function createContingency({
     if (entry.dateBound && entry.dateBound !== date) return false;
     const link = await store.get('LINK', `spotify#${entry.recordingId}`);
     if (!link) return false;
-    return (link.data as LinkData).availability?.status !== 'unavailable';
+    return !isConfirmedUnavailable(link.data as LinkWithAvailability);
   }
 
   async function entryOf(id: string) {
