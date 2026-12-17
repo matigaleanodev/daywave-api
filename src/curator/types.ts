@@ -92,6 +92,8 @@ export interface DraftNotes {
   claims: Claim[];
   /** Redacciones hechas (1 o 2: una sola re-redacción ante hallazgos). */
   attempts: number;
+  /** La nota cita una efeméride de esa fecha: moverla exige notas nuevas (`Entry.dateBound`). */
+  dateBound?: IsoDate;
 }
 
 export type FindingKind =
@@ -101,7 +103,11 @@ export type FindingKind =
   | 'lyrics'
   | 'listening-claim'
   | 'loose-figure'
-  | 'format';
+  | 'format'
+  /** A-2: falta la nota en un idioma. */
+  | 'missing-language'
+  /** A-6: la redacción o la selección declaran no conocer bien la canción. */
+  | 'uncertain-appreciation';
 
 export interface NoteFinding {
   kind: FindingKind;
