@@ -20,6 +20,11 @@ export function formatEvaluation(e: ShadowEvaluation): string[] {
   const lines = [
     `Evaluación en sombra ${e.window.from} → ${e.window.to} (${e.window.dates} fechas)`,
     `Corridas: ${e.runs.count} · versiones: ${e.runs.versions.join(', ') || 'ninguna'} · modelo: ${e.runs.usage.calls} llamadas, ${e.runs.usage.inputTokens} + ${e.runs.usage.outputTokens} tokens`,
+    ...(e.runs.rehearsals.length > 0
+      ? [
+          `Corridas de ensayo excluidas (modelo guionado o guía sin publicar): ${e.runs.rehearsals.join(', ')}`,
+        ]
+      : []),
     `Propuestas: ${e.coverage.withProposal} · propuestas ${e.coverage.byStatus.proposed}, revisión ${e.coverage.byStatus['needs-review']}, frenadas por reglas ${e.coverage.byStatus['rejected-by-rules']}, fallidas ${e.coverage.byStatus.failed}`,
     '',
     'Criterios para pedir la activación (política §8)',

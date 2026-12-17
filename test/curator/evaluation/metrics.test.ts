@@ -261,4 +261,22 @@ describe('evaluateShadow', () => {
     expect(e.reviews.taste.dislike).toBe(1);
     expect(e.reviews.surprise).toBe(1);
   });
+
+  it('no cuenta los ensayos con modelo guionado o guía sin publicar (H4-6)', () => {
+    const scripted = { ...run('ensayo', '2027-02-01', '2027-02-02', '2027-01-08T10:00:00Z') };
+    scripted.versions = { ...scripted.versions, model: 'scripted-file' };
+    const draft = { ...run('borrador', '2027-02-01', '2027-02-02', '2027-01-08T11:00:00Z') };
+    draft.versions = { ...draft.versions, guide: 'draft-1a2b3c4d' };
+    const e = evaluateShadow(
+      base({
+        runs: [scripted, draft],
+        proposals: [proposal('2027-02-01', 'ensayo'), proposal('2027-02-02', 'borrador')],
+        reviews: [review('2027-02-01', 'ensayo'), review('2027-02-02', 'borrador')],
+      }),
+    );
+    expect(e.runs).toMatchObject({ count: 0, rehearsals: ['ensayo', 'borrador'] });
+    expect(e.coverage.withProposal).toBe(0);
+    expect(e.criteria.evaluatedDates.actual).toBe(0);
+    expect(formatEvaluation(e).join('\n')).toContain('Corridas de ensayo excluidas');
+  });
 });

@@ -62,7 +62,13 @@ export interface CriterionResult {
 
 export interface ShadowEvaluation {
   window: { from: IsoDate; to: IsoDate; dates: number };
-  runs: { count: number; versions: string[]; usage: ModelUsage };
+  runs: {
+    count: number;
+    versions: string[];
+    usage: ModelUsage;
+    /** Corridas de ensayo (modelo guionado o guía sin publicar): no cuentan para la evaluación. */
+    rehearsals: string[];
+  };
   /** Propuesta evaluada por fecha: la revisada más reciente o, si no hay, la de la última corrida. */
   coverage: { withProposal: number; byStatus: Record<ProposalStatus, number> };
   reviews: {
@@ -175,11 +181,20 @@ const jaccard = (a: Set<string>, b: Set<string>) => {
 };
 
 /** Elige la propuesta que representa a cada fecha. */
+/**
+ * Un ensayo (respuestas guionadas o una guía sin publicar) no es el curador real: sus propuestas no
+ * cuentan para el período de observación aunque estén guardadas en `SHADOW#`.
+ */
+export const isRehearsalRun = (run: Pick<ShadowRun, 'versions'>) =>
+  run.versions.model.startsWith('scripted') || run.versions.guide.startsWith('draft-');
+
 export function evaluatedProposals(
   input: EvaluationInput,
   reviews: Map<string, ShadowReview>,
 ): { proposal: ShadowProposal; review?: ShadowReview }[] {
-  const startedAt = new Map(input.runs.map((r) => [r.runId, r.startedAt]));
+  const startedAt = new Map(
+    input.runs.filter((r) => !isRehearsalRun(r)).map((r) => [r.runId, r.startedAt]),
+  );
   const byDate = new Map<IsoDate, ShadowProposal[]>();
   for (const p of input.proposals) {
     if (p.date < input.from || p.date > input.to) continue;
@@ -250,7 +265,9 @@ function genreStreaks(rows: { date: IsoDate; genre?: string }[]) {
 
 export function evaluateShadow(full: EvaluationInput): ShadowEvaluation {
   // Solo las corridas que tocan el tramo cuentan para uso y versiones.
-  const input = { ...full, runs: full.runs.filter((r) => r.from <= full.to && r.to >= full.from) };
+  const touching = full.runs.filter((r) => r.from <= full.to && r.to >= full.from);
+  const input = { ...full, runs: touching.filter((r) => !isRehearsalRun(r)) };
+  const rehearsals = touching.filter(isRehearsalRun).map((r) => r.runId);
   const windowDates = datesBetween(input.from, input.to);
   const reviews = latestReviews(input.reviews);
   const chosen = evaluatedProposals(input, reviews);
@@ -375,7 +392,7 @@ export function evaluateShadow(full: EvaluationInput): ShadowEvaluation {
 
   return {
     window: { from: input.from, to: input.to, dates: windowDates.length },
-    runs: { count: input.runs.length, versions, usage },
+    runs: { count: input.runs.length, versions, usage, rehearsals },
     coverage: { withProposal: withCandidate.length, byStatus },
     reviews: {
       reviewedDates: reviewed.length,

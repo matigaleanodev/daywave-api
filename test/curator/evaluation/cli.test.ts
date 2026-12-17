@@ -105,10 +105,13 @@ describe('curator review and report', () => {
     expect(await run('report', '--from=2027-02-10', '--to=2027-02-11', '--json')).toBe(0);
     const report = JSON.parse(output()) as {
       readyForAuthorization: boolean;
+      runs: { rehearsals: string[] };
       facts: { confirmedFalse: number };
     };
     expect(report.readyForAuthorization).toBe(false);
-    expect(report.facts.confirmedFalse).toBe(1);
+    // Corrida con respuestas guionadas y guía sin publicar: es un ensayo y no cuenta.
+    expect(report.runs.rehearsals).toEqual(['ensayo-1']);
+    expect(report.facts.confirmedFalse).toBe(0);
     expect(await run('report', '--from=2027-02-11', '--to=2027-02-10')).toBe(2);
   });
 });
