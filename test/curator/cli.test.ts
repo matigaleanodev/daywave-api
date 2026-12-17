@@ -120,6 +120,26 @@ describe('curator command', () => {
     ).toBe(2);
   });
 
+  it('keeps rehearsals out of the real table', async () => {
+    lines = [];
+    const code = await runCuratorCli(
+      [
+        'shadow',
+        '--from=2027-02-10',
+        '--to=2027-02-11',
+        `--model-file=${path.join(dir, 'modelo.json')}`,
+        '--write',
+      ],
+      {
+        env: { AWS_PROFILE: 'daywave' },
+        log: (line) => lines.push(line),
+        backend: () => Promise.reject(new Error('no debería conectarse')),
+      },
+    );
+    expect(code).toBe(2);
+    expect(output()).toContain('solo con --local o --dynamodb-endpoint');
+  });
+
   it('validates dates', async () => {
     expect(await run('proposals', '10-02-2027')).toBe(2);
     expect(await run('shadow', '--from=2027-02-12', '--to=2027-02-10', '--model-file=x')).toBe(2);

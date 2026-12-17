@@ -41,7 +41,8 @@ export const CURATOR_USAGE = `Uso: node scripts/curator.ts <orden>
 ${EVALUATION_USAGE}
 Opciones: --write  --json
 Destino: --local [--dir=.tmp/catalog] | --dynamodb-endpoint=http://127.0.0.1:8000 | AWS_PROFILE
-Modelo: esta etapa no trae un adaptador real; --model-file usa respuestas guionadas (ensayo).
+Modelo: esta etapa no trae un adaptador real; --model-file usa respuestas guionadas (ensayo,
+  que con --write solo se guarda en --local o --dynamodb-endpoint).
 Sin --write no se guarda nada (dry-run).`;
 
 const options = {
@@ -146,6 +147,16 @@ export async function runCuratorCli(
       if (!isIsoDate(v)) throw new UsageError(`${what} debe ser una fecha AAAA-MM-DD`);
       return v;
     };
+
+    // Un ensayo (respuestas guionadas o guía sin publicar) no se guarda en la tabla real: lo que
+    // entra en SHADOW# no se puede borrar y ensuciaría el período de observación.
+    const rehearsal = values['model-file'] || values['guide-file'];
+    const local = values.local || values['dynamodb-endpoint'];
+    if (name === 'shadow' && values.write && rehearsal && !local) {
+      throw new UsageError(
+        '--write con --model-file o --guide-file solo con --local o --dynamodb-endpoint (ensayo)',
+      );
+    }
 
     let backend: CuratorBackend;
     let persist = async () => {};
