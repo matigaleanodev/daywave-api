@@ -9,6 +9,7 @@ import type { IsoDate } from '../../shared/dates.ts';
 import { datesBetween } from '../context.ts';
 import { assertSpotifyFree } from '../spotify-guard.ts';
 import type { ModelUsage, ProposalStatus, ShadowProposal, ShadowRun } from '../types.ts';
+import type { Revalidation } from './revalidate.ts';
 import { latestReviews, type ReviewDecision, type ShadowReview } from './review.ts';
 
 /** Criterios de activación de la política 1.3 (§8, P-8). Cambiarlos es cambiar la política. */
@@ -35,6 +36,8 @@ export interface EvaluationInput {
   reviews: readonly ShadowReview[];
   /** Obras del catálogo citadas por las propuestas o por lo programado (solo lectura). */
   works: ReadonlyMap<string, Work>;
+  /** Revalidación independiente con el motor; sin ella el informe la marca como no hecha. */
+  revalidation?: readonly Revalidation[];
 }
 
 export interface Share {
@@ -85,6 +88,10 @@ export interface ShadowEvaluation {
      * porque no llegarían a la programación, pero muestran cuánto se apoya en la red de reglas.
      */
     blockedChoices: number;
+    /** Propuestas que el motor bloquea hoy al revalidarlas; `null` si no se revalidó. */
+    revalidated: number | null;
+    /** Detalle de la revalidación: fecha, corrida y reglas. */
+    revalidation: Revalidation[];
     total: number;
   };
   facts: {
@@ -168,7 +175,7 @@ const jaccard = (a: Set<string>, b: Set<string>) => {
 };
 
 /** Elige la propuesta que representa a cada fecha. */
-function evaluatedProposals(
+export function evaluatedProposals(
   input: EvaluationInput,
   reviews: Map<string, ShadowReview>,
 ): { proposal: ShadowProposal; review?: ShadowReview }[] {
@@ -248,6 +255,7 @@ export function evaluateShadow(full: EvaluationInput): ShadowEvaluation {
   const reviews = latestReviews(input.reviews);
   const chosen = evaluatedProposals(input, reviews);
   const proposals = chosen.map((c) => c.proposal);
+  const reviewedOrChosen = new Set(proposals.map((p) => `${p.date}#${p.runId}`));
   const withCandidate = proposals.filter((p) => p.candidate);
   const reviewed = chosen.filter((c): c is { proposal: ShadowProposal; review: ShadowReview } =>
     Boolean(c.review),
@@ -333,7 +341,13 @@ export function evaluateShadow(full: EvaluationInput): ShadowEvaluation {
 
   const approvalRate = decided > 0 ? decisions.approve / decided : null;
   const invented = unsupportedInVerified + confirmedFalse;
-  const hardTotal = recorded + missedByEngine;
+  const revalidation = (input.revalidation ?? []).filter((r) =>
+    reviewedOrChosen.has(`${r.date}#${r.runId}`),
+  );
+  const revalidated = input.revalidation
+    ? revalidation.filter((r) => r.outcome === 'blocked').length
+    : null;
+  const hardTotal = recorded + missedByEngine + (revalidated ?? 0);
   const criteria: ShadowEvaluation['criteria'] = {
     evaluatedDates: {
       required: ACTIVATION_CRITERIA.evaluatedDates,
@@ -392,6 +406,8 @@ export function evaluateShadow(full: EvaluationInput): ShadowEvaluation {
       recorded,
       missedByEngine,
       blockedChoices: proposals.filter((p) => p.status === 'rejected-by-rules').length,
+      revalidated,
+      revalidation,
       total: hardTotal,
     },
     facts: {

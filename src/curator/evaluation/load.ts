@@ -5,16 +5,22 @@ import type { IsoDate } from '../../shared/dates.ts';
 import type { EditorialReader } from '../guide.ts';
 import { listShadowRuns, proposalsForDate } from '../shadow-store.ts';
 import { datesBetween } from '../context.ts';
-import type { EvaluationInput } from './metrics.ts';
-import { listShadowReviews } from './review.ts';
+import { evaluatedProposals, type EvaluationInput } from './metrics.ts';
+import { revalidate, type Assess } from './revalidate.ts';
+import { latestReviews, listShadowReviews } from './review.ts';
 
 export type CatalogReader = Pick<CatalogRepository, 'getWork'>;
 
+/**
+ * Sin `assess` no hay revalidación y el informe lo dice. Con él, cada propuesta elegida vuelve a
+ * pasar por el motor de reglas, independiente de lo que registró la corrida.
+ */
 export async function loadEvaluation(
   reader: EditorialReader,
   catalog: CatalogReader,
   from: IsoDate,
   to: IsoDate,
+  assess?: Assess,
 ): Promise<EvaluationInput> {
   const [runs, reviews, perDate] = await Promise.all([
     listShadowRuns(reader),
@@ -32,5 +38,8 @@ export async function loadEvaluation(
     const work = await catalog.getWork(id);
     if (work) works.set(id, work);
   }
-  return { from, to, runs, proposals, reviews, works };
+  const input: EvaluationInput = { from, to, runs, proposals, reviews, works };
+  if (!assess) return input;
+  const picks = evaluatedProposals(input, latestReviews(reviews)).map((c) => c.proposal);
+  return { ...input, revalidation: await revalidate(picks, assess) };
 }

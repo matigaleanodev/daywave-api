@@ -5,6 +5,8 @@
 import type { CatalogRepository } from '../../catalog/repository.ts';
 import type { EditorialStore } from '../../editorial/store.ts';
 import type { IsoDate } from '../../shared/dates.ts';
+import { createEditorialService } from '../../editorial/service.ts';
+import { readOnlyCatalog, readOnlyStore } from '../read-only.ts';
 import { ShadowWriter } from '../shadow-store.ts';
 import { loadEvaluation } from './load.ts';
 import { evaluateShadow } from './metrics.ts';
@@ -54,7 +56,7 @@ export interface EvaluationValues {
 
 export interface EvaluationCommandContext {
   store: EditorialStore;
-  catalog: Pick<CatalogRepository, 'getWork'>;
+  catalog: CatalogRepository;
   persist: () => Promise<void>;
   now?: () => Date;
   print: (data: unknown, text: string) => void;
@@ -77,7 +79,15 @@ export async function runEvaluationCommand(
     const from = ctx.date(values.from, '--from');
     const to = ctx.date(values.to, '--to');
     if (from > to) throw new EvaluationUsageError('--from debe ser anterior o igual a --to');
-    const evaluation = evaluateShadow(await loadEvaluation(ctx.store, ctx.catalog, from, to));
+    // El servicio editorial va sobre fachadas de solo lectura: la revalidación no puede escribir.
+    const service = createEditorialService({
+      store: readOnlyStore(ctx.store),
+      catalog: readOnlyCatalog(ctx.catalog),
+      now: ctx.now ?? (() => new Date()),
+    });
+    const evaluation = evaluateShadow(
+      await loadEvaluation(ctx.store, ctx.catalog, from, to, service.assessCandidate),
+    );
     ctx.print(evaluation, formatEvaluation(evaluation).join('\n'));
     return 0;
   }

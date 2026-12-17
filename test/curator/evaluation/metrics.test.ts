@@ -127,8 +127,34 @@ describe('evaluateShadow', () => {
         reviews: [review('2027-02-03', 'r1', { decision: 'reject', missedRules: ['D-3'] })],
       }),
     );
-    expect(e.hardRules).toEqual({ recorded: 1, missedByEngine: 1, blockedChoices: 1, total: 2 });
+    expect(e.hardRules).toEqual({
+      recorded: 1,
+      missedByEngine: 1,
+      blockedChoices: 1,
+      revalidated: null,
+      revalidation: [],
+      total: 2,
+    });
     expect(e.coverage.byStatus['rejected-by-rules']).toBe(1);
+  });
+
+  it('suma los bloqueos de la revalidación solo de las propuestas evaluadas', () => {
+    const e = evaluateShadow(
+      base({
+        proposals: [proposal('2027-02-01', 'r1'), proposal('2027-02-02', 'r1')],
+        revalidation: [
+          { date: '2027-02-01', runId: 'r1', outcome: 'blocked', blocking: ['D-1'] },
+          { date: '2027-02-02', runId: 'r1', outcome: 'clear', blocking: [] },
+          { date: '2027-02-02', runId: 'vieja', outcome: 'blocked', blocking: ['D-2'] },
+        ],
+      }),
+    );
+    expect(e.hardRules.revalidated).toBe(1);
+    expect(e.hardRules.revalidation).toHaveLength(2);
+    expect(e.criteria.hardRuleViolations).toMatchObject({ actual: 1, met: false });
+    expect(formatEvaluation(e).join('\n')).toContain(
+      '2027-02-01 (r1): el motor hoy bloquea por D-1',
+    );
   });
 
   it('por fecha evalúa la propuesta revisada más reciente o, si no hay, la última corrida', () => {

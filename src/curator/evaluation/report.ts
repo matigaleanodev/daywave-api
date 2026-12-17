@@ -24,7 +24,18 @@ export function formatEvaluation(e: ShadowEvaluation): string[] {
     '',
     'Criterios para pedir la activación (política §8)',
     `- Fechas revisadas por Mati: ${value(c.evaluatedDates.actual)} de ${c.evaluatedDates.required} · ${mark(c.evaluatedDates)}`,
-    `- Violaciones de reglas duras: ${value(c.hardRuleViolations.actual)} (registradas ${e.hardRules.recorded}, no detectadas por el motor ${e.hardRules.missedByEngine}) · ${mark(c.hardRuleViolations)}`,
+    `- Violaciones de reglas duras: ${value(c.hardRuleViolations.actual)} (registradas ${e.hardRules.recorded}, marcadas por Mati ${e.hardRules.missedByEngine}, revalidación ${e.hardRules.revalidated ?? 'no hecha'}) · ${mark(c.hardRuleViolations)}`,
+    ...e.hardRules.revalidation
+      .filter((r) => r.outcome === 'blocked')
+      .map((r) => `  ${r.date} (${r.runId}): el motor hoy bloquea por ${r.blocking.join(', ')}`),
+    ...(e.hardRules.revalidation.some((r) => r.outcome === 'unresolved')
+      ? [
+          `  Sin revalidar (la obra no está en el catálogo): ${e.hardRules.revalidation
+            .filter((r) => r.outcome === 'unresolved')
+            .map((r) => r.date)
+            .join(', ')}`,
+        ]
+      : []),
     `  Elecciones frenadas por las reglas: ${e.hardRules.blockedChoices} (no cuentan como violación)`,
     `- Datos inventados: ${value(c.inventedData.actual)} (sin respaldo en notas verificadas ${e.facts.unsupportedInVerified}, confirmados falsos ${e.facts.confirmedFalse}) · ${mark(c.inventedData)}`,
     `- Aprobación: ${pct(e.reviews.approvalRate)} (mínimo ${pct(Number(c.approvalRate.required))}) · ${mark(c.approvalRate)}`,
