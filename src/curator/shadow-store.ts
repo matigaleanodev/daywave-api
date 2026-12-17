@@ -98,6 +98,22 @@ export async function shadowProposal(
   return item ? dataOf<ShadowProposal>(item) : null;
 }
 
+/**
+ * Propuesta ya guardada de una corrida que se cortó a mitad: se reutiliza si la entrada es la
+ * misma (sin volver a llamar al modelo); con otra entrada, conflicto.
+ */
+export async function storedProposal(
+  reader: EditorialReader,
+  date: IsoDate,
+  runId: string,
+  inputHash: string,
+): Promise<ShadowProposal | null> {
+  const item = await reader.get(shadowPartitionOf(date), runId);
+  if (!item) return null;
+  if ((item.data as StoredData).inputHash !== inputHash) throw new ShadowRunConflictError(runId);
+  return dataOf<ShadowProposal>(item);
+}
+
 /** Todas las propuestas que hubo para una fecha, de todas las corridas. */
 export async function proposalsForDate(
   reader: EditorialReader,

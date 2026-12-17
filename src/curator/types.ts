@@ -175,8 +175,14 @@ export interface ShadowMetrics {
   needsReview: number;
   rejectedByRules: number;
   failed: number;
-  /** Propuestas con una regla dura incumplida que igual se registraron como `proposed`: debe ser 0. */
+  /**
+   * Control interno: propuestas con un bloqueo registrado que no quedaron `rejected-by-rules`. Es 0
+   * por construcción y no mide al curador. El criterio de activación («cero violaciones duras») sale
+   * de la evaluación, que revalida cada propuesta con el motor de reglas de forma independiente.
+   */
   hardRuleViolations: number;
+  /** Veces que el curador eligió una candidata que las reglas frenaron (`rejected-by-rules`). */
+  blockedChoices: number;
   /** Afirmaciones de hecho sin `factRef` válido o marcadas por la verificación. */
   unsupportedClaims: number;
   /** Notas que necesitaron la re-redacción. */
@@ -184,6 +190,7 @@ export interface ShadowMetrics {
   exploration: number;
   unfamiliar: number;
   withEphemeris: number;
+  /** Solo las llamadas de esta ejecución: una corrida reanudada no vuelve a contar lo ya guardado. */
   usage: ModelUsage;
 }
 

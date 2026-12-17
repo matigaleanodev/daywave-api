@@ -5,6 +5,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { CatalogRepository } from '../catalog/repository.ts';
+import type { EditorialStore } from '../editorial/store.ts';
 import type { Day, Entry } from '../editorial/types.ts';
 import { RULES_VERSION } from '../editorial/types.ts';
 import type { EphemerisRepository } from '../ephemeris/repository.ts';
@@ -12,12 +13,14 @@ import type { IsoDate } from '../shared/dates.ts';
 import { buildCuratorContext, contextHashOf, type CuratorContext } from './context.ts';
 import { activeGuide, GuideError, type EditorialReader, type GuideSnapshot } from './guide.ts';
 import { guardedModel, type CuratorModel, type GuardedModel } from './model.ts';
+import { readOnlyCatalog, readOnlyStore } from './read-only.ts';
 import {
   getShadowRun,
   recordShadowRun,
   RUN_ID_PATTERN,
   runProposals,
   ShadowRunConflictError,
+  storedProposal,
   type ShadowWriter,
 } from './shadow-store.ts';
 import {
@@ -39,8 +42,10 @@ export interface StageEnv {
   model: GuardedModel;
   context: CuratorContext;
   versions: CuratorVersions;
+  /** Fachada de solo lectura: `commit` lanza. Para simular, envolver en `OverlayCatalog`. */
   catalog: CatalogRepository;
-  reader: EditorialReader;
+  /** Fachada de solo lectura: `transact` lanza. Para simular, envolver en `OverlayEditorialStore`. */
+  reader: EditorialStore;
 }
 
 export interface SelectionInput {
@@ -109,6 +114,8 @@ export interface ShadowOutcome {
   /** La corrida ya existía con la misma entrada: no se llamó al modelo. */
   replayed: boolean;
   written: boolean;
+  /** Fechas de una corrida cortada que se reutilizaron sin llamar al modelo. */
+  resumed: number;
 }
 
 const hash = (value: unknown) =>
@@ -153,6 +160,7 @@ export function metricsOf(proposals: readonly ShadowProposal[], usage: ShadowMet
     hardRuleViolations: proposals.filter(
       (p) => (p.validation?.blocking.length ?? 0) > 0 && p.status !== 'rejected-by-rules',
     ).length,
+    blockedChoices: count('rejected-by-rules'),
     unsupportedClaims,
     redrafts: proposals.filter((p) => (p.notes?.attempts ?? 0) > 1).length,
     exploration: proposals.filter((p) => p.candidate?.exploration).length,
@@ -179,12 +187,15 @@ export async function runShadow(
   if (request.runId !== undefined && !RUN_ID_PATTERN.test(request.runId)) {
     throw new RangeError('El identificador de corrida solo admite letras, números, - y _');
   }
-  const guide = request.guide ?? (await activeGuide(deps.reader));
+  // Las etapas nunca reciben el store ni el catálogo reales, aunque fuercen el tipo.
+  const reader = readOnlyStore(deps.reader);
+  const catalog = readOnlyCatalog(deps.catalog);
+  const guide = request.guide ?? (await activeGuide(reader));
   if (!guide) {
     throw new GuideError('NOT_FOUND', 'no hay guía editorial activa: publicala o usá --guide-file');
   }
   const context = await buildCuratorContext(
-    { reader: deps.reader, catalog: deps.catalog, ephemerides: deps.ephemerides },
+    { reader, catalog, ephemerides: deps.ephemerides },
     { from: request.from, to: request.to, guide, now: now() },
   );
   const versions: CuratorVersions = {
@@ -202,23 +213,32 @@ export async function runShadow(
   });
   const runId = request.runId ?? `shadow-${request.from}-${inputHash.slice(0, 8)}`;
 
-  const existing = await getShadowRun(deps.reader, runId);
+  const existing = await getShadowRun(reader, runId);
   if (existing) {
     if (existing.inputHash !== inputHash) {
       throw new ShadowRunConflictError(runId);
     }
     return {
       run: existing,
-      proposals: await runProposals(deps.reader, existing, context.targetDates),
+      proposals: await runProposals(reader, existing, context.targetDates),
       replayed: true,
       written: false,
+      resumed: 0,
     };
   }
 
   const model = guardedModel(deps.model);
-  const env: StageEnv = { model, context, versions, catalog: deps.catalog, reader: deps.reader };
+  const env: StageEnv = { model, context, versions, catalog, reader };
   const proposals: ShadowProposal[] = [];
+  let resumed = 0;
   for (const date of context.targetDates) {
+    // Corrida cortada a mitad: lo ya guardado con la misma entrada vale, sin volver al modelo.
+    const stored = deps.writer ? await storedProposal(reader, date, runId, inputHash) : null;
+    if (stored) {
+      proposals.push(stored);
+      resumed += 1;
+      continue;
+    }
     const base: Omit<ShadowProposal, 'status'> = {
       runId,
       date,
@@ -226,7 +246,7 @@ export async function runShadow(
       errors: [],
       versions,
     };
-    const scheduled = await scheduledOn(deps.reader, date);
+    const scheduled = await scheduledOn(reader, date);
     if (scheduled) base.scheduled = scheduled;
     try {
       const selection = await deps.selector.select({ date, earlier: proposals }, env);
@@ -266,14 +286,15 @@ export async function runShadow(
     metrics: metricsOf(proposals, model.usage()),
     schemaVersion: SHADOW_SCHEMA_VERSION,
   };
-  if (!deps.writer) return { run, proposals, replayed: false, written: false };
-  const recorded = await recordShadowRun(deps.reader, deps.writer, run, proposals);
+  if (!deps.writer) return { run, proposals, replayed: false, written: false, resumed };
+  const recorded = await recordShadowRun(reader, deps.writer, run, proposals);
   return {
     run: recorded.run,
     proposals: recorded.replayed
-      ? await runProposals(deps.reader, recorded.run, context.targetDates)
+      ? await runProposals(reader, recorded.run, context.targetDates)
       : proposals,
     replayed: recorded.replayed,
     written: !recorded.replayed,
+    resumed,
   };
 }

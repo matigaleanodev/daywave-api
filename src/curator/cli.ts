@@ -18,6 +18,8 @@ import {
   listShadowRuns,
   proposalsForDate,
   runProposals,
+  ShadowBoundaryError,
+  ShadowRunConflictError,
   ShadowWriter,
 } from './shadow-store.ts';
 import { datesBetween } from './context.ts';
@@ -227,6 +229,7 @@ export async function runCuratorCli(
     if (name === 'shadow') {
       const from = date(values.from, '--from');
       const to = date(values.to, '--to');
+      if (from > to) throw new UsageError('--from no puede ser posterior a --to');
       const model = values['model-file']
         ? await scriptedModel(await readText(values['model-file']))
         : dependencies.model;
@@ -263,7 +266,13 @@ export async function runCuratorCli(
     }
     throw new UsageError(`Orden desconocida: ${name}`);
   } catch (error) {
-    if (error instanceof UsageError || error instanceof GuideError || error instanceof RangeError) {
+    if (
+      error instanceof UsageError ||
+      error instanceof GuideError ||
+      error instanceof RangeError ||
+      error instanceof ShadowRunConflictError ||
+      error instanceof ShadowBoundaryError
+    ) {
       log(`error: ${error.message}`);
       return 2;
     }
