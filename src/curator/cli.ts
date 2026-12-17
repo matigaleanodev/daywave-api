@@ -25,6 +25,12 @@ import {
 import { datesBetween } from './context.ts';
 import { defaultStages } from './stages.ts';
 import type { ShadowProposal, ShadowRun } from './types.ts';
+import {
+  EVALUATION_OPTIONS,
+  EVALUATION_USAGE,
+  EvaluationUsageError,
+  runEvaluationCommand,
+} from './evaluation/cli.ts';
 
 export const CURATOR_USAGE = `Uso: node scripts/curator.ts <orden>
   shadow --from=F --to=F [--run=R] [--guide-file=guia.md] [--model-file=respuestas.json]
@@ -32,6 +38,7 @@ export const CURATOR_USAGE = `Uso: node scripts/curator.ts <orden>
   runs | run <id> [--json] | proposals <fecha> [--json]
   guide show | guide list | guide publish --file=guia.md --reason=M
       Publicar la guía es una decisión de Mati: crea una versión inmutable y la activa.
+${EVALUATION_USAGE}
 Opciones: --write  --json
 Destino: --local [--dir=.tmp/catalog] | --dynamodb-endpoint=http://127.0.0.1:8000 | AWS_PROFILE
 Modelo: esta etapa no trae un adaptador real; --model-file usa respuestas guionadas (ensayo).
@@ -50,6 +57,7 @@ const options = {
   local: { type: 'boolean', default: false },
   dir: { type: 'string', default: '.tmp/catalog' },
   'dynamodb-endpoint': { type: 'string' },
+  ...EVALUATION_OPTIONS,
 } as const;
 
 class UsageError extends Error {}
@@ -198,6 +206,18 @@ export async function runCuratorCli(
       throw new UsageError('guide show | guide list | guide publish');
     }
 
+    if (name === 'review' || name === 'report') {
+      return await runEvaluationCommand(name, first, values, {
+        store,
+        catalog,
+        persist,
+        ...(now && { now }),
+        print,
+        need,
+        date,
+      });
+    }
+
     if (name === 'runs') {
       const runs = await listShadowRuns(store);
       print(
@@ -268,6 +288,7 @@ export async function runCuratorCli(
   } catch (error) {
     if (
       error instanceof UsageError ||
+      error instanceof EvaluationUsageError ||
       error instanceof GuideError ||
       error instanceof RangeError ||
       error instanceof ShadowRunConflictError ||
