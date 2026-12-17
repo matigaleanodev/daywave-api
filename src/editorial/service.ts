@@ -27,7 +27,7 @@ import {
   notesHashOf,
   type Song,
 } from './context.ts';
-import { evaluate, type Assigned } from './rules.ts';
+import { evaluate, type Assigned, type Candidate } from './rules.ts';
 import { EditorialConflictError, type EditorialStore } from './store.ts';
 import {
   ALBUM_WINDOW_DAYS,
@@ -183,6 +183,25 @@ export interface DateAssessment {
   warnings: string[];
   pending: string[];
   availability?: 'ok' | 'unavailable' | 'unknown';
+}
+
+/** Evaluación de solo lectura de una canción para una fecha (curador en sombra). */
+export interface CandidateAssessment {
+  date: IsoDate;
+  workId: string;
+  recordingId: string;
+  candidate: Candidate;
+  dateStatus: {
+    visible: boolean;
+    /** Firme por el cierre semanal y todavía no visible (D-11). */
+    protected: boolean;
+    pinned: boolean;
+    occupiedBy?: string;
+    reservedFor: string[];
+  };
+  evaluation: Evaluation;
+  /** Por qué la efeméride pedida no respalda la fecha; la excepción no se aplica. */
+  ephemerisProblems: string[];
 }
 
 export interface WindowAssessment {
@@ -2289,6 +2308,94 @@ export function createEditorialService({
           exception: withoutException ? undefined : day.exception,
           accepted: day.acceptedReviews,
         }),
+      };
+    },
+
+    /**
+     * Cómo quedaría una canción del catálogo en una fecha si se eligiera hoy, sin escribir nada:
+     * el mismo motor que la asignación contra la programación vigente (la fecha se evalúa como
+     * reemplazo) más `hypothetical`, otras elecciones todavía no guardadas. El actor es el
+     * sistema: E-3 no vale y E-1/E-2 solo con su efeméride registrada. No aprueba ni reserva.
+     */
+    async assessCandidate(
+      date: IsoDate,
+      song: { workId: string; recordingId?: string },
+      options: {
+        exception?: EditorialException;
+        ephemerisId?: string;
+        hypothetical?: readonly Assigned[];
+      } = {},
+    ): Promise<CandidateAssessment> {
+      if (!isIsoDate(date)) fail('INVALID', 'Fecha no válida');
+      const uow = new UnitOfWork(store);
+      const work =
+        (await catalog.getWork(song.workId)) ??
+        fail('NOT_FOUND', `No existe la obra ${song.workId}`);
+      if (work.mergedInto) fail('INVALID', `${work.id} está fusionada en ${work.mergedInto}`);
+      const recordingId = song.recordingId ?? work.preferredRecordingId;
+      const loaded =
+        (await loadSong(catalog, work, recordingId)) ??
+        fail('NOT_FOUND', `La obra no tiene la grabación ${recordingId}`);
+      const candidate = candidateOf(loaded);
+      const day = await uow.get<Day>('DAY', date);
+      const shown = visible(date);
+      const { config, protectedThrough } = await protectionStatus({ store, now: now() });
+      const scheduled = lastScheduledClose(now(), config).week.to;
+      const dateStatus = {
+        visible: shown,
+        protected: !shown && (date <= protectedThrough || date <= scheduled),
+        pinned: day?.pinned ?? false,
+        ...(day?.entryId && { occupiedBy: day.entryId }),
+        reservedFor: day?.entryId ? [] : (day?.reservedFor ?? []),
+      };
+
+      const ephemerisProblems: string[] = [];
+      let exception = options.exception;
+      const ephemerisId = options.exception?.ephemerisId ?? options.ephemerisId;
+      if (ephemerisId !== undefined) {
+        const eph = await readEphemeris(uow, ephemerisId);
+        const related = { artistId: candidate.artistId, workId: work.id };
+        const kind = exception?.kind;
+        const problems = !eph
+          ? ['no existe']
+          : kind === 'E-1' || kind === 'E-2'
+            ? describeProblems(exceptionSupport(eph, kind, date, related).problems)
+            : describeProblems(usageProblems(eph, date, related));
+        if (problems.length > 0) ephemerisProblems.push(`${ephemerisId}: ${problems}`);
+        else if (eph && (kind === 'E-1' || kind === 'E-2')) {
+          if (dateStatus.protected || shown) {
+            ephemerisProblems.push(`${ephemerisId}: la fecha está protegida o visible`);
+          }
+          exception = { ...exception!, evidence: evidenceOf(eph), ephemerisId: eph.id };
+        }
+        // Una efeméride que no respalda deja la excepción sin efecto: el motor la ve vacía.
+        if (ephemerisProblems.length > 0 && (kind === 'E-1' || kind === 'E-2')) {
+          exception = undefined;
+        }
+      }
+
+      const { others, unadopted } = await neighbours(date, { entryId: '', dates: [date] });
+      const hypothetical = (options.hypothetical ?? []).filter((h) => h.date !== date);
+      const evaluation = evaluate({
+        candidate,
+        date,
+        others: [
+          ...others.filter((o) => !hypothetical.some((h) => h.date === o.date)),
+          ...hypothetical,
+        ],
+        unadopted,
+        vetoed: vetoedBy(await vetoesOf(uow, loaded)),
+        exception,
+        actor: 'system',
+      });
+      return {
+        date,
+        workId: work.id,
+        recordingId,
+        candidate,
+        dateStatus,
+        evaluation,
+        ephemerisProblems,
       };
     },
 
