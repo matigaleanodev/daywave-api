@@ -8,6 +8,7 @@
 - Agrega una CLI para comprobar cuentas, previsualizar y ensayar publicaciones de manera aislada.
 - Separa la sincronización de credenciales y permite preparar la fundación sin desplegar la API.
 - Corrige la descripción de la fundación para que el plan compare la plantilla sin diferencias de codificación.
+- La sincronización de Meta y Threads corre como un job directo de `sync-secrets` y sus errores indican si un secreto falta, está vacío o tiene un formato inválido.
 
 ## 1.2.0
 
