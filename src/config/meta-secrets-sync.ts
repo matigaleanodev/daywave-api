@@ -25,14 +25,30 @@ export type MetaRawSecrets = Partial<Record<InputName, string | undefined>>;
 
 export type MetaSyncResult = SyncResult | { name: Group; action: 'skipped' };
 
-/** Faltan secretos o tienen un formato inválido: no se escribe nada. Solo nombres, nunca valores. */
+type Problem = {
+  name: string;
+  // missing: variable sin definir; empty: vacía o solo espacios; malformed: formato inválido;
+  // conflict: el token guardado de Threads pertenece a otro usuario.
+  kind: 'missing' | 'empty' | 'malformed' | 'conflict';
+  reason?: string;
+};
+
+/** Secretos faltantes, vacíos o inválidos: no se escribe nada. Solo nombres y motivos, nunca valores. */
 export class InvalidSecretsError extends Error {
   readonly invalid: string[];
 
-  constructor(invalid: string[]) {
-    super(`Missing, empty or malformed secrets: ${invalid.join(', ')}. Nothing was written.`);
+  constructor(problems: Problem[]) {
+    const group = (kind: Problem['kind']) =>
+      problems
+        .filter((problem) => problem.kind === kind)
+        .map(({ name, reason }) => (reason ? `${name} (${reason})` : name));
+    const parts = (['missing', 'empty', 'malformed', 'conflict'] as const)
+      .map((kind) => [kind, group(kind)] as const)
+      .filter(([, names]) => names.length > 0)
+      .map(([kind, names]) => `${kind}: ${names.join(', ')}`);
+    super(`Invalid secrets. ${parts.join('. ')}. Nothing was written.`);
     this.name = 'InvalidSecretsError';
-    this.invalid = invalid;
+    this.invalid = problems.map(({ name }) => name);
   }
 }
 
@@ -59,16 +75,33 @@ const FORMAT: Record<InputName, RegExp> = {
   THREADS_ACCESS_TOKEN: OPAQUE,
 };
 
+/** Distingue sin definir, vacío y formato inválido. El motivo del formato nunca cita el valor. */
+function problemsOf(name: InputName, raw: string | undefined): Problem[] {
+  if (raw === undefined) return [{ name, kind: 'missing' }];
+  const text = raw.trim();
+  if (text === '') return [{ name, kind: 'empty' }];
+  if (FORMAT[name].test(text)) return [];
+  const numeric = FORMAT[name] === NUMERIC_ID;
+  const reason = numeric
+    ? /^\d+$/.test(text)
+      ? 'too long'
+      : 'not numeric'
+    : /\s/.test(text)
+      ? 'contains whitespace'
+      : 'too long';
+  return [{ name, kind: 'malformed', reason }];
+}
+
 /** Recorta y valida los dos grupos antes de tocar Parameter Store. */
 function validate(raw: MetaRawSecrets) {
   const value = (name: InputName) => raw[name]?.trim() ?? '';
-  const invalid: string[] = [];
+  const invalid: Problem[] = [];
   const configured = new Set<Group>();
   for (const group of Object.keys(META_GITHUB_INPUT_NAMES) as Group[]) {
     const secrets = META_GITHUB_INPUT_NAMES[group];
     if (secrets.every((name) => value(name) === '')) continue;
     configured.add(group);
-    invalid.push(...secrets.filter((name) => !FORMAT[name].test(value(name))));
+    for (const name of secrets) invalid.push(...problemsOf(name, raw[name]));
   }
   if (invalid.length > 0) throw new InvalidSecretsError(invalid);
   return { configured, value };
@@ -90,7 +123,8 @@ export async function syncMetaSecrets(
     throw new InvalidSecretsError(
       (Object.keys(META_GITHUB_INPUT_NAMES) as Group[])
         .filter((group) => !configured.has(group))
-        .flatMap((group) => [...META_GITHUB_INPUT_NAMES[group]]),
+        .flatMap((group) => META_GITHUB_INPUT_NAMES[group])
+        .flatMap((name) => problemsOf(name, raw[name])),
     );
   }
   const names = metaParameterNames(prefix);
@@ -108,7 +142,7 @@ export async function syncMetaSecrets(
     existingUser !== undefined &&
     existingUser !== value('THREADS_USER_ID')
   ) {
-    throw new InvalidSecretsError(['THREADS_USER_ID']);
+    throw new InvalidSecretsError([{ name: 'THREADS_USER_ID', kind: 'conflict' }]);
   }
 
   const plain = async (name: string, secret: string) => {

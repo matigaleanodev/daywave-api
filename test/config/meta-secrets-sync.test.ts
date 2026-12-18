@@ -158,7 +158,8 @@ describe('syncMetaSecrets', () => {
       META_PAGE_ACCESS_TOKEN: '  ',
     });
     await expect(promise).rejects.toBeInstanceOf(InvalidSecretsError);
-    await expect(promise).rejects.toThrow(/META_PAGE_ACCESS_TOKEN, META_INSTAGRAM_USER_ID/);
+    await expect(promise).rejects.toThrow(/missing: META_INSTAGRAM_USER_ID/);
+    await expect(promise).rejects.toThrow(/empty: META_PAGE_ACCESS_TOKEN/);
     await expect(promise).rejects.not.toThrow(/THAA|x'/);
     expect(writes).toEqual([]);
   });
@@ -171,6 +172,21 @@ describe('syncMetaSecrets', () => {
     const bad = syncMetaSecrets(store, PREFIX, { ...threads, THREADS_ACCESS_TOKEN: 'THAA one' });
     await expect(bad).rejects.toThrow(/THREADS_ACCESS_TOKEN/);
     await expect(bad).rejects.not.toThrow(/THAA one/);
+    expect(writes).toEqual([]);
+  });
+
+  it('distingue sin definir, vacío y formato inválido sin citar valores', async () => {
+    const { store, writes } = memoryStore();
+    const promise = syncMetaSecrets(store, PREFIX, {
+      META_APP_ID: '42',
+      META_APP_SECRET: 'sec ret',
+      META_PAGE_ID: '@page',
+      META_PAGE_ACCESS_TOKEN: '',
+      ...threads,
+    });
+    await expect(promise).rejects.toThrow(
+      'Invalid secrets. missing: META_INSTAGRAM_USER_ID. empty: META_PAGE_ACCESS_TOKEN. malformed: META_APP_SECRET (contains whitespace), META_PAGE_ID (not numeric). Nothing was written.',
+    );
     expect(writes).toEqual([]);
   });
 
