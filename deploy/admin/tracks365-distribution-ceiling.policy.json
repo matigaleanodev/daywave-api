@@ -98,7 +98,8 @@
       ],
       "Resource": [
         "arn:aws:s3:::tracks365-social-650387442642-us-east-1/social/*",
-        "arn:aws:s3:::tracks365-social-650387442642-us-east-1/social/pre_*"
+        "arn:aws:s3:::tracks365-social-650387442642-us-east-1/social/pre_*",
+        "arn:aws:s3:::tracks365-assets-650387442642-us-east-1/editorial-load/*"
       ]
     },
     {
@@ -141,6 +142,124 @@
           "dynamodb:LeadingKeys": "false"
         }
       }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:ConditionCheckItem",
+        "dynamodb:GetItem",
+        "dynamodb:Query"
+      ],
+      "Resource": [
+        "arn:aws:dynamodb:us-east-1:650387442642:table/tracks365-tracks"
+      ],
+      "Condition": {
+        "ForAllValues:StringLike": {
+          "dynamodb:LeadingKeys": [
+            "TRACK",
+            "DAY",
+            "ENTRY",
+            "CLAIM",
+            "ARTIST",
+            "VETO",
+            "GUARD",
+            "LINK",
+            "REQ",
+            "WORKREF",
+            "CONFIG",
+            "BANK",
+            "ALERT",
+            "JOB",
+            "EVENT#*",
+            "EPH",
+            "EPHID",
+            "EPHSCAN",
+            "WORK",
+            "CATART",
+            "XREF",
+            "EXTRA"
+          ]
+        },
+        "Null": {
+          "dynamodb:LeadingKeys": "false"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:DeleteItem",
+        "dynamodb:PutItem"
+      ],
+      "Resource": [
+        "arn:aws:dynamodb:us-east-1:650387442642:table/tracks365-tracks"
+      ],
+      "Condition": {
+        "ForAllValues:StringLike": {
+          "dynamodb:LeadingKeys": [
+            "TRACK",
+            "DAY",
+            "ENTRY",
+            "CLAIM",
+            "ARTIST",
+            "VETO",
+            "GUARD",
+            "LINK",
+            "REQ",
+            "WORKREF",
+            "CONFIG",
+            "BANK",
+            "ALERT",
+            "JOB",
+            "EVENT#*",
+            "EPH",
+            "EPHID",
+            "EPHSCAN"
+          ]
+        },
+        "Null": {
+          "dynamodb:LeadingKeys": "false"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:PutItem"
+      ],
+      "Resource": [
+        "arn:aws:dynamodb:us-east-1:650387442642:table/tracks365-tracks"
+      ],
+      "Condition": {
+        "ForAllValues:StringLike": {
+          "dynamodb:LeadingKeys": [
+            "WORK",
+            "CATART",
+            "XREF"
+          ]
+        },
+        "Null": {
+          "dynamodb:LeadingKeys": "false"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:CreateBackup"
+      ],
+      "Resource": [
+        "arn:aws:dynamodb:us-east-1:650387442642:table/tracks365-tracks"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:DescribeBackup"
+      ],
+      "Resource": [
+        "arn:aws:dynamodb:us-east-1:650387442642:table/tracks365-tracks/backup/*"
+      ]
     }
   ]
 }

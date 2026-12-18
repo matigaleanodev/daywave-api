@@ -42,7 +42,6 @@
       "Action": [
         "dynamodb:ConditionCheckItem",
         "dynamodb:GetItem",
-        "dynamodb:PutItem",
         "dynamodb:Query"
       ],
       "Resource": [

@@ -1,3 +1,7 @@
+// ATENCIÓN (resource policy de la tabla, desde la release que la despliega): con un perfil SSO
+// (Architect, HighLord) las escrituras de ítems quedan denegadas explícitamente; solo escriben los
+// roles de TABLE_WRITER_ROLES (infra/delivery.ts). La lectura y --dry-run siguen funcionando. Una
+// reparación de emergencia exige agregar un rol a TABLE_WRITER_ROLES y desplegarlo por GitHub Actions.
 // Carga manual de canciones en DynamoDB. Uso:
 //   node scripts/load-track.ts --file cancion.json --dry-run        (un objeto JSON)
 //   node scripts/load-track.ts --file mes.json --dry-run            (un array JSON: varias fechas)
