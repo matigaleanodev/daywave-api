@@ -1,24 +1,26 @@
 /**
- * Piezas de la identidad de la web (DESIGN.md del front) en SVG: paleta clara, isotipo, vinilo
+ * Piezas de la identidad de la web (DESIGN.md del front) en SVG: paleta lino, marino y ámbar, isotipo, vinilo
  * decorativo y funda de Daywave. Medidas en px CSS de la web; la composición las escala.
  */
 import { baseline, CJK_FAMILY, type FontFamily } from './fonts.ts';
 import type { MeasureText } from './layout.ts';
 
-/** Tema claro («papel editorial»): el único aprobado para redes. */
+/** Identidad definitiva (lino, marino y ámbar), tema claro: el único aprobado para redes. */
 export const PALETTE = {
-  background: '#f2efe8',
-  surface: '#e8e2d8',
-  foreground: '#232040',
-  muted: '#5a5167',
-  accent: '#413474',
-  editionAccent: '#8a4a0c',
-  editionLine: '#b9772f',
-  rule: '#c6bdcb',
-  record: '#242326',
-  groove: '#49474c',
-  label: '#8b79c6',
-  labelInk: '#1b1726',
+  background: '#f3e8d5',
+  surface: '#e6dcc8',
+  special: '#eadfc8',
+  foreground: '#192a42',
+  muted: '#4f5a68',
+  accent: '#192a42',
+  editionAccent: '#8a5200',
+  editionLine: '#eca126',
+  rule: '#c7bcaa',
+  record: '#121418',
+  groove: '#343a45',
+  label: '#192a42',
+  labelInk: '#f3e8d5',
+  ring: '#eca126',
 } as const;
 
 const C = PALETTE;
@@ -57,7 +59,7 @@ const GROOVES = [49, 44, 39, 34, 29];
 /** Isotipo (`public/daywave-mark.svg`, símbolo `#record`) en una caja de `size` px. */
 export function mark(x: number, y: number, size: number): string {
   const grooves = GROOVES.map((r) => `<circle cx="60" cy="60" r="${r}"/>`).join('');
-  return `<g transform="translate(${num(x)} ${num(y)}) scale(${num(size / 120)})"><circle cx="60" cy="60" r="56" fill="${C.record}"/><g fill="none" stroke-width="1" stroke="${C.groove}">${grooves}</g><circle cx="60" cy="60" r="22" fill="${C.label}"/><circle cx="60" cy="60" r="3.5" fill="${C.record}"/></g>`;
+  return `<g transform="translate(${num(x)} ${num(y)}) scale(${num(size / 120)})"><circle cx="60" cy="60" r="56" fill="${C.record}"/><g fill="none" stroke-width="1" stroke="${C.groove}">${grooves}</g><circle cx="60" cy="60" r="21" fill="${C.label}" stroke="${C.ring}" stroke-width="2"/><circle cx="60" cy="60" r="3.5" fill="${C.record}"/></g>`;
 }
 
 /** Wordmark del encabezado: isotipo de 0,9 em, 0,2 em de aire y «daywave» en 600, −0,02 em. */
@@ -117,8 +119,8 @@ export function vinyl(options: VinylOptions): string {
 <g fill="none" stroke="${C.groove}" stroke-width="0.7">${grooves}</g>
 <path d="M60 4a56 56 0 0 1 48 27L60 60z" fill="url(#${id}-sheen)"/>
 <g fill="none" stroke="#fff" stroke-linecap="round" stroke-opacity="0.22" stroke-width="2.4"><path d="M60 13.5a46.5 46.5 0 0 1 35.6 16.6"/><path d="M60 106.5a46.5 46.5 0 0 1-35.6-16.6"/></g>
-<text font-family="SS700" font-size="3.6" letter-spacing="1.1" fill="${C.label}"><textPath href="#${id}-rim">${RIM}</textPath></text>
-<circle cx="60" cy="60" r="22" fill="${C.label}"/>
+<text font-family="SS700" font-size="3.6" letter-spacing="1.1" fill="${C.ring}"><textPath href="#${id}-rim">${RIM}</textPath></text>
+<circle cx="60" cy="60" r="22" fill="${C.label}" stroke="${C.ring}" stroke-width="0.9"/>
 <text font-family="SS700" font-size="${fine(label.size)}" letter-spacing="${fine(label.letterSpacing)}" fill="${C.labelInk}"><textPath href="#${id}-label">${escapeXml(options.label)}</textPath></text>
 ${options.number ? `<text font-family="NR600" font-size="7.5" x="60" y="56" text-anchor="middle" fill="${C.labelInk}">${escapeXml(options.number)}</text>` : ''}
 <circle cx="60" cy="60" r="3.5" fill="${C.record}"/>
@@ -157,7 +159,7 @@ export function sleeve(options: SleeveOptions): { svg: string; height: number } 
   const wordmark = 1.7 * rem;
   const wordmarkTop = y + side - 1 - 1.1 * rem - wordmark;
   const jacket =
-    `<rect x="${num(x + 0.5)}" y="${num(y + 0.5)}" width="${num(side - 1)}" height="${num(side - 1)}" fill="${options.special ? '#e4ddeb' : C.surface}" stroke="${C.rule}" stroke-width="1"/>` +
+    `<rect x="${num(x + 0.5)}" y="${num(y + 0.5)}" width="${num(side - 1)}" height="${num(side - 1)}" fill="${options.special ? C.special : C.surface}" stroke="${C.rule}" stroke-width="1"/>` +
     svgText(
       x + (options.number ? 1 : 12) + 1.1 * rem,
       wordmarkTop + baseline('SS600', wordmark, 1),

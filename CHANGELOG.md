@@ -9,6 +9,7 @@
 - Separates credential synchronization and allows the foundation to be prepared independently of API deployment.
 - Fixes the foundation stack description so the plan compares the template without encoding differences.
 - Meta and Threads sync runs as a direct `sync-secrets` job, and its errors say whether a secret is missing, empty or malformed.
+- Social art for Instagram, Threads and Facebook uses the web's final identity (linen, navy and amber), and the prelaunch announcement shows the slogan only in the footer.
 
 ## 1.2.0
 

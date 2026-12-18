@@ -51,7 +51,7 @@ describe('composeSocialArt', () => {
     const art = composeSocialArt({ kind: 'extra', date: '2027-01-08', ...song }, tools).svg;
     expect(art).toContain('>SPECIAL EDITION<');
     expect(art).toContain('>JANUARY 8, 2027<');
-    expect(art).toContain('#e4ddeb');
+    expect(art).toContain('#eadfc8');
     expect(art).not.toContain('>008<');
     expect(art).not.toContain('DAILY EDITION');
   });
@@ -80,6 +80,8 @@ describe('composeSocialArt', () => {
     expect(art).toContain('>shared<');
     expect(art).toContain('>every day.<');
     expect(art).toContain('DAYWAVE · EDITION 001 · JANUARY 1, 2027 ·');
+    // El lema va solo en el pie, sin repetirse en el cuerpo.
+    expect(art.match(/>One day\. One song\. One world\.</g)).toHaveLength(1);
   });
 
   it('escapa los caracteres especiales de XML', () => {
