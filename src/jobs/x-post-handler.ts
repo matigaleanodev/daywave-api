@@ -1,3 +1,5 @@
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { withTableProbe } from '../diagnostics/table-probe.ts';
 import { getEditorialDate } from '../shared/dates.ts';
 import { publishXEdition, type XPublishDependencies } from '../x-posts/publish.ts';
 import { createXPostDependencies } from './x-post-dependencies.ts';
@@ -21,4 +23,8 @@ export function createXPostHandler(dependencies: () => XPublishDependencies) {
   };
 }
 
-export const handler = createXPostHandler(() => createXPostDependencies(process.env));
+export const handler = withTableProbe(
+  createXPostHandler(() => createXPostDependencies(process.env)),
+  process.env,
+  () => new DynamoDBClient({}),
+);

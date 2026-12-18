@@ -1,3 +1,5 @@
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { withTableProbe } from '../diagnostics/table-probe.ts';
 import { createTimeBudget, SELECTION_SAFETY_MARGIN_MS } from '../shared/time-budget.ts';
 import { replenishCatalog, type ReplenishReport } from '../tracks/catalog.ts';
 import { classifyCatalogHealth, type CatalogHealth } from '../tracks/catalog-health.ts';
@@ -116,6 +118,10 @@ export function createReplenishCatalogHandler(
   };
 }
 
-export const handler = createReplenishCatalogHandler(() => createCatalogDependencies(process.env), {
-  maxNew: Number(process.env.CATALOG_MAX_NEW_PER_RUN) || DEFAULT_MAX_NEW_PER_RUN,
-});
+export const handler = withTableProbe(
+  createReplenishCatalogHandler(() => createCatalogDependencies(process.env), {
+    maxNew: Number(process.env.CATALOG_MAX_NEW_PER_RUN) || DEFAULT_MAX_NEW_PER_RUN,
+  }),
+  process.env,
+  () => new DynamoDBClient({}),
+);

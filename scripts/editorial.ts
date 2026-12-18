@@ -10,6 +10,7 @@ import { editorialApiTransport } from '../src/admin/cli-transport.ts';
 import { localDynamoTable } from '../src/catalog/cli.ts';
 import { DynamoCatalogRepository } from '../src/catalog/dynamo-repository.ts';
 import { runEditorialCli } from '../src/editorial/cli.ts';
+import { runTableProbe } from '../src/diagnostics/table-probe.ts';
 import { DynamoEditorialStore } from '../src/editorial/dynamo-store.ts';
 
 process.exit(
@@ -17,6 +18,11 @@ process.exit(
     env: process.env,
     log: (line) => console.log(line),
     remote: editorialApiTransport(process.env, REGION),
+    probeTable: () =>
+      runTableProbe(new DynamoDBClient({ region: REGION }), {
+        table: TABLE_NAME,
+        identity: process.env.AWS_PROFILE ?? 'github-oidc',
+      }),
     backend: async (endpoint) => {
       const { client, tableName } = endpoint
         ? await localDynamoTable(endpoint)
