@@ -222,7 +222,7 @@ jobs:
           for channel in instagram facebook threads; do
             node scripts/social.ts check --channel "$channel" > "$RUNNER_TEMP/social-check.json" || status=1
             if [[ -s "$RUNNER_TEMP/social-check.json" ]]; then
-              jq '[.[] | {channel,ok,error,diagnostic,missingScopes,expiresAt,tokenExpiresAt,appMatches}]' \
+              jq '[.[] | {channel,ok,error,diagnostic,type,valid,problems,explanation,pageMatches,tasks,missingScopes,expiresAt,tokenExpiresAt,appMatches,checks}]' \
                 "$RUNNER_TEMP/social-check.json" | tee -a "$GITHUB_STEP_SUMMARY"
             fi
           done

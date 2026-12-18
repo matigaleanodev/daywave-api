@@ -98,6 +98,8 @@ async function main() {
           inputToken: read.require(metaPageAccessToken),
           pageId: read.require(metaPageId),
           instagramUserId: read.require(metaInstagramUserId),
+          // Facebook publica como la Página: exige un token de Página, no de usuario.
+          ...(channel === 'facebook' && { requiredType: 'PAGE' as const }),
         });
         return { ...account, ...inspected };
       },
