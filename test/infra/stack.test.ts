@@ -89,6 +89,15 @@ describe('Tracks365ApiStack', () => {
         ],
         BillingMode: 'PAY_PER_REQUEST',
         PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true },
+        DeletionProtectionEnabled: true,
+        ResourcePolicy: {
+          PolicyDocument: {
+            Statement: Match.arrayWith([
+              Match.objectLike({ Sid: 'DenyItemWritesOutsideProjectRoles', Effect: 'Deny' }),
+              Match.objectLike({ Sid: 'DenyTableAdministrationOutsideDeployRole' }),
+            ]),
+          },
+        },
       },
       DeletionPolicy: 'Retain',
     });

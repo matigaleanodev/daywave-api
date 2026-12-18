@@ -32,6 +32,7 @@ import {
   SOCIAL_SCHEDULE_NAME,
   SSM_PREFIX,
   TABLE_NAME,
+  tableResourcePolicy,
   X_POST_SCHEDULE_NAME,
   type RoleName,
 } from './delivery.ts';
@@ -82,6 +83,9 @@ export class Tracks365ApiStack extends Stack {
       sortKey: { name: 'date', type: dynamodb.AttributeType.STRING },
       billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
       pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+      deletionProtection: true,
+      // Solo los roles del proyecto escriben ítems; ver `tableResourcePolicy`.
+      resourcePolicy: iam.PolicyDocument.fromJson(tableResourcePolicy()),
       removalPolicy: RemovalPolicy.RETAIN,
     });
 

@@ -1,0 +1,150 @@
+name: editorial-load
+
+# Manual. Carga editorial inicial (editorial load / rollback) con el rol `tracks365-editorial-loader`.
+# Corre en el entorno `editorial-load`, que exige revisores. Los insumos (catálogo, programación,
+# aceptaciones, textos de X) viven en un prefijo privado de S3 y NUNCA en el repositorio.
+# Este repositorio es público: los logs, el resumen y los artefactos no llevan títulos, artistas ni
+# fechas de ediciones futuras; el informe completo se guarda en S3 y aquí solo salen conteos.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Operación
+        type: choice
+        required: true
+        default: dry-run
+        options: [dry-run, load, rollback]
+      run:
+        description: Identificador de la carga (prefijo editorial-load/<run>/ en S3)
+        type: string
+        required: true
+      reason:
+        description: Motivo (solo rollback)
+        type: string
+      inputs_sha256:
+        description: Hash del manifiesto de insumos que mostró el dry-run revisado (obligatorio en load y rollback)
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: tracks365-editorial-load
+  cancel-in-progress: false
+
+jobs:
+  load:
+    if: github.repository == 'matigaleanodev/daywave-api' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: editorial-load
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: us-east-1
+      AWS_EC2_METADATA_DISABLED: 'true'
+      ACCOUNT: '650387442642'
+      BUCKET: tracks365-assets-650387442642-us-east-1
+      TABLE: tracks365-tracks
+      ACTION: ${{ inputs.action }}
+      EXPECTED_MANIFEST: ${{ inputs.inputs_sha256 }}
+      RUN_ID: ${{ inputs.run }}
+    steps:
+      - name: Validar entradas
+        env:
+          REASON: ${{ inputs.reason }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[a-z0-9][a-z0-9-]{2,40}$ ]] || { echo "run inválido"; exit 1; }
+          if [ "$ACTION" = rollback ] && [ -z "$REASON" ]; then echo "rollback exige motivo"; exit 1; fi
+          if [ "$ACTION" != dry-run ] && ! [[ "$EXPECTED_MANIFEST" =~ ^[0-9a-f]{64}$ ]]; then echo "load y rollback exigen inputs_sha256 del dry-run revisado"; exit 1; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: arn:aws:iam::650387442642:role/tracks365-editorial-loader
+          aws-region: us-east-1
+          allowed-account-ids: '650387442642'
+          role-session-name: tracks365-editorial-load-${{ github.run_id }}
+      - name: Verificar identidad
+        run: |
+          set -euo pipefail
+          identity=$(aws sts get-caller-identity --output json)
+          test "$(jq -r .Account <<< "$identity")" = "$ACCOUNT"
+          [[ "$(jq -r .Arn <<< "$identity")" == arn:aws:sts::$ACCOUNT:assumed-role/tracks365-editorial-loader/* ]]
+      - name: Descargar insumos privados
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/in/catalog"
+          prefix="s3://$BUCKET/editorial-load/$RUN_ID"
+          for f in catalog.json import-run.json spotify-links.json; do
+            aws s3 cp --only-show-errors "$prefix/catalog/$f" "$RUNNER_TEMP/in/catalog/$f"
+          done
+          for f in programacion.json aceptaciones.json textos-x.json; do
+            aws s3 cp --only-show-errors "$prefix/$f" "$RUNNER_TEMP/in/$f"
+          done
+          # Los insumos quedan atados al dry-run revisado: se verifican contra el manifiesto y el
+          # hash del manifiesto debe coincidir con el que se aprobó. Solo se imprime ese hash.
+          aws s3 cp --only-show-errors "$prefix/SHA256SUMS" "$RUNNER_TEMP/in/SHA256SUMS"
+          cd "$RUNNER_TEMP/in"
+          expected_files=$'aceptaciones.json\ncatalog/catalog.json\ncatalog/import-run.json\ncatalog/spotify-links.json\nprogramacion.json\ntextos-x.json'
+          [ "$(awk '{print $2}' SHA256SUMS | sort)" = "$expected_files" ]
+          sha256sum --check --strict --quiet SHA256SUMS
+          manifest=$(sha256sum SHA256SUMS | cut -d' ' -f1)
+          echo "- hash del manifiesto de insumos: $manifest" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$ACTION" != dry-run ] && [ "$manifest" != "$EXPECTED_MANIFEST" ]; then
+            echo "::error::Los insumos cambiaron desde el dry-run revisado"; exit 1
+          fi
+      - name: Backup previo de la tabla (solo escritura)
+        if: inputs.action != 'dry-run'
+        run: |
+          set -euo pipefail
+          name="editorial-load-$RUN_ID-${{ github.run_id }}"
+          arn=$(aws dynamodb create-backup --table-name "$TABLE" --backup-name "$name" \
+            --query BackupDetails.BackupArn --output text)
+          for _ in $(seq 1 60); do
+            status=$(aws dynamodb describe-backup --backup-arn "$arn" \
+              --query BackupDescription.BackupDetails.BackupStatus --output text)
+            [ "$status" = AVAILABLE ] && break
+            sleep 10
+          done
+          test "$status" = AVAILABLE
+          echo "Backup disponible: $name" >> "$GITHUB_STEP_SUMMARY"
+      - name: Ejecutar (el informe va solo a S3)
+        env:
+          # Texto libre: solo en este paso y sin títulos ni fechas de ediciones futuras.
+          REASON: ${{ inputs.reason }}
+        run: |
+          set -uo pipefail
+          in="$RUNNER_TEMP/in"
+          report="$RUNNER_TEMP/informe.txt"
+          args=(--dir="$in/catalog" --file="$in/programacion.json" --run="$RUN_ID"
+                --accept-file="$in/aceptaciones.json" --x-notes="$in/textos-x.json")
+          case "$ACTION" in
+            dry-run)  cmd=(load "${args[@]}") ;;
+            load)     cmd=(load "${args[@]}" --write) ;;
+            rollback) cmd=(rollback --dir="$in/catalog" --file="$in/programacion.json" --run="$RUN_ID" --reason="$REASON" --write) ;;
+          esac
+          node scripts/editorial.ts "${cmd[@]}" > "$report" 2>&1
+          code=$?
+          if ! aws s3 cp --only-show-errors "$report" \
+            "s3://$BUCKET/editorial-load/$RUN_ID/informes/$ACTION-${{ github.run_id }}.txt"; then
+            echo "::error::No se pudo guardar el informe en S3; el código de salida fue $code"
+            exit 1
+          fi
+          # Solo conteos: ningún título, artista ni fecha de una edición futura llega al log público.
+          {
+            echo "### editorial-load · $ACTION · $RUN_ID"
+            echo "- código de salida: $code"
+            echo "- listas: $(grep -c 'lista y en la proyección' "$report" || true)"
+            echo "- repetidas: $(grep -c 'repetida' "$report" || true)"
+            echo "- revisión pendiente: $(grep -c 'revisión pendiente' "$report" || true)"
+            echo "- informe completo en S3: editorial-load/$RUN_ID/informes/"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          rm -rf "$in" "$report"
+          exit "$code"

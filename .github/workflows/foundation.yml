@@ -17,6 +17,7 @@ on:
             plan,
             apply,
             finalize-iam,
+            update-iam,
             check-social,
             publish-social,
             reconcile-social,
@@ -141,7 +142,7 @@ jobs:
           aws cloudformation describe-stacks --stack-name "$stack_arn" --query 'Stacks[0].StackStatus' --output text
 
   migration-iam:
-    if: github.repository == 'matigaleanodev/daywave-api' && github.ref == 'refs/heads/main' && (inputs.stage == 'backup-iam' || inputs.stage == 'prepare-iam' || inputs.stage == 'finalize-iam')
+    if: github.repository == 'matigaleanodev/daywave-api' && github.ref == 'refs/heads/main' && (inputs.stage == 'backup-iam' || inputs.stage == 'prepare-iam' || inputs.stage == 'finalize-iam' || inputs.stage == 'update-iam')
     runs-on: ubuntu-24.04
     environment: foundation
     timeout-minutes: 15
@@ -179,6 +180,7 @@ jobs:
             backup-iam) bash scripts/migrate-boundaries.sh backup ;;
             prepare-iam) bash scripts/migrate-boundaries.sh prepare ;;
             finalize-iam) bash scripts/migrate-boundaries.sh finalize ;;
+            update-iam) bash scripts/migrate-boundaries.sh update ;;
             *) exit 2 ;;
           esac
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

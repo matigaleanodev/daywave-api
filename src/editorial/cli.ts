@@ -217,7 +217,9 @@ export async function runEditorialCli(
       if (values.write) release = await lock(values.dir);
       ({ persist, ...backend } = await localBackend(values.dir));
     } else {
-      if (!values['dynamodb-endpoint'] && !env.AWS_PROFILE) {
+      // En GitHub Actions las credenciales OIDC llegan por variables de entorno, sin perfil.
+      const oidc = env.GITHUB_ACTIONS === 'true' && !!env.AWS_ACCESS_KEY_ID;
+      if (!values['dynamodb-endpoint'] && !env.AWS_PROFILE && !oidc) {
         throw new UsageError('Indicar --local, --dynamodb-endpoint o un AWS_PROFILE autorizado');
       }
       if (!dependencies.backend) throw new UsageError('Sin acceso a DynamoDB desde esta llamada');
