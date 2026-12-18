@@ -2,6 +2,10 @@
 
 [English](CHANGELOG.md)
 
+## 1.4.3
+
+- La sonda de aislamiento de escritura de la tabla ejecuta ahora sus llamadas una por vez y reintenta solo los conflictos transitorios de transacción (hasta 3 veces, conservando la evidencia de cada intento), de modo que los choques entre operaciones sobre la misma clave reservada ya no dejan resultados sin clasificar. Actualiza seis Lambdas; sin cambios en IAM, la tabla, los schedulers ni el contrato de la API.
+
 ## 1.4.2
 
 - Corrige los workflows de las sondas para guardar siempre la matriz y el diagnóstico, incluso si la sonda falla, conservando su código de salida y distinguiendo el fallo de la sonda del fallo de guardado. Sin cambios en el código de la aplicación.

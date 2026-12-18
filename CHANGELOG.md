@@ -2,6 +2,10 @@
 
 [Español](CHANGELOG.es.md)
 
+## 1.4.3
+
+- The table write-isolation probe now runs its calls one at a time and retries only transient transaction conflicts (up to 3 times, keeping the evidence of each attempt), so conflicts between operations on the same reserved key no longer leave results unclassified. Updates six Lambdas; no changes to IAM, the table, schedulers or the API contract.
+
 ## 1.4.2
 
 - Fixes the probe workflows so the matrix and diagnostics are always saved, even when the probe fails, keeping its exit code and telling a probe failure from a storage failure. No application code changes.
