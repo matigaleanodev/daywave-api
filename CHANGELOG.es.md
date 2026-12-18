@@ -7,6 +7,7 @@
 - Agrega distribución en Instagram, Facebook y Threads, con arte propio y registros independientes por canal.
 - Agrega una CLI para comprobar cuentas, previsualizar y ensayar publicaciones de manera aislada.
 - Separa la sincronización de credenciales y permite preparar la fundación sin desplegar la API.
+- Corrige la descripción de la fundación para que el plan compare la plantilla sin diferencias de codificación.
 
 ## 1.2.0
 
