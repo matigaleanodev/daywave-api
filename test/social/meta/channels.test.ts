@@ -173,4 +173,30 @@ describe('canales de Meta sobre el puerto SocialChannelClient', () => {
     const facebook = createFacebookChannel({ graph, pageId: meta.page.id, instagramUserId: '1' });
     await expect(facebook.check()).rejects.toMatchObject({ reason: 'AUTH' });
   });
+
+  it('un rechazo de Facebook guarda código, subcódigo y mensaje sin credenciales ni URLs', async () => {
+    const { meta, deps, facebook, store } = world();
+    meta.failNext((request) => request.path.endsWith('/photos'), {
+      kind: 'response',
+      ...graphError(200, {
+        subcode: 1815,
+        status: 403,
+        message: `(#200) Requires pages_manage_posts. Bearer EAAB${'x1Y2z3'.repeat(12)} https://s3.test/a.jpg?X-Amz-Signature=abc`,
+      }),
+    });
+    const edition = socialEdition();
+    const result = await publishToChannel(deps, facebook, edition, 'official');
+    expect(result).toMatchObject({ status: 'RETRYABLE', reason: 'AUTH', httpStatus: 403 });
+    const record = await store.read({ scope: 'official', key: edition.key, channel: 'facebook' });
+    expect(record?.diagnostic).toMatchObject({
+      operation: 'POST {id}/photos',
+      code: 200,
+      subcode: 1815,
+      type: 'OAuthException',
+      fbtraceId: 'ASIMULATEDTRACE',
+    });
+    const text = JSON.stringify(record);
+    expect(text).toContain('Requires pages_manage_posts');
+    expect(text).not.toMatch(/EAAB|X-Amz|https?:\/\/|Signature/);
+  });
 });

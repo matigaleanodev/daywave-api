@@ -7,6 +7,7 @@
  * otro y la web no depende de ninguno.
  */
 import type { IsoDate } from '../shared/dates.ts';
+import type { ProviderDiagnostic } from './provider-diagnostic.ts';
 
 export const PREVIEW_EDITION_LABEL = 'PREVIEW EDITION';
 
@@ -116,6 +117,8 @@ export type SocialFailure =
   | 'RESERVATION_EXPIRED';
 
 export class SocialRequestError extends Error {
+  /** Motivo sanitizado del proveedor, si lo informó. Se guarda en el registro de distribución. */
+  readonly diagnostic?: ProviderDiagnostic;
   readonly reason: SocialFailure;
   /** `true` si con certeza no se hizo visible nada (falló antes del paso que publica). */
   readonly beforeWrite: boolean;
@@ -125,7 +128,12 @@ export class SocialRequestError extends Error {
 
   constructor(
     reason: SocialFailure,
-    options: { beforeWrite?: boolean; status?: number; retryAt?: number } = {},
+    options: {
+      beforeWrite?: boolean;
+      status?: number;
+      retryAt?: number;
+      diagnostic?: ProviderDiagnostic | undefined;
+    } = {},
   ) {
     super(`Social request failed: ${reason}`);
     this.name = 'SocialRequestError';
@@ -133,5 +141,6 @@ export class SocialRequestError extends Error {
     this.beforeWrite = options.beforeWrite ?? false;
     if (options.status !== undefined) this.status = options.status;
     if (options.retryAt !== undefined) this.retryAt = options.retryAt;
+    if (options.diagnostic !== undefined) this.diagnostic = options.diagnostic;
   }
 }

@@ -6,6 +6,7 @@ import {
   type SocialPost,
 } from '../types.ts';
 import { createFacebookPageClient } from './facebook-client.ts';
+import { toProviderDiagnostic } from '../provider-diagnostic.ts';
 import { MetaRequestError, type GraphClient } from './graph.ts';
 import { createInstagramClient, type MetaImagePost } from './instagram-client.ts';
 import type { MetaReconcileResult } from './reconcile.ts';
@@ -38,6 +39,14 @@ function toSocialError(error: unknown, now: () => number): never {
   throw new SocialRequestError(map[error.reason], {
     beforeWrite: error.beforeWrite,
     ...(error.status !== undefined && { status: error.status }),
+    diagnostic: toProviderDiagnostic({
+      operation: error.operation,
+      code: error.code,
+      subcode: error.subcode,
+      type: error.type,
+      message: error.providerMessage,
+      fbtraceId: error.fbtraceId,
+    }),
     ...(error.retryAfterMs !== undefined && {
       retryAt: Math.ceil((now() + error.retryAfterMs) / 1000),
     }),

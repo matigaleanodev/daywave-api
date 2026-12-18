@@ -98,10 +98,16 @@ describe('reconcileChannel', () => {
     const world = setup();
     await ambiguous(world, true);
     world.advance(RECONCILE_WAIT_MS);
-    world.client.findImpl = () => Promise.reject(new SocialRequestError('RATE_LIMIT'));
+    const diagnostic = { code: 4, message: 'Application request limit reached' };
+    world.client.findImpl = () =>
+      Promise.reject(new SocialRequestError('RATE_LIMIT', { diagnostic }));
     await expect(
       reconcileChannel(world.deps, world.client, socialEdition(), 'official'),
-    ).resolves.toMatchObject({ status: 'UNKNOWN', reconcileError: 'RATE_LIMIT' });
+    ).resolves.toMatchObject({
+      status: 'UNKNOWN',
+      reconcileError: 'RATE_LIMIT',
+      reconcileDiagnostic: diagnostic,
+    });
     expect(await world.store.read(ref)).toMatchObject({ status: 'UNKNOWN' });
   });
 

@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto';
+import { toProviderDiagnostic } from '../provider-diagnostic.ts';
 
 /**
  * Cliente mínimo de Graph API (graph.facebook.com, Facebook Login). Sirve a Instagram y a la
@@ -36,10 +37,14 @@ export class MetaRequestError extends Error {
   readonly reason: MetaFailure;
   /** true: hay certeza de que esta solicitud no publicó nada. */
   readonly beforeWrite: boolean;
+  readonly operation: string | undefined;
   readonly status: number | undefined;
   readonly code: number | undefined;
   readonly subcode: number | undefined;
   readonly fbtraceId: string | undefined;
+  /** Tipo y mensaje de Meta ya sanitizados (sin credenciales ni URLs). */
+  readonly type: string | undefined;
+  readonly providerMessage: string | undefined;
   readonly retryAfterMs: number | undefined;
   /** Contenedor de Instagram ya creado cuando la falla ocurre al publicar. */
   containerId: string | undefined;
@@ -53,6 +58,8 @@ export class MetaRequestError extends Error {
       code?: number;
       subcode?: number;
       fbtraceId?: string;
+      type?: string;
+      providerMessage?: string;
       retryAfterMs?: number;
       containerId?: string;
     } = {},
@@ -65,10 +72,13 @@ export class MetaRequestError extends Error {
     this.name = 'MetaRequestError';
     this.reason = reason;
     this.beforeWrite = beforeWrite;
+    this.operation = details.operation;
     this.status = details.status;
     this.code = details.code;
     this.subcode = details.subcode;
     this.fbtraceId = details.fbtraceId;
+    this.type = details.type;
+    this.providerMessage = details.providerMessage;
     this.retryAfterMs = details.retryAfterMs;
     this.containerId = details.containerId;
   }
@@ -99,6 +109,8 @@ type GraphErrorBody = {
   error_subcode?: unknown;
   is_transient?: unknown;
   fbtrace_id?: unknown;
+  message?: unknown;
+  type?: unknown;
 };
 
 const RATE_LIMIT_CODES = new Set([4, 17, 32, 341, 613, 80001, 80002]);
@@ -222,12 +234,15 @@ export function createGraphClient(options: GraphClientOptions) {
     const reason = classify(error);
     const retryAfterMs = reason === 'RATE_LIMIT' ? readRegainAccess(response.headers) : undefined;
     const subcode = asNumber(error.error_subcode);
+    const diagnostic = toProviderDiagnostic({ type: error.type, message: error.message });
     throw new MetaRequestError(reason, reason !== 'DUPLICATE', {
       operation,
       status: response.status,
       ...(code !== undefined && { code }),
       ...(subcode !== undefined && { subcode }),
       ...(typeof error.fbtrace_id === 'string' && { fbtraceId: error.fbtrace_id }),
+      ...(diagnostic?.type !== undefined && { type: diagnostic.type }),
+      ...(diagnostic?.message !== undefined && { providerMessage: diagnostic.message }),
       ...(retryAfterMs !== undefined && { retryAfterMs }),
     });
   }

@@ -65,7 +65,7 @@ export function createDynamoDistributionStore(
           ? '#status = :blocked AND attemptId = :previousAttempt AND updatedAt = :previousAt'
           : 'attribute_not_exists(pk) OR (#status = :retryable AND (attribute_not_exists(retryAt) OR retryAt <= :now))',
         UpdateExpression:
-          'SET #status = :posting, attemptId = :attemptId, updatedAt = :at, createdAt = if_not_exists(createdAt, :at), editionKey = :editionKey, channel = :channel REMOVE postId, #permalink, reason, httpStatus, retryAt ADD attempts :one',
+          'SET #status = :posting, attemptId = :attemptId, updatedAt = :at, createdAt = if_not_exists(createdAt, :at), editionKey = :editionKey, channel = :channel REMOVE postId, #permalink, reason, httpStatus, diagnostic, retryAt ADD attempts :one',
         ExpressionAttributeNames: { '#status': 'status', '#permalink': 'permalink' },
         ExpressionAttributeValues: {
           ...(corrected

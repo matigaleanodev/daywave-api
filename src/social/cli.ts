@@ -74,6 +74,9 @@ export async function runSocialCli(argv: string[], deps: SocialCliDependencies):
       : error instanceof Error
         ? error.name
         : 'Unknown';
+  /** Motivo sanitizado de Meta cuando el error lo trae: código, subcódigo y mensaje. */
+  const diagnosticOf = (error: unknown) =>
+    error instanceof SocialRequestError && error.diagnostic ? { diagnostic: error.diagnostic } : {};
 
   if (action === 'check') {
     return Promise.all(
@@ -81,7 +84,7 @@ export async function runSocialCli(argv: string[], deps: SocialCliDependencies):
         try {
           return { channel, ok: true, ...(await deps.clients[channel].check()) };
         } catch (error) {
-          return { channel, ok: false, error: errorName(error) };
+          return { channel, ok: false, error: errorName(error), ...diagnosticOf(error) };
         }
       }),
     );
@@ -130,7 +133,13 @@ export async function runSocialCli(argv: string[], deps: SocialCliDependencies):
           );
           return { ...result, verified: found?.postId === result.postId };
         } catch (error) {
-          return { key, channel, status: 'FAILED', error: errorName(error) };
+          return {
+            key,
+            channel,
+            status: 'FAILED',
+            error: errorName(error),
+            ...diagnosticOf(error),
+          };
         }
       }),
     );

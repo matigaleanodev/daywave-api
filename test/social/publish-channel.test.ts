@@ -192,4 +192,20 @@ describe('publishToChannel', () => {
     );
     expect(await store.read(ref)).toMatchObject({ status: 'POSTING' });
   });
+
+  it('guarda el diagnóstico sanitizado del proveedor y lo limpia al reintentar con éxito', async () => {
+    const { deps, client, store } = setup();
+    const diagnostic = { code: 200, subcode: 1815, type: 'OAuthException', message: 'denied' };
+    client.next(() => {
+      throw new SocialRequestError('AUTH', { status: 403, beforeWrite: true, diagnostic });
+    });
+    const failed = await publishToChannel(deps, client, socialEdition(), 'official');
+    expect(failed).toMatchObject({ status: 'RETRYABLE', reason: 'AUTH', httpStatus: 403 });
+    expect(await store.read(ref)).toMatchObject({ httpStatus: 403, diagnostic });
+    await publishToChannel(deps, client, socialEdition(), 'official');
+    const record = await store.read(ref);
+    expect(record).toMatchObject({ status: 'POSTED', attempts: 2 });
+    expect(record).not.toHaveProperty('diagnostic');
+    expect(client.publishCalls).toBe(2);
+  });
 });

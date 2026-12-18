@@ -129,6 +129,8 @@ describe('Threads client: publicación', () => {
     const error = await failure(client.publish(post, { deadline: Date.now() + 60_000 }));
     expect(error).toMatchObject({ reason: 'AUTH', beforeWrite: true, status: 400 });
     expect(error.message).not.toContain('secret-token-value');
+    expect(error.diagnostic).toMatchObject({ code: expect.any(Number) });
+    expect(JSON.stringify(error.diagnostic)).not.toContain('secret-token-value');
     expect(writes(sim)).toEqual([]);
   });
 
