@@ -100,6 +100,8 @@ aws $P cloudformation wait stack-update-complete --stack-name $S
 
 Con el release ya en `main`, el workflow **foundation** no encontraría nada que cambiar; solo hace falta para el próximo cambio de roles que pase por `main`.
 
+Cuando un release posterior cambia las boundaries o la política de CloudFormation de la fundación y el despliegue de la API está pausado, integrá primero el release y ejecutá **foundation** desde `main` en este orden: `update-iam` (una versión nueva de cada boundary cuyo documento cambió, más la política vigente; se detiene si una boundary no tiene cupo de versiones), `plan`, revisar el change set y `apply`. Reanudá el despliegue de la API solo después.
+
 ### Migración desde una única boundary
 
 1. Guardá el template en uso de `tracks365-foundation`, la política `project` de su rol de CloudFormation y la versión activa de `tracks365-ceiling`. Creá las dos boundaries nuevas sin tocar la anterior.

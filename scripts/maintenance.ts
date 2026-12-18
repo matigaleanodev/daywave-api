@@ -1,3 +1,7 @@
+// ATENCIÓN (resource policy de la tabla, desde la release que la despliega): con un perfil SSO
+// (Architect, HighLord) las escrituras de ítems quedan denegadas explícitamente; solo escriben los
+// roles de TABLE_WRITER_ROLES (infra/delivery.ts). La lectura y --dry-run siguen funcionando. Una
+// reparación de emergencia exige agregar un rol a TABLE_WRITER_ROLES y desplegarlo por GitHub Actions.
 // Mantenimiento de los registros de control del catálogo (reservas y artistas). Uso:
 //   AWS_PROFILE=<perfil> node scripts/maintenance.ts reindex            (audita: no escribe)
 //   AWS_PROFILE=<perfil> node scripts/maintenance.ts reindex --write    (completa lo que falte)

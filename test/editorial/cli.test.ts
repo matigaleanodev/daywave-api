@@ -115,6 +115,22 @@ describe('órdenes editoriales', () => {
     expect(await runEditorialCli([], { env: {}, log: (l) => log.push(l) })).toBe(0);
   });
 
+  it('en GitHub Actions acepta las credenciales OIDC del entorno sin perfil', async () => {
+    const log: string[] = [];
+    const env = { GITHUB_ACTIONS: 'true', AWS_ACCESS_KEY_ID: 'x' };
+    const backend = async () => {
+      throw new Error('llegó al backend');
+    };
+    expect(await runEditorialCli(['entries'], { env, log: (l) => log.push(l), backend })).toBe(1);
+    expect(log.join()).toContain('llegó al backend');
+    expect(
+      await runEditorialCli(['entries'], {
+        env: { GITHUB_ACTIONS: 'true' },
+        log: (l) => log.push(l),
+      }),
+    ).toBe(1);
+  });
+
   it('corregir el catálogo local reproyecta lo programado', async () => {
     const id = await propose(1);
     await run('approve', id, '--write');

@@ -105,7 +105,7 @@ const parameterArn = (name: string) => `arn:aws:ssm:${REGION}:${ACCOUNT}:paramet
  */
 const BOUNDARY_ROLES = {
   runtime: ['http', 'generate', 'playlist', 'scheduler', 'xpost', 'admin', 'editorial'],
-  distribution: ['social', 'meta-secrets', 'social-operator'],
+  distribution: ['social', 'meta-secrets', 'social-operator', 'editorial-loader'],
   delivery: ['prepare', 'execute', 'secrets'],
   deploy: ['cloudformation'],
 } as const;
@@ -150,7 +150,14 @@ export const ENVIRONMENTS = {
   production: 'production',
   foundation: 'foundation',
   secrets: 'secrets',
+  /** Carga editorial por OIDC: lleva revisores obligatorios, porque escribe en producción. */
+  editorialLoad: 'editorial-load',
 };
+/**
+ * Insumos privados de la carga editorial (catálogo, programación, aceptaciones) y sus informes.
+ * Viven en el bucket privado de la fundación, fuera del repositorio público y de los logs.
+ */
+export const LOAD_PREFIX = 'editorial-load/';
 
 type Json = Record<string, unknown>;
 
@@ -340,11 +347,9 @@ export function rolePolicies(): Record<RoleName, Json[]> {
     // escribe una fecha por vez (PutItem condicional) y lee las credenciales de OpenAI y Spotify.
     generate: [
       lambdaLogs(FUNCTIONS.generate),
-      // ConditionCheckItem: su alta verifica que el modelo editorial no esté activo.
-      allow(
-        ['dynamodb:ConditionCheckItem', 'dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:Query'],
-        [tableArn],
-      ),
+      // Solo lectura: la vía antigua ya no puede escribir en la tabla (decisión de la 11b). Antes de la
+      // carga editorial era la única escritura heredada; el Scheduler sigue apagado.
+      allow(['dynamodb:ConditionCheckItem', 'dynamodb:GetItem', 'dynamodb:Query'], [tableArn]),
       allow(
         ['ssm:GetParameters'],
         [
@@ -426,6 +431,29 @@ export function rolePolicies(): Record<RoleName, Json[]> {
         [META_APP_ID_PARAMETER, ...SOCIAL_ROTATING_PARAMETERS].map(parameterArn),
       ),
     ],
+    // Carga editorial inicial: las mismas particiones que escriben los casos de uso, más la copia
+    // del catálogo canónico (Put). Sin UpdateItem, Scan ni acceso a Parameter Store. El backup previo
+    // a una escritura y los insumos privados (S3) son lo único que no es DynamoDB.
+    'editorial-loader': [
+      allow(
+        ['dynamodb:ConditionCheckItem', 'dynamodb:GetItem', 'dynamodb:Query'],
+        [tableArn],
+        leadingKeysLike([
+          ...EDITORIAL_WRITE_PARTITIONS,
+          ...CATALOG_READ_PARTITIONS,
+          ...EXTRA_READ_PARTITIONS,
+        ]),
+      ),
+      allow(
+        ['dynamodb:DeleteItem', 'dynamodb:PutItem'],
+        [tableArn],
+        leadingKeysLike(EDITORIAL_WRITE_PARTITIONS),
+      ),
+      allow(['dynamodb:PutItem'], [tableArn], leadingKeysLike(CATALOG_READ_PARTITIONS)),
+      allow(['dynamodb:CreateBackup'], [tableArn]),
+      allow(['dynamodb:DescribeBackup'], [`${tableArn}/backup/*`]),
+      allow(['s3:GetObject', 's3:PutObject'], [`arn:aws:s3:::${BUCKET}/${LOAD_PREFIX}*`]),
+    ],
     'meta-secrets': [
       allow(
         ['ssm:GetParameters', 'ssm:PutParameter'],
@@ -499,6 +527,9 @@ export function rolePolicies(): Record<RoleName, Json[]> {
           'dynamodb:DescribeTable',
           'dynamodb:UpdateTable',
           'dynamodb:DeleteTable',
+          'dynamodb:PutResourcePolicy',
+          'dynamodb:GetResourcePolicy',
+          'dynamodb:DeleteResourcePolicy',
           'dynamodb:DescribeContinuousBackups',
           'dynamodb:UpdateContinuousBackups',
           'dynamodb:DescribeTimeToLive',
@@ -653,6 +684,8 @@ export const roleTrust = (name: RoleName): Json => {
       return githubTrust(ENVIRONMENTS.secrets);
     case 'social-operator':
       return githubTrust(ENVIRONMENTS.foundation);
+    case 'editorial-loader':
+      return githubTrust(ENVIRONMENTS.editorialLoad);
   }
 };
 
@@ -821,3 +854,55 @@ export const foundationTrust = (name: (typeof FOUNDATION_ROLE_NAMES)[number]): J
   name === 'foundation'
     ? githubTrust(ENVIRONMENTS.foundation)
     : serviceTrust('cloudformation.amazonaws.com');
+
+/**
+ * Resource policy de la tabla de Daywave (solo esta tabla): únicamente los roles del proyecto
+ * escriben ítems, así que ni los roles SSO compartidos (`Architect`, `HighLord`) ni `generate`
+ * pueden hacerlo, estén o no en el código antiguo. El rol de CloudFormation del stack es el único
+ * que cambia la tabla y esta política; no hay acceso directo para la operación diaria.
+ */
+export const TABLE_WRITER_ROLES = [
+  'admin',
+  'editorial',
+  'editorial-loader',
+  'playlist',
+  'xpost',
+  'social',
+  'social-operator',
+] as const satisfies readonly RoleName[];
+
+export function tableResourcePolicy(): Json {
+  return policy([
+    {
+      Sid: 'DenyItemWritesOutsideProjectRoles',
+      Effect: 'Deny',
+      Principal: '*',
+      Action: [
+        'dynamodb:PutItem',
+        'dynamodb:UpdateItem',
+        'dynamodb:DeleteItem',
+        'dynamodb:BatchWriteItem',
+        'dynamodb:PartiQLInsert',
+        'dynamodb:PartiQLUpdate',
+        'dynamodb:PartiQLDelete',
+      ],
+      Resource: [tableArn],
+      Condition: { ArnNotEquals: { 'aws:PrincipalArn': TABLE_WRITER_ROLES.map(roleArn) } },
+    },
+    {
+      Sid: 'DenyTableAdministrationOutsideDeployRole',
+      Effect: 'Deny',
+      Principal: '*',
+      Action: [
+        'dynamodb:PutResourcePolicy',
+        'dynamodb:DeleteResourcePolicy',
+        'dynamodb:UpdateTable',
+        'dynamodb:DeleteTable',
+        'dynamodb:UpdateContinuousBackups',
+        'dynamodb:UpdateTimeToLive',
+      ],
+      Resource: [tableArn],
+      Condition: { ArnNotEquals: { 'aws:PrincipalArn': [roleArn('cloudformation')] } },
+    },
+  ]);
+}

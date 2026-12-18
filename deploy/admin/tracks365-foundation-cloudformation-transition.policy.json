@@ -31,7 +31,8 @@
       "Resource": [
         "arn:aws:iam::650387442642:role/tracks365-social",
         "arn:aws:iam::650387442642:role/tracks365-meta-secrets",
-        "arn:aws:iam::650387442642:role/tracks365-social-operator"
+        "arn:aws:iam::650387442642:role/tracks365-social-operator",
+        "arn:aws:iam::650387442642:role/tracks365-editorial-loader"
       ],
       "Condition": {
         "StringEquals": {
@@ -133,6 +134,7 @@
         "arn:aws:iam::650387442642:role/tracks365-social",
         "arn:aws:iam::650387442642:role/tracks365-meta-secrets",
         "arn:aws:iam::650387442642:role/tracks365-social-operator",
+        "arn:aws:iam::650387442642:role/tracks365-editorial-loader",
         "arn:aws:iam::650387442642:role/tracks365-prepare",
         "arn:aws:iam::650387442642:role/tracks365-execute",
         "arn:aws:iam::650387442642:role/tracks365-secrets",

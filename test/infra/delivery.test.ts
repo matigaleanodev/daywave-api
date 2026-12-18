@@ -6,6 +6,10 @@ import { describe, expect, it } from 'vitest';
 import { adminDocuments } from '../../infra/admin-documents.ts';
 import {
   BUCKET,
+  LOAD_PREFIX,
+  TABLE_NAME,
+  TABLE_WRITER_ROLES,
+  tableResourcePolicy,
   BOUNDARY_GROUPS,
   BOUNDARY_NAMES,
   ceilingPolicy,
@@ -59,7 +63,7 @@ describe('modelo de entrega', () => {
       );
     const expectedRoles = {
       runtime: ['admin', 'editorial', 'generate', 'http', 'playlist', 'scheduler', 'xpost'],
-      distribution: ['meta-secrets', 'social', 'social-operator'],
+      distribution: ['editorial-loader', 'meta-secrets', 'social', 'social-operator'],
       delivery: ['execute', 'prepare', 'secrets'],
       deploy: ['cloudformation'],
     };
@@ -120,6 +124,7 @@ describe('modelo de entrega', () => {
       secrets: 'secrets',
       'meta-secrets': 'secrets',
       'social-operator': 'foundation',
+      'editorial-loader': 'editorial-load',
     };
     const federated = Object.values(template.findResources('AWS::IAM::Role')).filter((role) =>
       JSON.stringify(role.Properties.AssumeRolePolicyDocument).includes(
@@ -133,7 +138,7 @@ describe('modelo de entrega', () => {
         StringEquals: {
           'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
           'token.actions.githubusercontent.com:sub': expect.stringMatching(
-            /^repo:[^*?]+:environment:[a-z]+$/,
+            /^repo:[^*?]+:environment:[a-z-]+$/,
           ),
         },
       });
@@ -342,8 +347,13 @@ describe('modelo de entrega', () => {
       },
     ]);
     expect(dynamo('generate').flatMap((s) => s.Action)).toContain('dynamodb:ConditionCheckItem');
+    // La vía antigua ya no escribe: ni la reposición heredada ni cualquier otra acción de escritura.
+    expect(dynamo('generate').flatMap((s) => s.Action)).not.toContain('dynamodb:PutItem');
     // Solo la operación editorial (API protegida y tick) borra, y solo en sus particiones.
-    const { admin, editorial, ...others } = roles;
+    const { admin, editorial, ...rest } = roles;
+    const others = Object.fromEntries(
+      Object.entries(rest).filter(([name]) => name !== 'editorial-loader'),
+    );
     expect(JSON.stringify(others)).not.toContain('dynamodb:DeleteItem');
     expect(JSON.stringify(roles)).not.toContain('dynamodb:Scan');
     const deleteKeys = (name: string) =>
@@ -481,3 +491,61 @@ function trustSubject(environment: string): string {
   };
   return trust.Statement[0]!.Condition.StringEquals['token.actions.githubusercontent.com:sub']!;
 }
+
+describe('aislamiento de la tabla y cargador editorial', () => {
+  type Stmt = { Effect: string; Action: string[]; Resource: string[]; Condition?: unknown };
+  const writeActions = ['dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'];
+
+  it('la resource policy solo deja escribir ítems a los roles del proyecto', () => {
+    const [writes, administration] = (tableResourcePolicy() as unknown as { Statement: Stmt[] })
+      .Statement as [Stmt, Stmt];
+    expect(writes.Effect).toBe('Deny');
+    expect(writes.Resource).toEqual([
+      `arn:aws:dynamodb:us-east-1:650387442642:table/${TABLE_NAME}`,
+    ]);
+    expect(writes.Action).toEqual(
+      expect.arrayContaining([
+        ...writeActions,
+        'dynamodb:BatchWriteItem',
+        'dynamodb:PartiQLInsert',
+        'dynamodb:PartiQLUpdate',
+        'dynamodb:PartiQLDelete',
+      ]),
+    );
+    const allowed = (writes.Condition as { ArnNotEquals: { 'aws:PrincipalArn': string[] } })
+      .ArnNotEquals['aws:PrincipalArn'];
+    expect([...allowed].sort()).toEqual([...TABLE_WRITER_ROLES].map(roleArn).sort());
+    expect(allowed).not.toContain(roleArn('generate'));
+    expect(allowed.some((arn) => arn.includes('*') || arn.includes('AWSReservedSSO'))).toBe(false);
+    // Los roles que escriben en la tabla son exactamente los exceptuados: ninguno queda bloqueado.
+    for (const role of ROLE_NAMES) {
+      const writesTable = (rolePolicies()[role] as unknown as Stmt[]).some(
+        (s) =>
+          s.Resource.some((r) => r.includes(`table/${TABLE_NAME}`)) &&
+          s.Action.some((a) => writeActions.includes(a)),
+      );
+      expect((TABLE_WRITER_ROLES as readonly string[]).includes(role), role).toBe(writesTable);
+    }
+    expect(
+      (administration.Condition as { ArnNotEquals: Record<string, string[]> }).ArnNotEquals[
+        'aws:PrincipalArn'
+      ],
+    ).toEqual([roleArn('cloudformation')]);
+  });
+
+  it('el cargador solo lee insumos privados y escribe las particiones del modelo', () => {
+    const statements = rolePolicies()['editorial-loader'] as unknown as Stmt[];
+    const actions = statements.flatMap((s) => s.Action);
+    expect(actions).not.toContain('dynamodb:UpdateItem');
+    expect(actions).not.toContain('dynamodb:Scan');
+    expect(actions.some((a) => /^(ssm|iam|sts|lambda|scheduler|sns):/.test(a))).toBe(false);
+    const s3 = statements.filter((s) => s.Action.some((a) => a.startsWith('s3:')));
+    expect(s3.flatMap((s) => s.Resource)).toEqual([`arn:aws:s3:::${BUCKET}/${LOAD_PREFIX}*`]);
+    expect(roleTrust('editorial-loader')).toEqual(githubTrust('editorial-load'));
+  });
+
+  it('la tabla sintetizada lleva protección contra eliminación y la resource policy', () => {
+    // Cubierto en stack.test.ts con la plantilla completa; aquí solo el contrato del documento.
+    expect(JSON.stringify(tableResourcePolicy())).toContain('DenyItemWritesOutsideProjectRoles');
+  });
+});
