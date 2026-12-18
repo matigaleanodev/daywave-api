@@ -92,5 +92,12 @@ case "${1:-}" in
     aws iam put-role-policy --role-name "$service_role" --policy-name project \
       --policy-document "file://$docs/tracks365-foundation-cloudformation.policy.json"
     ;;
+  update)
+    # Cambio de permisos sobre las boundaries ya publicadas: nueva versión de cada una y política vigente del rol de CloudFormation.
+    snapshot_iam
+    for group in runtime distribution delivery deploy; do apply_boundary "$group" no; done
+    aws iam put-role-policy --role-name "$service_role" --policy-name project \
+      --policy-document "file://$docs/tracks365-foundation-cloudformation.policy.json"
+    ;;
   *) exit 2 ;;
 esac
