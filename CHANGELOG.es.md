@@ -11,6 +11,7 @@
 - La sincronización de Meta y Threads corre como un job directo de `sync-secrets` y sus errores indican si un secreto falta, está vacío o tiene un formato inválido.
 - El arte social de Instagram, Threads y Facebook usa la identidad definitiva de la web (lino, marino y ámbar) y el anuncio de prelanzamiento muestra el lema solo en el pie.
 - Los registros de distribución conservan el motivo sanitizado de un rechazo de Meta o Threads (código, subcódigo y mensaje), y el CLI y los workflows de fundación lo muestran, incluida la nueva etapa `status-social`.
+- `check-social` verifica que el token de Facebook sea de la Página configurada, además de su validez, vencimiento, permisos y tareas, e informa qué solo prueba una publicación real.
 
 ## 1.2.0
 
