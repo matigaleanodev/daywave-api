@@ -10,6 +10,7 @@
 - Fixes the foundation stack description so the plan compares the template without encoding differences.
 - Meta and Threads sync runs as a direct `sync-secrets` job, and its errors say whether a secret is missing, empty or malformed.
 - Social art for Instagram, Threads and Facebook uses the web's final identity (linen, navy and amber), and the prelaunch announcement shows the slogan only in the footer.
+- Distribution records keep the sanitized reason for a Meta or Threads rejection (code, subcode and message), and the CLI and foundation workflows show it, including the new `status-social` stage.
 
 ## 1.2.0
 
