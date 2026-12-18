@@ -249,6 +249,16 @@ Grant this permission to the operator role, scoped to the HTTP methods and route
 
 Example read: `AWS_PROFILE=OPERATOR_PROFILE ADMIN_API_URL=<AdminApiUrl> node scripts/editorial.ts alerts --json`.
 
+### Table write isolation probe
+
+The table has a resource policy that denies item writes to every principal outside `TABLE_WRITER_ROLES`. `probe` checks that with the real identity, without writing: each call carries a condition no item can satisfy, on the reserved sort key `__probe__`. DynamoDB answers `ConditionalCheckFailed` (authorized, nothing written) or `AccessDenied` (denied, with the kind: resource policy, identity policy, boundary); anything else is `inconclusive` and proves nothing about authorization. A success would be a real write and is reported as `unexpected-success` (it fails the run). `BatchWriteItem`, PartiQL `INSERT` and `DELETE` and PartiQL transactions accept no impossible condition, so they are not probed (the output lists them): only IAM simulation and the policy text cover them.
+
+- `node scripts/editorial.ts probe table` with `AWS_PROFILE` (SSO profiles, expected to be denied) or from GitHub Actions: the `probe` action of `editorial-load` (role `tracks365-editorial-loader`, matrix saved to S3, counts in the summary) and the `probe-social` stage of `foundation` (role `tracks365-social-operator`).
+- The Lambdas with write roles (admin, editorial, playlist, xpost, social; `generate` is read-only and must come back denied) answer `aws lambda invoke --invocation-type RequestResponse --payload '{"daywaveProbe":"table-write-isolation"}'` with the matrix of their own execution role, without running their job (check the response has `version: 1`; a mistyped event is rejected, never run as the real job). Only principals that can already invoke the function can send it.
+- `AWS_PROFILE=P ADMIN_API_URL=<AdminApiUrl> node scripts/editorial.ts probe api`: one signed read (expects 200) and one unsigned request (expects 401 or 403) to the protected admin API.
+- `AWS_PROFILE=observer node scripts/probe-verify.ts matrix.json --role=<role>` (or `--sso=<name>`): compares the executed matrix with the IAM simulator for the same identity and fails on any disagreement. Read-only.
+- Not reachable without widening a trust policy or adding infrastructure: the `prepare` and `execute` roles (assumed by the `plan` and `production` environments of `build and deploy`) and `cloudformation` (assumed by the service). They stay covered by simulation and the policy text.
+
 ### Operator tools
 
 Private CLIs with an authorized `AWS_PROFILE`; only the editorial use cases are also exposed, through the protected admin API.

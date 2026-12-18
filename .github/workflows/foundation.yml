@@ -19,6 +19,7 @@ on:
             finalize-iam,
             update-iam,
             check-social,
+            probe-social,
             publish-social,
             reconcile-social,
             status-social,
@@ -191,7 +192,7 @@ jobs:
           if-no-files-found: ignore
 
   social-operator:
-    if: github.repository == 'matigaleanodev/daywave-api' && github.ref == 'refs/heads/main' && (inputs.stage == 'check-social' || inputs.stage == 'publish-social' || inputs.stage == 'reconcile-social' || inputs.stage == 'status-social')
+    if: github.repository == 'matigaleanodev/daywave-api' && github.ref == 'refs/heads/main' && (inputs.stage == 'check-social' || inputs.stage == 'probe-social' || inputs.stage == 'publish-social' || inputs.stage == 'reconcile-social' || inputs.stage == 'status-social')
     runs-on: ubuntu-24.04
     environment: foundation
     timeout-minutes: 10
@@ -229,6 +230,26 @@ jobs:
             fi
           done
           exit "$status"
+
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        if: inputs.stage == 'probe-social'
+        with:
+          role-to-assume: arn:aws:iam::650387442642:role/tracks365-social-operator
+          aws-region: us-east-1
+          allowed-account-ids: '650387442642'
+          role-session-name: tracks365-social-probe-${{ github.run_id }}
+      - name: Sonda de escritura de la tabla - no escribe, condiciones imposibles
+        if: inputs.stage == 'probe-social'
+        run: |
+          set -uo pipefail
+          node scripts/editorial.ts probe table > "$RUNNER_TEMP/probe.json" 2>/dev/null
+          code=$?
+          {
+            echo "### foundation · probe-social · código de salida $code"
+            jq -r '.summary | to_entries[] | "- \(.key): \(.value)"' "$RUNNER_TEMP/probe.json"
+            jq -r '.results[] | select(.verdict == "authorized") | "- autorizado: \(.operation) \(.partition)"' "$RUNNER_TEMP/probe.json"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$code"
 
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         if: inputs.stage == 'publish-social' || inputs.stage == 'reconcile-social' || inputs.stage == 'status-social'

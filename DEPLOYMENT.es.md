@@ -249,6 +249,16 @@ Asignar ese permiso al rol de operador, acotado a los métodos y rutas que neces
 
 Ejemplo de consulta: `AWS_PROFILE=PERFIL_OPERADOR ADMIN_API_URL=<AdminApiUrl> node scripts/editorial.ts alerts --json`.
 
+### Sonda de aislamiento de escritura de la tabla
+
+La tabla tiene una resource policy que niega las escrituras de ítems a toda identidad fuera de `TABLE_WRITER_ROLES`. `probe` lo comprueba con la identidad real y sin escribir: cada llamada lleva una condición que ningún ítem puede cumplir, sobre la clave de orden reservada `__probe__`. DynamoDB responde `ConditionalCheckFailed` (autorizado, no escribe nada) o `AccessDenied` (denegado, con su origen: resource policy, política de identidad o boundary); cualquier otra respuesta es `inconclusive` y no prueba nada sobre la autorización. Un éxito sería una escritura real y se informa como `unexpected-success` (hace fallar la ejecución). `BatchWriteItem`, `INSERT` y `DELETE` de PartiQL y las transacciones PartiQL no aceptan una condición imposible, así que no se sondean (la salida las lista): solo las cubren la simulación de IAM y el texto de la política.
+
+- `node scripts/editorial.ts probe table` con `AWS_PROFILE` (perfiles SSO, que deben quedar denegados) o desde GitHub Actions: la acción `probe` de `editorial-load` (rol `tracks365-editorial-loader`, matriz guardada en S3 y conteos en el resumen) y la etapa `probe-social` de `foundation` (rol `tracks365-social-operator`).
+- Las Lambdas con rol de escritura (admin, editorial, playlist, xpost, social; `generate` es de solo lectura y debe salir denegada) responden a `aws lambda invoke --invocation-type RequestResponse --payload '{"daywaveProbe":"table-write-isolation"}'` con la matriz de su propio rol de ejecución, sin ejecutar su tarea (verificar que la respuesta tenga `version: 1`; un evento mal escrito se rechaza y nunca corre como la tarea real). Solo puede enviarlo quien ya puede invocar la función.
+- `AWS_PROFILE=P ADMIN_API_URL=<AdminApiUrl> node scripts/editorial.ts probe api`: una lectura firmada (espera 200) y una petición sin firmar (espera 401 o 403) a la API administrativa.
+- `AWS_PROFILE=observer node scripts/probe-verify.ts matriz.json --role=<rol>` (o `--sso=<nombre>`): compara la matriz ejecutada con el simulador de IAM para la misma identidad y falla ante cualquier desacuerdo. Solo lee.
+- No alcanzables sin ampliar una relación de confianza o agregar infraestructura: los roles `prepare` y `execute` (los asumen los entornos `plan` y `production` de `build and deploy`) y `cloudformation` (lo asume el servicio). Quedan cubiertos por la simulación y el texto de la política.
+
 ### Herramientas del operador
 
 CLIs privados con un `AWS_PROFILE` autorizado; solo los casos de uso editoriales se exponen también, por la API protegida.
