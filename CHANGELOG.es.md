@@ -2,6 +2,10 @@
 
 [English](CHANGELOG.md)
 
+## 1.4.2
+
+- Corrige los workflows de las sondas para guardar siempre la matriz y el diagnóstico, incluso si la sonda falla, conservando su código de salida y distinguiendo el fallo de la sonda del fallo de guardado. Sin cambios en el código de la aplicación.
+
 ## 1.4.1
 
 - Agrega una sonda de aislamiento de escritura de la tabla que comprueba los permisos reales de cada identidad sin escribir: `editorial.ts probe`, la acción `probe` de `editorial-load`, la etapa `probe-social` de la fundación y un evento de sonda en las Lambdas con rol de escritura.
