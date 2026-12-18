@@ -13,9 +13,9 @@ on:
         type: choice
         required: true
         default: dry-run
-        options: [dry-run, load, rollback]
+        options: [dry-run, load, rollback, probe]
       run:
-        description: Identificador de la carga (prefijo editorial-load/<run>/ en S3)
+        description: Identificador de la carga (prefijo editorial-load/<run>/ en S3); en probe, solo nombra el informe
         type: string
         required: true
       reason:
@@ -57,7 +57,7 @@ jobs:
           set -euo pipefail
           [[ "$RUN_ID" =~ ^[a-z0-9][a-z0-9-]{2,40}$ ]] || { echo "run inválido"; exit 1; }
           if [ "$ACTION" = rollback ] && [ -z "$REASON" ]; then echo "rollback exige motivo"; exit 1; fi
-          if [ "$ACTION" != dry-run ] && ! [[ "$EXPECTED_MANIFEST" =~ ^[0-9a-f]{64}$ ]]; then echo "load y rollback exigen inputs_sha256 del dry-run revisado"; exit 1; fi
+          if [ "$ACTION" != dry-run ] && [ "$ACTION" != probe ] && ! [[ "$EXPECTED_MANIFEST" =~ ^[0-9a-f]{64}$ ]]; then echo "load y rollback exigen inputs_sha256 del dry-run revisado"; exit 1; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -78,6 +78,7 @@ jobs:
           test "$(jq -r .Account <<< "$identity")" = "$ACCOUNT"
           [[ "$(jq -r .Arn <<< "$identity")" == arn:aws:sts::$ACCOUNT:assumed-role/tracks365-editorial-loader/* ]]
       - name: Descargar insumos privados
+        if: inputs.action != 'probe'
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/in/catalog"
@@ -101,7 +102,7 @@ jobs:
             echo "::error::Los insumos cambiaron desde el dry-run revisado"; exit 1
           fi
       - name: Backup previo de la tabla (solo escritura)
-        if: inputs.action != 'dry-run'
+        if: inputs.action == 'load' || inputs.action == 'rollback'
         run: |
           set -euo pipefail
           name="editorial-load-$RUN_ID-${{ github.run_id }}"
@@ -116,6 +117,7 @@ jobs:
           test "$status" = AVAILABLE
           echo "Backup disponible: $name" >> "$GITHUB_STEP_SUMMARY"
       - name: Ejecutar (el informe va solo a S3)
+        if: inputs.action != 'probe'
         env:
           # Texto libre: solo en este paso y sin títulos ni fechas de ediciones futuras.
           REASON: ${{ inputs.reason }}
@@ -147,4 +149,24 @@ jobs:
             echo "- informe completo en S3: editorial-load/$RUN_ID/informes/"
           } | tee -a "$GITHUB_STEP_SUMMARY"
           rm -rf "$in" "$report"
+          exit "$code"
+      - name: Sonda de permisos de escritura - no escribe, condiciones imposibles
+        if: inputs.action == 'probe'
+        run: |
+          set -uo pipefail
+          report="$RUNNER_TEMP/probe.json"
+          node scripts/editorial.ts probe table > "$report" 2>/dev/null
+          code=$?
+          # La matriz solo lleva operaciones y particiones (sin datos editoriales): va al informe en S3.
+          if ! aws s3 cp --only-show-errors "$report" \
+            "s3://$BUCKET/editorial-load/$RUN_ID/informes/probe-${{ github.run_id }}.json"; then
+            echo "::error::No se pudo guardar la matriz en S3; el código de salida fue $code"
+            exit 1
+          fi
+          {
+            echo "### editorial-load · probe · $RUN_ID"
+            echo "- código de salida: $code"
+            jq -r '.summary | to_entries[] | "- \(.key): \(.value)"' "$report"
+            echo "- matriz en S3: editorial-load/$RUN_ID/informes/probe-${{ github.run_id }}.json"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
           exit "$code"

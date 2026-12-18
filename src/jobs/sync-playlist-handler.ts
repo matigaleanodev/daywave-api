@@ -1,3 +1,5 @@
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { withTableProbe } from '../diagnostics/table-probe.ts';
 import { SpotifyAuthError } from '../spotify/errors.ts';
 import { AmbiguousSpotifyWriteError } from '../spotify/playlist-client.ts';
 import { syncPlaylists, type KeptPrevious, type SyncDependencies } from '../playlist/sync.ts';
@@ -81,4 +83,8 @@ export function createSyncPlaylistHandler(
   };
 }
 
-export const handler = createSyncPlaylistHandler(() => createPlaylistDependencies(process.env));
+export const handler = withTableProbe(
+  createSyncPlaylistHandler(() => createPlaylistDependencies(process.env)),
+  process.env,
+  () => new DynamoDBClient({}),
+);

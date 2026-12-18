@@ -3,7 +3,9 @@
  * (deshabilitado por defecto) o una invocación manual con `{ channel }` para un solo canal.
  * Cada par edición-canal se aísla; los registros no incluyen títulos ni textos.
  */
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { S3Client } from '@aws-sdk/client-s3';
+import { withTableProbe } from '../diagnostics/table-probe.ts';
 import { S3SocialImageHost } from '../social/image-host/s3-image-host.ts';
 import { distributeDue, type RunDependencies, type RunResult } from '../social/run.ts';
 import { isSocialChannel } from '../social/types.ts';
@@ -71,6 +73,10 @@ export function socialImageHostFrom(env: {
   });
 }
 
-export const handler = createSocialHandler(() =>
-  createSocialDependencies(process.env, { imageHost: socialImageHostFrom(process.env) }),
+export const handler = withTableProbe(
+  createSocialHandler(() =>
+    createSocialDependencies(process.env, { imageHost: socialImageHostFrom(process.env) }),
+  ),
+  process.env,
+  () => new DynamoDBClient({}),
 );

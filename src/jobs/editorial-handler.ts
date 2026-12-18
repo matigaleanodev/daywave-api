@@ -1,3 +1,5 @@
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { withTableProbe } from '../diagnostics/table-probe.ts';
 /**
  * Lambda del tick editorial horario (EventBridge Scheduler, DISABLED hasta que Mati lo active).
  * Aunque el Scheduler esté activo, el tick no escribe nada sin el modelo editorial y sin
@@ -48,10 +50,14 @@ export function createEditorialHandler(
   };
 }
 
-export const handler = createEditorialHandler((context, log) =>
-  createEditorialTickDependencies(
-    process.env,
-    { remainingMs: () => context.getRemainingTimeInMillis() },
-    log,
+export const handler = withTableProbe(
+  createEditorialHandler((context, log) =>
+    createEditorialTickDependencies(
+      process.env,
+      { remainingMs: () => context.getRemainingTimeInMillis() },
+      log,
+    ),
   ),
+  process.env,
+  () => new DynamoDBClient({}),
 );

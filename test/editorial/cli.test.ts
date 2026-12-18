@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runCatalogCli } from '../../src/catalog/cli.ts';
+import { AdminRequestError } from '../../src/admin/signed-client.ts';
 import { runEditorialCli } from '../../src/editorial/cli.ts';
 import { BEFORE_LAUNCH, catalogSnapshot, NOTES, spotify, work } from '../support/editorial.ts';
 
@@ -129,6 +130,92 @@ describe('órdenes editoriales', () => {
         log: (l) => log.push(l),
       }),
     ).toBe(1);
+  });
+
+  describe('probe', () => {
+    const report = (summary: Partial<Record<string, number>>) => ({
+      version: 1 as const,
+      table: 't',
+      identity: 'i',
+      results: [],
+      notProbed: [] as never,
+      summary: { authorized: 0, denied: 0, inconclusive: 0, 'unexpected-success': 0, ...summary },
+    });
+    const noRemote = async () => {
+      throw new Error('la sonda no usa la API');
+    };
+
+    it('probe table exige un perfil o OIDC explícito', async () => {
+      const log: string[] = [];
+      const probeTable = async () => report({});
+      expect(
+        await runEditorialCli(['probe', 'table'], { env: {}, log: (l) => log.push(l), probeTable }),
+      ).toBe(1);
+      expect(log.join()).toContain('AWS_PROFILE');
+      expect(
+        await runEditorialCli(['probe', 'table'], {
+          env: { AWS_PROFILE: 'p' },
+          log: (l) => log.push(l),
+          probeTable,
+          remote: noRemote,
+        }),
+      ).toBe(0);
+      expect(
+        await runEditorialCli(['probe', 'table'], {
+          env: { GITHUB_ACTIONS: 'true', AWS_ACCESS_KEY_ID: 'x' },
+          log: (l) => log.push(l),
+          probeTable,
+        }),
+      ).toBe(0);
+    });
+
+    it('autorizado y denegado son resultados válidos; lo inconcluso o una escritura real, no', async () => {
+      const env = { AWS_PROFILE: 'p' };
+      const code = (summary: Partial<Record<string, number>>) =>
+        runEditorialCli(['probe', 'table'], {
+          env,
+          log: () => {},
+          probeTable: async () => report(summary),
+        });
+      expect(await code({ authorized: 5, denied: 20 })).toBe(0);
+      expect(await code({ denied: 20, inconclusive: 1 })).toBe(1);
+      expect(await code({ authorized: 5, 'unexpected-success': 1 })).toBe(1);
+    });
+
+    it('probe no admite destinos locales', async () => {
+      const probeTable = async () => report({});
+      expect(
+        await runEditorialCli(['probe', 'table', '--local'], {
+          env: { AWS_PROFILE: 'p' },
+          log: () => {},
+          probeTable,
+        }),
+      ).toBe(1);
+    });
+
+    it('probe api compara la lectura firmada con la petición sin firmar', async () => {
+      const env = {
+        AWS_PROFILE: 'p',
+        ADMIN_API_URL: 'https://abc.execute-api.us-east-1.amazonaws.com/',
+      };
+      const calls: string[] = [];
+      const run = (signed: () => Promise<unknown>, unsigned: number) =>
+        runEditorialCli(['probe', 'api'], {
+          env,
+          log: (l) => calls.push(l),
+          remote: signed as never,
+          unsigned: async (url) => {
+            calls.push(url);
+            return unsigned;
+          },
+        });
+      expect(await run(async () => ({ data: [] }), 403)).toBe(0);
+      expect(calls[0]).toBe('https://abc.execute-api.us-east-1.amazonaws.com/api/admin/works');
+      expect(await run(async () => ({ data: [] }), 200)).toBe(1);
+      expect(await run(async () => Promise.reject(new AdminRequestError(403, {})), 403)).toBe(1);
+      expect(await runEditorialCli(['probe', 'api'], { env: {}, log: () => {} })).toBe(1);
+      expect(await runEditorialCli(['probe', 'otra'], { env, log: () => {} })).toBe(1);
+    });
   });
 
   it('corregir el catálogo local reproyecta lo programado', async () => {
