@@ -19,6 +19,7 @@ export const SHADOW_PREFIX = 'SHADOW#';
 export const SHADOW_RUN_PARTITION = `${SHADOW_PREFIX}RUN`;
 export const RUN_ID_PATTERN = /^[A-Za-z0-9_-]{1,100}$/;
 const PROPOSALS_PER_TRANSACTION = 25;
+const RECORD_ATTEMPTS = 3;
 
 export const shadowPartitionOf = (date: IsoDate) => `${SHADOW_PREFIX}${date}`;
 
@@ -144,6 +145,23 @@ export async function recordShadowRun(
   run: ShadowRun,
   proposals: ShadowProposal[],
 ): Promise<RecordResult> {
+  // Una ejecución igual que va a la par puede haber guardado las propuestas sin cerrar todavía la
+  // corrida: se vuelve a leer lo guardado y se completa lo que falta, sin dar un falso conflicto.
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await recordOnce(reader, writer, run, proposals);
+    } catch (error) {
+      if (!(error instanceof EditorialConflictError) || attempt >= RECORD_ATTEMPTS) throw error;
+    }
+  }
+}
+
+async function recordOnce(
+  reader: EditorialReader,
+  writer: ShadowWriter,
+  run: ShadowRun,
+  proposals: ShadowProposal[],
+): Promise<RecordResult> {
   if (!RUN_ID_PATTERN.test(run.runId)) throw new ShadowBoundaryError(`invalid run id ${run.runId}`);
   if (proposals.some((p) => p.runId !== run.runId)) {
     throw new ShadowBoundaryError('every proposal must belong to the run');
@@ -196,11 +214,12 @@ export async function recordShadowRun(
       },
     ]);
   } catch (error) {
-    // Otra ejecución con el mismo identificador ganó la carrera: decide la entrada guardada.
+    // Otra ejecución con el mismo identificador ganó la carrera: decide la entrada guardada. Si
+    // todavía no cerró la corrida, el conflicto se propaga y `recordShadowRun` reintenta.
     if (error instanceof EditorialConflictError) {
       const winner = await getShadowRun(reader, run.runId);
       if (winner && winner.inputHash === run.inputHash) return { run: winner, replayed: true };
-      throw new ShadowRunConflictError(run.runId);
+      if (winner) throw new ShadowRunConflictError(run.runId);
     }
     throw error;
   }

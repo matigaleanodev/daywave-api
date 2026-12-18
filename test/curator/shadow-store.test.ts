@@ -51,6 +51,26 @@ const proposal = (date: string): ShadowProposal => ({
   versions,
 });
 
+/** Un competidor que guardó las propuestas de la corrida pero todavía no la cerró. */
+const recordShadowRunProposalsOnly = (
+  store: InMemoryEditorialStore,
+  writer: ShadowWriter,
+  proposals: ShadowProposal[],
+  inputHash = 'hash-a',
+) =>
+  writer.transact(
+    proposals.map((p) => ({
+      type: 'put' as const,
+      item: {
+        pk: `SHADOW#${p.date}`,
+        date: p.runId,
+        version: 1,
+        data: { inputHash, schemaVersion: SHADOW_SCHEMA_VERSION, record: p },
+      },
+      expect: 'absent' as const,
+    })),
+  );
+
 describe('shadow writer', () => {
   const store = new InMemoryEditorialStore();
   const writer = new ShadowWriter(store);
@@ -122,6 +142,45 @@ describe('recording a shadow run', () => {
     ]);
     expect(resumed.replayed).toBe(false);
     expect(await getShadowRun(store, 'run-1')).not.toBeNull();
+  });
+
+  it('finishes the run when an equal concurrent run is still writing its proposals', async () => {
+    const store = new InMemoryEditorialStore();
+    const writer = new ShadowWriter(store);
+    const proposals = [proposal('2027-02-10'), proposal('2027-02-11')];
+    let raced = false;
+    const racing = {
+      transact: async (writes: Parameters<ShadowWriter['transact']>[0]) => {
+        if (!raced) {
+          raced = true;
+          // El competidor guardó las propuestas antes que nosotros y todavía no cerró la corrida.
+          await recordShadowRunProposalsOnly(store, writer, proposals);
+        }
+        await writer.transact(writes);
+      },
+    } as ShadowWriter;
+    const result = await recordShadowRun(store, racing, run(), proposals);
+    expect(result.run.inputHash).toBe('hash-a');
+    expect(await getShadowRun(store, 'run-1')).toMatchObject({ inputHash: 'hash-a' });
+    expect(await proposalsForDate(store, '2027-02-10')).toHaveLength(1);
+  });
+
+  it('still refuses a different input found while racing', async () => {
+    const store = new InMemoryEditorialStore();
+    const writer = new ShadowWriter(store);
+    let raced = false;
+    const racing = {
+      transact: async (writes: Parameters<ShadowWriter['transact']>[0]) => {
+        if (!raced) {
+          raced = true;
+          await recordShadowRunProposalsOnly(store, writer, [proposal('2027-02-10')], 'hash-b');
+        }
+        await writer.transact(writes);
+      },
+    } as ShadowWriter;
+    await expect(
+      recordShadowRun(store, racing, run(), [proposal('2027-02-10')]),
+    ).rejects.toBeInstanceOf(ShadowRunConflictError);
   });
 
   it('rejects invalid run ids and foreign proposals', async () => {
