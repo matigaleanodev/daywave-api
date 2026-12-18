@@ -80,6 +80,8 @@ describe('composeSocialArt', () => {
     expect(art).toContain('>shared<');
     expect(art).toContain('>every day.<');
     expect(art).toContain('DAYWAVE · EDITION 001 · JANUARY 1, 2027 ·');
+    // El lema va solo en el pie, sin repetirse en el cuerpo.
+    expect(art.match(/>One day\. One song\. One world\.</g)).toHaveLength(1);
   });
 
   it('escapa los caracteres especiales de XML', () => {

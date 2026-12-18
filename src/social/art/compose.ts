@@ -307,12 +307,6 @@ function composePrelaunch(tools: ArtTools): ComposedArt {
     y += 0.99 * T;
   }
   y += 16;
-  svg += svgText(M, y + baseline('SS600', 18, 1.5), SLOGAN, {
-    family: 'SS600',
-    size: 18,
-    fill: C.accent,
-  });
-  y += 27 + 8;
   for (const line of wrapText(LAUNCH_DESCRIPTION, {
     width: 420,
     family: 'SS400',
@@ -336,7 +330,7 @@ function composePrelaunch(tools: ArtTools): ComposedArt {
     numberSize: 86,
     measure: tools.measure,
   });
-  svg = art.svg + svg + footer(false);
+  svg = art.svg + svg + footer(true);
   return { svg: canvas(svg), titleLines: [] };
 }
 
