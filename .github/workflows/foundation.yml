@@ -240,16 +240,9 @@ jobs:
           role-session-name: tracks365-social-probe-${{ github.run_id }}
       - name: Sonda de escritura de la tabla - no escribe, condiciones imposibles
         if: inputs.stage == 'probe-social'
-        run: |
-          set -uo pipefail
-          node scripts/editorial.ts probe table > "$RUNNER_TEMP/probe.json" 2>/dev/null
-          code=$?
-          {
-            echo "### foundation · probe-social · código de salida $code"
-            jq -r '.summary | to_entries[] | "- \(.key): \(.value)"' "$RUNNER_TEMP/probe.json"
-            jq -r '.results[] | select(.verdict == "authorized") | "- autorizado: \(.operation) \(.partition)"' "$RUNNER_TEMP/probe.json"
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-          exit "$code"
+        # El rol del operador no tiene dónde guardar en S3: la matriz (solo operaciones y
+        # particiones) va al resumen y el stderr solo redactado. Sale con el código de la sonda.
+        run: bash scripts/probe-run.sh --log
 
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         if: inputs.stage == 'publish-social' || inputs.stage == 'reconcile-social' || inputs.stage == 'status-social'
