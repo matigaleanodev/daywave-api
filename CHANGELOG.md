@@ -2,6 +2,10 @@
 
 [Español](CHANGELOG.es.md)
 
+## 1.4.1
+
+- Adds a table write-isolation probe that checks the real permissions of each identity without writing: `editorial.ts probe`, the `probe` action of `editorial-load`, the `probe-social` foundation stage and a probe event in the Lambdas with write roles.
+
 ## 1.4.0
 
 - Isolates the table: only the project's roles can write items (resource policy), and deletion protection is enabled.

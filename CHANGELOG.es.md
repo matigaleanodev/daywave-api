@@ -2,6 +2,10 @@
 
 [English](CHANGELOG.md)
 
+## 1.4.1
+
+- Agrega una sonda de aislamiento de escritura de la tabla que comprueba los permisos reales de cada identidad sin escribir: `editorial.ts probe`, la acción `probe` de `editorial-load`, la etapa `probe-social` de la fundación y un evento de sonda en las Lambdas con rol de escritura.
+
 ## 1.4.0
 
 - Aísla la tabla: solo los roles del proyecto pueden escribir ítems (resource policy) y se activa la protección contra eliminación.
