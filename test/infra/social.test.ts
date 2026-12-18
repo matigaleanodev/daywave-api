@@ -350,10 +350,12 @@ describe('distribución en Meta (sesión 10): stack de la API', () => {
 });
 
 describe('distribución en Meta (sesión 10): secretos', () => {
-  const workflow = readFileSync(
-    new URL('../../.github/workflows/sync-meta-threads.yml', import.meta.url),
+  const dispatch = readFileSync(
+    new URL('../../.github/workflows/sync-secrets.yml', import.meta.url),
     'utf8',
   );
+  // El job directo de Meta y Threads es el último; el de Spotify y X queda antes.
+  const workflow = dispatch.slice(dispatch.indexOf('  sync-meta-threads:'));
 
   it('sync-secrets copia los seis secretos de Meta y Threads a Parameter Store, nunca a Secrets Manager', () => {
     for (const secret of [
@@ -367,15 +369,12 @@ describe('distribución en Meta (sesión 10): secretos', () => {
       expect(workflow).toContain(`${secret}: \${{ secrets.${secret} }}`);
     }
     expect(workflow).toContain('node scripts/sync-meta-secrets.ts');
-    expect(workflow).toContain('META_APP_ID: ${{ secrets.meta-app-id }}');
+    expect(workflow).toContain('META_APP_ID: ${{ vars.META_APP_ID }}');
+    expect(workflow).toContain('environment: secrets');
+    expect(workflow).toContain('role/tracks365-meta-secrets');
     expect(workflow).not.toMatch(/SPOTIFY_|X_CONSUMER_|sync-(spotify|x)-secrets/);
-    const dispatch = readFileSync(
-      new URL('../../.github/workflows/sync-secrets.yml', import.meta.url),
-      'utf8',
-    );
     expect(dispatch).toContain("inputs.scope == 'meta-threads'");
     expect(dispatch).toContain("inputs.scope == 'spotify-x'");
-    expect(dispatch).toContain('app-id: ${{ vars.META_APP_ID }}');
     expect(workflow.toLowerCase()).not.toContain('secretsmanager');
     // Ningún paso del workflow imprime secretos en el resumen: solo nombres y acciones.
     expect(workflow).not.toMatch(/echo .*secrets\./);
