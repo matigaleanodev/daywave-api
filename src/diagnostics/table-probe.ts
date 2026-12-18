@@ -85,6 +85,8 @@ export interface ProbeResult {
   partition: string;
   verdict: Verdict;
   evidence: string;
+  /** Evidencia de cada intento; solo está si hubo reintentos por un conflicto transitorio. */
+  attempts?: string[];
 }
 
 export interface ProbeReport {
@@ -187,27 +189,68 @@ const emptySummary = (): Record<Verdict, number> => ({
   'unexpected-success': 0,
 });
 
+/** Un conflicto transitorio es lo único que se reintenta: nunca un veredicto sobre permisos. */
+const isTransientConflict = (error: unknown): boolean => {
+  const { name, CancellationReasons } = (error ?? {}) as AwsError;
+  if (name === 'TransactionConflictException') return true;
+  const codes = (CancellationReasons ?? []).map((reason) => reason.Code ?? 'None');
+  return (
+    name === 'TransactionCanceledException' &&
+    codes.length > 0 &&
+    codes.every((code) => code === 'TransactionConflict')
+  );
+};
+
+const RETRY_DELAYS_MS = [200, 800, 2000];
+
+/**
+ * Secuencial a propósito: las siete operaciones de una partición usan la misma clave reservada y
+ * en paralelo chocan entre sí (TransactionConflict), lo que deja el resultado sin clasificar.
+ * Prioriza la fiabilidad sobre el tiempo: ~200 llamadas de decenas de milisegundos.
+ */
 export async function runTableProbe(
   client: Pick<DynamoDBClient, 'send'>,
-  { table, identity, concurrency = 8 }: { table: string; identity: string; concurrency?: number },
+  {
+    table,
+    identity,
+    retryDelaysMs = RETRY_DELAYS_MS,
+    sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+  }: {
+    table: string;
+    identity: string;
+    retryDelaysMs?: number[];
+    sleep?: (ms: number) => Promise<void>;
+  },
 ): Promise<ProbeReport> {
-  const jobs = PROBE_PARTITIONS.flatMap((partition) =>
-    PROBE_OPERATIONS.map((operation) => ({ partition, operation })),
-  );
-  const results: ProbeResult[] = new Array(jobs.length);
-  let next = 0;
-  const worker = async () => {
-    for (let index = next++; index < jobs.length; index = next++) {
-      const { partition, operation } = jobs[index] as (typeof jobs)[number];
-      const outcome = await client
-        .send(buildCommand(operation, table, partition) as never)
-        .then(() => classify(undefined), classify);
-      results[index] = { operation, partition, ...outcome };
-    }
-  };
-  await Promise.all(Array.from({ length: concurrency }, worker));
+  const results: ProbeResult[] = [];
   const summary = emptySummary();
-  for (const { verdict } of results) summary[verdict] += 1;
+  for (const partition of PROBE_PARTITIONS) {
+    for (const operation of PROBE_OPERATIONS) {
+      const attempts: string[] = [];
+      const send = () =>
+        client.send(buildCommand(operation, table, partition) as never).then(
+          () => undefined,
+          (error: unknown) => ({ error }),
+        );
+      let failure = await send();
+      let outcome = classify(failure?.error ?? (failure ? {} : undefined));
+      attempts.push(outcome.evidence);
+      for (const delay of retryDelaysMs) {
+        if (!failure || !isTransientConflict(failure.error)) break;
+        await sleep(delay);
+        failure = await send();
+        outcome = classify(failure?.error ?? (failure ? {} : undefined));
+        attempts.push(outcome.evidence);
+      }
+      results.push({
+        operation,
+        partition,
+        ...outcome,
+        ...(attempts.length > 1 ? { attempts } : {}),
+      });
+      summary[outcome.verdict] += 1;
+    }
+  }
   return { version: 1, table, identity, results, notProbed: NOT_PROBED, summary };
 }
 

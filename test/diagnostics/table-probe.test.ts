@@ -153,7 +153,6 @@ describe('runTableProbe', () => {
     const report = await runTableProbe(client as never, {
       table: 'tabla',
       identity: 'prueba',
-      concurrency: 3,
     });
     const total = PROBE_PARTITIONS.length * PROBE_OPERATIONS.length;
     expect(sent).toHaveLength(total);
@@ -250,5 +249,96 @@ describe('envoltorio de las Lambdas', () => {
       const source = readFileSync(new URL(`../../src/jobs/${file}.ts`, import.meta.url), 'utf8');
       expect(source, file).toMatch(/export const handler = withTableProbe\(/);
     }
+  });
+});
+
+describe('runTableProbe: secuencial y con reintentos acotados', () => {
+  const conflict = () =>
+    error('TransactionCanceledException', {
+      CancellationReasons: [{ Code: 'TransactionConflict' }],
+    });
+  const run = (send: (command: unknown, call: number) => Promise<unknown>) => {
+    const sleeps: number[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let calls = 0;
+    const client = {
+      async send(command: unknown) {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        calls += 1;
+        try {
+          await new Promise((resolve) => setImmediate(resolve));
+          return await send(command, calls);
+        } finally {
+          inFlight -= 1;
+        }
+      },
+    };
+    return runTableProbe(client as never, {
+      table: 't',
+      identity: 'i',
+      sleep: async (ms) => void sleeps.push(ms),
+    }).then((report) => ({ report, sleeps, maxInFlight, calls: () => calls }));
+  };
+
+  it('nunca tiene dos llamadas en vuelo', async () => {
+    const { maxInFlight } = await run(async () => {
+      throw error('ConditionalCheckFailedException');
+    });
+    expect(maxInFlight).toBe(1);
+  });
+
+  it('reintenta un conflicto transitorio, se recupera y conserva cada intento', async () => {
+    const { report, sleeps } = await run(async (_command, call) => {
+      if (call <= 2) throw conflict();
+      throw error('ConditionalCheckFailedException');
+    });
+    expect(report.results[0]).toMatchObject({
+      verdict: 'authorized',
+      attempts: [
+        'TransactionCanceled:TransactionConflict',
+        'TransactionCanceled:TransactionConflict',
+        'ConditionalCheckFailedException',
+      ],
+    });
+    expect(sleeps).toEqual([200, 800]);
+    expect(report.results[1]?.attempts).toBeUndefined();
+    expect(report.summary.inconclusive).toBe(0);
+  });
+
+  it('un conflicto persistente sigue siendo inconclusive tras un número acotado de intentos', async () => {
+    const { report, calls } = await run(async (_command, call) => {
+      if (call <= 4) throw conflict();
+      throw error('ConditionalCheckFailedException');
+    });
+    expect(report.results[0]).toMatchObject({ verdict: 'inconclusive' });
+    expect(report.results[0]?.attempts).toHaveLength(4);
+    expect(calls()).toBe(report.results.length + 3);
+  });
+
+  it('no reintenta denegaciones, otros errores ni éxitos inesperados', async () => {
+    for (const failure of [
+      denied('with an explicit deny in a resource-based policy'),
+      error('ValidationException'),
+      undefined,
+    ]) {
+      const { report, calls } = await run(async () => {
+        if (failure) throw failure;
+        return {};
+      });
+      expect(calls()).toBe(report.results.length);
+      expect(report.results.every((result) => result.attempts === undefined)).toBe(true);
+    }
+  });
+
+  it('un cancelamiento mezclado no es un conflicto transitorio', async () => {
+    const { report, calls } = await run(async () => {
+      throw error('TransactionCanceledException', {
+        CancellationReasons: [{ Code: 'TransactionConflict' }, { Code: 'ConditionalCheckFailed' }],
+      });
+    });
+    expect(calls()).toBe(report.results.length);
+    expect(report.summary.inconclusive).toBe(report.results.length);
   });
 });
