@@ -18,6 +18,7 @@ import {
   tableResourcePolicy,
 } from '../infra/delivery.ts';
 import type { ProbeReport } from '../src/diagnostics/table-probe.ts';
+import { simulateArgs } from './probe-verify-args.ts';
 
 const ACTION: Record<string, string> = {
   PutItem: 'dynamodb:PutItem',
@@ -69,22 +70,7 @@ const table = `arn:aws:dynamodb:${REGION}:${ACCOUNT}:table/${TABLE_NAME}`;
 const allowed = new Map<string, boolean>();
 for (const partition of new Set(report.results.map((r) => r.partition))) {
   const { EvaluationResults } = JSON.parse(
-    aws([
-      'iam',
-      'simulate-principal-policy',
-      '--policy-source-arn',
-      source,
-      '--action-names',
-      ...new Set(Object.values(ACTION)),
-      '--resource-arns',
-      table,
-      '--context-entries',
-      `ContextKeyName=dynamodb:LeadingKeys,ContextKeyValues=${partition},ContextKeyType=stringList`,
-      '--context-entries',
-      `ContextKeyName=aws:PrincipalArn,ContextKeyValues=${source},ContextKeyType=string`,
-      '--resource-policy',
-      `file://${policyFile}`,
-    ]),
+    aws(simulateArgs(source, partition, table, policyFile, [...new Set(Object.values(ACTION))])),
   ) as { EvaluationResults: { EvalActionName: string; EvalDecision: string }[] };
   for (const { EvalActionName, EvalDecision } of EvaluationResults) {
     allowed.set(`${partition}|${EvalActionName}`, EvalDecision === 'allowed');
@@ -115,8 +101,6 @@ console.log(
   `sin sondear (solo simulación/resource policy): ${report.notProbed.map((n) => n.operation).join(', ')}`,
 );
 if (disagreements.length > 0) {
-  console.error(
-    `\nDESACUERDOS (${disagreements.length}):\n${disagreements.slice(0, 40).join('\n')}`,
-  );
+  console.error(`\nDESACUERDOS (${disagreements.length}):\n${disagreements.join('\n')}`);
   process.exit(1);
 }
