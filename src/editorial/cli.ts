@@ -29,6 +29,8 @@ import {
   type AdminTransport,
 } from '../admin/editorial-requests.ts';
 import { AdminRequestError } from '../admin/signed-client.ts';
+import { adminPath } from '../admin/route-table.ts';
+import type { ProbeReport } from '../diagnostics/table-probe.ts';
 
 export const EDITORIAL_USAGE = `Uso: node scripts/editorial.ts <orden>
   propose --work=W [--recording=R] [--notes-es=T] [--notes-en=T] [--rationale=T] [--date-bound=F]
@@ -47,6 +49,8 @@ export const EDITORIAL_USAGE = `Uso: node scripts/editorial.ts <orden>
   link <grabacion> --spotify=<url o ID> [--override]   (API: --work=W --expected-version=N --expected-link-version=L)
   revalidate   (reproyecta lo programado con el catálogo actual)
   entries | show <entrada> | calendar --from=F --to=F | why <fecha>
+  probe table   (escrituras con condición imposible: dice si DynamoDB autoriza o niega, sin escribir)
+  probe api   (API protegida: una lectura firmada y una petición sin firmar)
   history [--date=F] [--work=W] [--entry=E] [--year=N]
   load --file=programacion.json [--run=R] [--accept-file=revisiones.json] [--x-notes=notas.json]
       (catálogo, importación y enlaces de la sesión 05 en --dir; no llama a Spotify)
@@ -78,6 +82,10 @@ export interface EditorialCliDependencies {
   /** Para pruebas y para la tabla desplegada (la compone el script). */
   backend?: (dynamodbEndpoint: string | undefined) => Promise<EditorialBackend>;
   remote?: AdminTransport;
+  /** `probe table`: la sonda de escritura con las credenciales del proceso (la compone el script). */
+  probeTable?: () => Promise<ProbeReport>;
+  /** `probe api`: la petición sin firmar; en pruebas se reemplaza. */
+  unsigned?: (url: string) => Promise<number>;
 }
 
 const options = {
@@ -195,6 +203,41 @@ export async function runEditorialCli(
       return value;
     };
 
+    if (name === 'probe') {
+      if (values.local || values['dynamodb-endpoint']) {
+        throw new UsageError(
+          'probe apunta siempre a la tabla desplegada: no admite --local ni --dynamodb-endpoint',
+        );
+      }
+      if (first === 'table') {
+        // Sin perfil ni OIDC explícitos, las credenciales ambientales de otra tarea podrían decidir la identidad.
+        const oidc = env.GITHUB_ACTIONS === 'true' && !!env.AWS_ACCESS_KEY_ID;
+        if (!env.AWS_PROFILE && !oidc) throw new UsageError('Indicar un AWS_PROFILE autorizado');
+        if (!dependencies.probeTable)
+          throw new UsageError('Sin acceso a DynamoDB desde esta llamada');
+        const report = await dependencies.probeTable();
+        log(JSON.stringify(report, null, 2));
+        // Una escritura real o una respuesta que no prueba nada invalidan la sonda.
+        return report.summary['unexpected-success'] + report.summary.inconclusive > 0 ? 1 : 0;
+      }
+      if (first === 'api') {
+        if (!env.AWS_PROFILE) throw new UsageError('Indicar un AWS_PROFILE autorizado');
+        if (!dependencies.remote || !env.ADMIN_API_URL) {
+          throw new UsageError('Falta ADMIN_API_URL (salida AdminApiUrl)');
+        }
+        const signed = await dependencies.remote({ method: 'GET', path: '/works' }).then(
+          () => 200,
+          (error: unknown) => (error instanceof AdminRequestError ? error.status : 0),
+        );
+        const target = new URL(adminPath('/works'), env.ADMIN_API_URL).toString();
+        const unsigned = await (
+          dependencies.unsigned ?? ((url) => fetch(url).then((r) => r.status))
+        )(target).catch(() => 0);
+        log(JSON.stringify({ signedHttpStatus: signed, unsignedHttpStatus: unsigned }, null, 2));
+        return signed === 200 && (unsigned === 401 || unsigned === 403) ? 0 : 1;
+      }
+      throw new UsageError('Uso: probe table | probe api');
+    }
     if (
       dependencies.remote &&
       !values.local &&

@@ -14,7 +14,7 @@ export type AdminTransport = (request: AdminRequest) => Promise<unknown>;
 /** Las operaciones de mantenimiento con rol separado conservan su transporte. */
 export function usesEditorialApi(name: string, first?: string): boolean {
   return (
-    !['load', 'rollback', 'tick', 'revalidate', 'availability'].includes(name) &&
+    !['load', 'rollback', 'tick', 'revalidate', 'availability', 'probe'].includes(name) &&
     !(name === 'bank' && first === 'refresh') &&
     !(name === 'alerts' && first !== undefined)
   );

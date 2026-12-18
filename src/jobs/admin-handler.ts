@@ -1,4 +1,5 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { withTableProbe } from '../diagnostics/table-probe.ts';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { createAdminHandler, type AdminAppOptions } from '../admin/app.ts';
 import { createBoundedResolver } from '../catalog/bounded-resolver.ts';
@@ -59,4 +60,8 @@ export function createAdminDependencies(env: NodeJS.ProcessEnv): AdminAppOptions
   };
 }
 
-export const handler = createAdminHandler(createAdminDependencies(process.env));
+export const handler = withTableProbe(
+  createAdminHandler(createAdminDependencies(process.env)),
+  process.env,
+  () => new DynamoDBClient({}),
+);
