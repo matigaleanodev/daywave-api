@@ -2,6 +2,13 @@
 
 [Español](CHANGELOG.es.md)
 
+## 1.4.0
+
+- Isolates the table: only the project's roles can write items (resource policy), and deletion protection is enabled.
+- Adds the `tracks365-editorial-loader` role and the manual `editorial-load` workflow: private inputs in S3, a mandatory backup, and a manifest hash that ties the load to the reviewed dry run.
+- The editorial CLI accepts the OIDC credentials of GitHub Actions without a profile.
+- Adds the `foundation / update-iam` stage to publish changes to existing boundaries from GitHub Actions.
+
 ## 1.3.0
 
 - Adds Instagram, Facebook, and Threads distribution with original artwork and independent per-channel records.
