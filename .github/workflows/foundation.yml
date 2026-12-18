@@ -20,6 +20,7 @@ on:
             check-social,
             publish-social,
             reconcile-social,
+            status-social,
           ]
       change_set:
         description: ARN generado por plan (solo apply)
@@ -30,7 +31,7 @@ on:
         options: [none, instagram, facebook, threads]
         default: none
       preview_id:
-        description: ID de la prueba en DISTPRE, sin prefijo pre_
+        description: ID de la prueba en DISTPRE, sin prefijo pre_ (opcional en status-social)
         type: string
       preview_format:
         description: Formato de la muestra aprobada
@@ -188,7 +189,7 @@ jobs:
           if-no-files-found: ignore
 
   social-operator:
-    if: github.repository == 'matigaleanodev/daywave-api' && github.ref == 'refs/heads/main' && (inputs.stage == 'check-social' || inputs.stage == 'publish-social' || inputs.stage == 'reconcile-social')
+    if: github.repository == 'matigaleanodev/daywave-api' && github.ref == 'refs/heads/main' && (inputs.stage == 'check-social' || inputs.stage == 'publish-social' || inputs.stage == 'reconcile-social' || inputs.stage == 'status-social')
     runs-on: ubuntu-24.04
     environment: foundation
     timeout-minutes: 10
@@ -221,21 +222,21 @@ jobs:
           for channel in instagram facebook threads; do
             node scripts/social.ts check --channel "$channel" > "$RUNNER_TEMP/social-check.json" || status=1
             if [[ -s "$RUNNER_TEMP/social-check.json" ]]; then
-              jq '[.[] | {channel,ok,error,missingScopes,expiresAt,tokenExpiresAt,appMatches}]' \
+              jq '[.[] | {channel,ok,error,diagnostic,missingScopes,expiresAt,tokenExpiresAt,appMatches}]' \
                 "$RUNNER_TEMP/social-check.json" | tee -a "$GITHUB_STEP_SUMMARY"
             fi
           done
           exit "$status"
 
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
-        if: inputs.stage == 'publish-social' || inputs.stage == 'reconcile-social'
+        if: inputs.stage == 'publish-social' || inputs.stage == 'reconcile-social' || inputs.stage == 'status-social'
         with:
           role-to-assume: arn:aws:iam::650387442642:role/tracks365-social-operator
           aws-region: us-east-1
           allowed-account-ids: '650387442642'
           role-session-name: tracks365-social-preview-${{ github.run_id }}
       - name: Operar una prueba aprobada en DISTPRE
-        if: inputs.stage == 'publish-social' || inputs.stage == 'reconcile-social'
+        if: inputs.stage == 'publish-social' || inputs.stage == 'reconcile-social' || inputs.stage == 'status-social'
         env:
           STAGE: ${{ inputs.stage }}
           CHANNEL: ${{ inputs.channel }}
@@ -247,8 +248,26 @@ jobs:
           SOCIAL_BUCKET: tracks365-social-650387442642-us-east-1
         run: |
           set -euo pipefail
+          if [[ "$STAGE" == status-social ]]; then
+            # Solo lectura de DISTPRE. Sin canal ni ID lista todos los registros de ensayo.
+            args=()
+            [[ "$CHANNEL" == none ]] || args+=(--channel "$CHANNEL")
+            [[ -z "$PREVIEW_ID" ]] || [[ "$PREVIEW_ID" =~ ^[a-z][a-z0-9-]{2,39}$ ]]
+            node scripts/social.ts prelaunch status "${args[@]}" > "$RUNNER_TEMP/social-result.json"
+            jq --arg key "pre_$PREVIEW_ID" '[.[] | select($key == "pre_" or .editionKey == $key)
+              | {editionKey,channel,status,attempts,postId,permalink,reason,httpStatus,diagnostic,retryAt,updatedAt}]' \
+              "$RUNNER_TEMP/social-result.json" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           [[ "$CHANNEL" == instagram || "$CHANNEL" == facebook || "$CHANNEL" == threads ]]
           [[ "$PREVIEW_ID" =~ ^[a-z][a-z0-9-]{2,39}$ ]]
+          # El resultado se muestra siempre (también si falla), con el motivo sanitizado de Meta.
+          summarize() {
+            [[ -s "$RUNNER_TEMP/social-result.json" ]] || { echo 'El CLI no produjo salida.'; return 0; }
+            jq '[.[] | {channel,status,postId,verified,reason,httpStatus,error,diagnostic,reconcileError,reconcileDiagnostic}]' \
+              "$RUNNER_TEMP/social-result.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+          cli_status=0
           if [[ "$STAGE" == publish-social ]]; then
             [[ "$PREVIEW_FORMAT" == daily || "$PREVIEW_FORMAT" == extra ]]
             test -n "$SAMPLE_JSON"
@@ -257,10 +276,13 @@ jobs:
             trap 'rm -f -- "$sample"' EXIT
             printf '%s' "$SAMPLE_JSON" > "$sample"
             node scripts/social.ts prelaunch publish --id "$PREVIEW_ID" --format "$PREVIEW_FORMAT" \
-              --sample "$sample" --write --channel "$CHANNEL" > "$RUNNER_TEMP/social-result.json"
+              --sample "$sample" --write --channel "$CHANNEL" > "$RUNNER_TEMP/social-result.json" || cli_status=$?
+            summarize
+            [[ "$cli_status" == 0 ]]
             jq -e 'length == 1 and all(.[]; .status == "POSTED" and (.postId | type == "string"))' "$RUNNER_TEMP/social-result.json" >/dev/null
           else
-            node scripts/social.ts prelaunch reconcile --id "$PREVIEW_ID" --channel "$CHANNEL" > "$RUNNER_TEMP/social-result.json"
+            node scripts/social.ts prelaunch reconcile --id "$PREVIEW_ID" --channel "$CHANNEL" > "$RUNNER_TEMP/social-result.json" || cli_status=$?
+            summarize
+            [[ "$cli_status" == 0 ]]
             jq -e 'length == 1 and all(.[]; .status == "POSTED" and .verified == true)' "$RUNNER_TEMP/social-result.json" >/dev/null
           fi
-          jq '[.[] | {channel,status,postId,verified}]' "$RUNNER_TEMP/social-result.json" >> "$GITHUB_STEP_SUMMARY"

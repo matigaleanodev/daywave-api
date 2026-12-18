@@ -3,6 +3,7 @@
  * (`UNKNOWN`) quedó publicado, buscando entre las publicaciones propias por el enlace permanente.
  */
 import type { ChannelDependencies, ChannelResult } from './distribute.ts';
+import type { ProviderDiagnostic } from './provider-diagnostic.ts';
 import type { DistributionRef, DistributionScope } from './store.ts';
 import { SocialRequestError, type SocialChannelClient, type SocialEdition } from './types.ts';
 
@@ -11,7 +12,10 @@ export const RECONCILE_WAIT_MS = 15 * 60_000;
 /** Margen hacia atrás de la búsqueda, por diferencias de reloj con el proveedor. */
 const SEARCH_MARGIN_MS = 10 * 60_000;
 
-export type ReconcileResult = ChannelResult & { reconcileError?: string };
+export type ReconcileResult = ChannelResult & {
+  reconcileError?: string;
+  reconcileDiagnostic?: ProviderDiagnostic;
+};
 
 export async function reconcileChannel(
   deps: Pick<ChannelDependencies, 'now' | 'store'>,
@@ -37,7 +41,12 @@ export async function reconcileChannel(
     );
   } catch (error) {
     if (!(error instanceof SocialRequestError)) throw error;
-    return { ...base, ...current, reconcileError: error.reason };
+    return {
+      ...base,
+      ...current,
+      reconcileError: error.reason,
+      ...(error.diagnostic !== undefined && { reconcileDiagnostic: error.diagnostic }),
+    };
   }
 
   const next = {

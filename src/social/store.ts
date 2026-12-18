@@ -2,6 +2,7 @@
  * Registro `DIST`: un ítem por edición y canal, con la máquina de estados de X. Las pruebas de
  * prelanzamiento usan otra partición (`DISTPRE`) y nunca tocan el registro oficial.
  */
+import type { ProviderDiagnostic } from './provider-diagnostic.ts';
 import type { SocialChannel } from './types.ts';
 
 export const DIST_PARTITION = 'DIST';
@@ -31,6 +32,8 @@ export interface DistributionOutcome {
   permalink?: string;
   reason?: string;
   httpStatus?: number;
+  /** Motivo sanitizado del proveedor (código, subcódigo y mensaje de Meta), si lo informó. */
+  diagnostic?: ProviderDiagnostic;
   /** Epoch en segundos desde el que se puede reintentar. */
   retryAt?: number;
 }
@@ -42,7 +45,14 @@ export type DistributionRecord = Omit<DistributionOutcome, 'status'> & {
   createdAt?: string;
 };
 
-export const OUTCOME_FIELDS = ['postId', 'permalink', 'reason', 'httpStatus', 'retryAt'] as const;
+export const OUTCOME_FIELDS = [
+  'postId',
+  'permalink',
+  'reason',
+  'httpStatus',
+  'diagnostic',
+  'retryAt',
+] as const;
 
 export interface DistributionStore {
   read(ref: DistributionRef): Promise<DistributionRecord | undefined>;
