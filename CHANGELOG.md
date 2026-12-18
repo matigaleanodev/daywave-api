@@ -2,6 +2,10 @@
 
 [Español](CHANGELOG.es.md)
 
+## 1.4.2
+
+- Fixes the probe workflows so the matrix and diagnostics are always saved, even when the probe fails, keeping its exit code and telling a probe failure from a storage failure. No application code changes.
+
 ## 1.4.1
 
 - Adds a table write-isolation probe that checks the real permissions of each identity without writing: `editorial.ts probe`, the `probe` action of `editorial-load`, the `probe-social` foundation stage and a probe event in the Lambdas with write roles.

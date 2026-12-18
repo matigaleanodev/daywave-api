@@ -152,21 +152,6 @@ jobs:
           exit "$code"
       - name: Sonda de permisos de escritura - no escribe, condiciones imposibles
         if: inputs.action == 'probe'
-        run: |
-          set -uo pipefail
-          report="$RUNNER_TEMP/probe.json"
-          node scripts/editorial.ts probe table > "$report" 2>/dev/null
-          code=$?
-          # La matriz solo lleva operaciones y particiones (sin datos editoriales): va al informe en S3.
-          if ! aws s3 cp --only-show-errors "$report" \
-            "s3://$BUCKET/editorial-load/$RUN_ID/informes/probe-${{ github.run_id }}.json"; then
-            echo "::error::No se pudo guardar la matriz en S3; el código de salida fue $code"
-            exit 1
-          fi
-          {
-            echo "### editorial-load · probe · $RUN_ID"
-            echo "- código de salida: $code"
-            jq -r '.summary | to_entries[] | "- \(.key): \(.value)"' "$report"
-            echo "- matriz en S3: editorial-load/$RUN_ID/informes/probe-${{ github.run_id }}.json"
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-          exit "$code"
+        # El script no aborta ante un código distinto de cero: guarda la matriz y el stderr en S3
+        # (privado), resume solo conteos y sale con el código de la sonda.
+        run: bash scripts/probe-run.sh --s3 "s3://$BUCKET/editorial-load/$RUN_ID/informes/probe-${{ github.run_id }}-${{ github.run_attempt }}"
