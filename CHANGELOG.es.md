@@ -2,6 +2,13 @@
 
 [English](CHANGELOG.md)
 
+## 1.4.0
+
+- Aísla la tabla: solo los roles del proyecto pueden escribir ítems (resource policy) y se activa la protección contra eliminación.
+- Agrega el rol `tracks365-editorial-loader` y el workflow manual `editorial-load`: insumos privados en S3, backup obligatorio y un hash del manifiesto que ata la carga al dry-run revisado.
+- El CLI editorial acepta las credenciales OIDC de GitHub Actions sin perfil.
+- Agrega la etapa `foundation / update-iam` para publicar desde GitHub Actions los cambios de boundaries ya existentes.
+
 ## 1.3.0
 
 - Agrega distribución en Instagram, Facebook y Threads, con arte propio y registros independientes por canal.
