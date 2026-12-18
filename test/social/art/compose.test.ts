@@ -51,7 +51,7 @@ describe('composeSocialArt', () => {
     const art = composeSocialArt({ kind: 'extra', date: '2027-01-08', ...song }, tools).svg;
     expect(art).toContain('>SPECIAL EDITION<');
     expect(art).toContain('>JANUARY 8, 2027<');
-    expect(art).toContain('#e4ddeb');
+    expect(art).toContain('#eadfc8');
     expect(art).not.toContain('>008<');
     expect(art).not.toContain('DAILY EDITION');
   });
