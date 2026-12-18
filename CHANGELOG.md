@@ -7,6 +7,7 @@
 - Adds Instagram, Facebook, and Threads distribution with original artwork and independent per-channel records.
 - Adds a CLI for account checks, previews, and isolated publication rehearsals.
 - Separates credential synchronization and allows the foundation to be prepared independently of API deployment.
+- Fixes the foundation stack description so the plan compares the template without encoding differences.
 
 ## 1.2.0
 
