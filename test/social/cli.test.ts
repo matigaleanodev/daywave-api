@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { runSocialCli, type SocialCliDependencies } from '../../src/social/cli.ts';
 import { createSocialComposer } from '../../src/social/composer.ts';
 import { InMemoryDistributionStore } from '../../src/social/store.ts';
+import { SocialRequestError } from '../../src/social/types.ts';
 import { preparedTrack } from '../support/music.ts';
 import { fakeClient, fakeComposer, NOTE_EN } from '../support/social.ts';
 
@@ -194,5 +195,26 @@ describe('runSocialCli', () => {
     await expect(runSocialCli(['check', '--channel', 'x'], deps)).rejects.toThrow(
       'Unknown channel',
     );
+  });
+
+  it('status y check muestran el diagnóstico sanitizado del proveedor', async () => {
+    const { deps, store, clients } = world();
+    const diagnostic = { code: 200, subcode: 1815, message: 'denied' };
+    const ref = { scope: 'prelaunch', key: 'pre_abc', channel: 'facebook' } as const;
+    await store.reserve(ref, 'a', '2026-12-20T14:00:00Z');
+    await store.finish(
+      ref,
+      { status: 'POSTING', attemptId: 'a', updatedAt: '2026-12-20T14:00:00Z' },
+      { status: 'RETRYABLE', updatedAt: '2026-12-20T14:00:01Z', reason: 'AUTH', diagnostic },
+    );
+    expect(await runSocialCli(['prelaunch', 'status', '--channel', 'facebook'], deps)).toEqual([
+      expect.objectContaining({ editionKey: 'pre_abc', reason: 'AUTH', diagnostic }),
+    ]);
+    clients.facebook.check = async () => {
+      throw new SocialRequestError('AUTH', { diagnostic });
+    };
+    expect(await runSocialCli(['check', '--channel', 'facebook'], deps)).toEqual([
+      { channel: 'facebook', ok: false, error: 'AUTH', diagnostic },
+    ]);
   });
 });

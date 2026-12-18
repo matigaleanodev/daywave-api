@@ -68,6 +68,7 @@ function outcomeOf(error: SocialRequestError): Omit<DistributionOutcome, 'update
     status,
     reason: error.reason,
     ...(error.status !== undefined && { httpStatus: error.status }),
+    ...(error.diagnostic !== undefined && { diagnostic: error.diagnostic }),
     ...(status === 'RETRYABLE' && error.retryAt !== undefined && { retryAt: error.retryAt }),
   };
 }

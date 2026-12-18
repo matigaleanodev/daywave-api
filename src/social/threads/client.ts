@@ -19,6 +19,7 @@
  * Meta); ningún error ni mensaje incluye la URL, la query ni el token.
  */
 import { classifyMetaError, parseMetaError, type MetaErrorDetail } from '../meta-error.ts';
+import { toProviderDiagnostic, type ProviderDiagnostic } from '../provider-diagnostic.ts';
 import {
   SocialRequestError,
   type PublishedSocialPost,
@@ -100,6 +101,11 @@ class CallFailure extends Error {
   readonly status: number | undefined;
   readonly detail: MetaErrorDetail | undefined;
   readonly retryAt: number | undefined;
+
+  /** Código, subcódigo y mensaje de Meta sanitizados, si respondió con un error de Graph. */
+  get diagnostic(): ProviderDiagnostic | undefined {
+    return this.detail && toProviderDiagnostic({ ...this.detail });
+  }
 
   constructor(
     kind: CallFailureKind,
@@ -258,6 +264,7 @@ export function createThreadsClient(
       beforeWrite: true,
       ...(error.status !== undefined && { status: error.status }),
       ...(error.retryAt !== undefined && { retryAt: error.retryAt }),
+      diagnostic: error.diagnostic,
     });
   }
 
@@ -367,6 +374,7 @@ export function createThreadsClient(
   ): Promise<PublishedSocialPost> {
     const ambiguous = new SocialRequestError('AMBIGUOUS', {
       ...(failure.status !== undefined && { status: failure.status }),
+      diagnostic: failure.diagnostic,
     });
     try {
       if ((await containerStatus(containerId)) !== 'PUBLISHED') throw ambiguous;
@@ -536,6 +544,7 @@ export function createThreadsClient(
         ) {
           throw new SocialRequestError('AMBIGUOUS', {
             ...(error.status !== undefined && { status: error.status }),
+            diagnostic: error.diagnostic,
           });
         }
         throw beforeWriteError(error);
