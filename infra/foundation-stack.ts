@@ -32,7 +32,7 @@ export class FoundationStack extends Stack {
       ...props,
       env: { account: ACCOUNT, region: REGION },
       stackName: FOUNDATION_STACK,
-      description: '365 Tracks: bucket de assets y roles de entrega (sin recursos de aplicación)',
+      description: '365 Tracks: bucket de assets y roles de entrega (sin recursos de aplicacion)',
       synthesizer: new BootstraplessSynthesizer(),
     });
 
