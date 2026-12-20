@@ -18,10 +18,11 @@ export interface ExtraProjection {
   artist: string;
   album: string;
   releaseYear: number;
-  spotifyTrackId: string;
-  spotifyUrl: string;
   description?: string;
   descriptionEn?: string;
+  /** Obra y grabación propias: solo para resolver la reproducción, nunca salen en la respuesta. */
+  workId?: string;
+  recordingId?: string;
 }
 
 /**
@@ -33,7 +34,10 @@ export interface ExtraSource {
   get(date: IsoDate, id: string): Promise<ExtraProjection | null>;
 }
 
-/** Campos públicos de una extraordinaria: nunca motivo, actor, versiones ni identificadores internos. */
+/**
+ * Campos públicos de una extraordinaria: nunca motivo, actor, versiones, identificadores internos
+ * ni datos de Spotify.
+ */
 export interface PublicExtra {
   date: IsoDate;
   id: string;
@@ -42,8 +46,6 @@ export interface PublicExtra {
   artist: string;
   album: string;
   releaseYear: number;
-  spotifyTrackId: string;
-  spotifyUrl: string;
   description: string;
   descriptionEn: string;
 }
@@ -63,7 +65,7 @@ export function instantOf(value: unknown): number {
     : ms;
 }
 
-const TEXT = ['title', 'artist', 'album', 'spotifyTrackId', 'spotifyUrl', 'descriptionEn'] as const;
+const TEXT = ['title', 'artist', 'album', 'descriptionEn'] as const;
 
 /** Una extraordinaria incompleta equivale a "todavía no disponible", como una ordinaria. */
 function isComplete(extra: ExtraProjection): boolean {
@@ -98,8 +100,6 @@ export function toPublicExtra(extra: ExtraProjection): PublicExtra {
     artist: extra.artist,
     album: extra.album,
     releaseYear: extra.releaseYear,
-    spotifyTrackId: extra.spotifyTrackId,
-    spotifyUrl: extra.spotifyUrl,
     description: extra.description as string,
     descriptionEn: extra.descriptionEn as string,
   };
@@ -158,11 +158,28 @@ export function decodeExtraCursor(cursor: string): ExtraPosition | null {
 }
 
 /**
- * Adaptador del lector del dominio: solo pasa la lista blanca pública (`toPublicExtraFields`),
- * así ningún campo interno puede llegar a la respuesta aunque cambie la entidad.
+ * Adaptador del lector del dominio: solo pasa la lista blanca pública (`toPublicExtraFields`) más
+ * la obra y la grabación para la reproducción, así ningún campo interno ni heredado (por ejemplo,
+ * un ID de Spotify) puede llegar a la respuesta aunque cambie la entidad.
  */
 export function extraSourceFrom(reader: ExtraReader): ExtraSource {
-  const project = (extra: ExtraEdition): ExtraProjection => toPublicExtraFields(extra);
+  const project = (extra: ExtraEdition): ExtraProjection => {
+    const { id, date, publishAt, title, artist, album, releaseYear, description, descriptionEn } =
+      toPublicExtraFields(extra);
+    return {
+      id,
+      date,
+      publishAt,
+      title,
+      artist,
+      album,
+      releaseYear,
+      description,
+      descriptionEn,
+      workId: extra.workId,
+      recordingId: extra.recordingId,
+    };
+  };
   return {
     list: async () => (await reader.listExtras()).map(project),
     get: async (date, id) => {

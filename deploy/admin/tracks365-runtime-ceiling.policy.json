@@ -40,13 +40,23 @@
     {
       "Effect": "Allow",
       "Action": [
-        "dynamodb:ConditionCheckItem",
-        "dynamodb:GetItem",
-        "dynamodb:Query"
+        "dynamodb:GetItem"
       ],
       "Resource": [
         "arn:aws:dynamodb:us-east-1:650387442642:table/tracks365-tracks"
-      ]
+      ],
+      "Condition": {
+        "ForAllValues:StringEquals": {
+          "dynamodb:LeadingKeys": [
+            "WORK",
+            "CATART",
+            "LINK"
+          ]
+        },
+        "Null": {
+          "dynamodb:LeadingKeys": "false"
+        }
+      }
     },
     {
       "Effect": "Allow",
@@ -73,6 +83,17 @@
       ],
       "Resource": [
         "arn:aws:ssm:us-east-1:650387442642:parameter/tracks365/spotify/refresh-token"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:ConditionCheckItem",
+        "dynamodb:GetItem",
+        "dynamodb:Query"
+      ],
+      "Resource": [
+        "arn:aws:dynamodb:us-east-1:650387442642:table/tracks365-tracks"
       ]
     },
     {

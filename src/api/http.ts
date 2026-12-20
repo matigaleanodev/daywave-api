@@ -7,12 +7,19 @@ import type { APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
  */
 const CACHE_CONTROL = 'private, no-cache';
 
-export function jsonResponse(statusCode: number, body: unknown): APIGatewayProxyStructuredResultV2 {
+/** Datos de Spotify resueltos en el momento: ninguna caché (ni CDN ni navegador) los guarda. */
+export const NO_STORE = 'no-store';
+
+export function jsonResponse(
+  statusCode: number,
+  body: unknown,
+  cacheControl: string = CACHE_CONTROL,
+): APIGatewayProxyStructuredResultV2 {
   return {
     statusCode,
     headers: {
       'content-type': 'application/json; charset=utf-8',
-      'cache-control': CACHE_CONTROL,
+      'cache-control': cacheControl,
     },
     body: JSON.stringify(body),
   };
