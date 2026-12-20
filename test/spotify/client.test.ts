@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { parseSpotifyTrack } from '../../src/spotify/client.ts';
 
-const TRACK_ID = '4uLU6hMCjMI75M1A2tKUQC';
-const ARTIST_ID = '6ZLTlhejhndI4Rh53vYhrY';
+const TRACK_ID = 'SyntheticTrackId000001';
+const ARTIST_ID = 'SyntheticArtist0000001';
 
 const rawTrack = (overrides: Record<string, unknown> = {}) => ({
   id: TRACK_ID,

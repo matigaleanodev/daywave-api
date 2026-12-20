@@ -15,6 +15,7 @@ import {
   type TrackResponse,
 } from './contracts.ts';
 import {
+  ApiError,
   extraNotFound,
   invalidDate,
   invalidExtraId,
@@ -152,6 +153,27 @@ export function createRoutes({
     return jsonResponse(200, body, NO_STORE);
   };
 
+  /**
+   * Las rutas `/spotify` responden 400/404 como el detalle; cualquier otra falla (lectura de la
+   * tabla o del catálogo) es el mismo 503 genérico, no un 500. Solo se registra el tipo de error.
+   */
+  const playbackRoute =
+    (handle: (event: APIGatewayProxyEventV2) => Promise<APIGatewayProxyStructuredResultV2>) =>
+    async (event: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructuredResultV2> => {
+      try {
+        return await handle(event);
+      } catch (error) {
+        if (error instanceof ApiError) throw error;
+        console.error(
+          JSON.stringify({
+            event: 'playback-failed',
+            name: error instanceof Error ? error.name : typeof error,
+          }),
+        );
+        throw playbackUnavailable();
+      }
+    };
+
   return [
     {
       method: 'GET',
@@ -172,11 +194,11 @@ export function createRoutes({
     {
       method: 'GET',
       path: '/api/tracks/{date}/spotify',
-      handler: async (event: APIGatewayProxyEventV2) => {
+      handler: playbackRoute(async (event) => {
         const { date, today } = trackDateOf(event);
         const { workId, recordingId } = await visibleTrack(date, today);
         return respondWithPlayback({ workId, recordingId });
-      },
+      }),
     },
     {
       method: 'GET',
@@ -271,10 +293,10 @@ export function createRoutes({
     {
       method: 'GET',
       path: '/api/extras/{date}/{id}/spotify',
-      handler: async (event: APIGatewayProxyEventV2) => {
+      handler: playbackRoute(async (event) => {
         const { workId, recordingId } = await visibleExtra(event);
         return respondWithPlayback({ workId, recordingId });
-      },
+      }),
     },
   ];
 }
