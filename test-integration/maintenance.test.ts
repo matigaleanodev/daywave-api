@@ -34,6 +34,7 @@ import {
   track,
   useTables,
 } from './support/fixtures.ts';
+import { expectNoSpotify } from '../test/support/spotify-free.ts';
 
 const newTable = useTables();
 /** Reloj previo al lanzamiento: la baja rechaza fechas que ya empezaron en alguna zona. */
@@ -114,27 +115,22 @@ describe('reindexación de canciones antiguas sin reservas', () => {
     const { client, tableName } = await newTable();
     const legacy = [
       track(BASE_DATE, 1, { artist: 'Antiguo Uno' }),
-      track(addDays(BASE_DATE, 100), 2, {
-        artist: 'Antiguo Dos',
-        spotifyArtistId: 'artist00000000000000AA',
-      }),
-      track(addDays(BASE_DATE, 200), 3, {
-        artist: 'Antiguo Tres',
-        spotifyArtistId: 'artist00000000000000BB',
-      }),
+      track(addDays(BASE_DATE, 100), 2, { artist: 'Antiguo Dos' }),
+      track(addDays(BASE_DATE, 200), 3, { artist: 'Antiguo Tres' }),
     ];
     for (const value of legacy) await putLegacyTrack(client, tableName, value);
 
-    // 3 canciones x 2 reservas + 3 nombres + 2 IDs de artista = 11 registros.
+    // 3 canciones x 1 reserva de grabación + 3 nombres de artista = 6 registros.
     const dry = await reindexControlRecords(client, tableName, { write: false });
-    expect(dry).toMatchObject({ tracks: 3, written: 11, conflicts: [], blocked: false });
+    expect(dry).toMatchObject({ tracks: 3, written: 6, conflicts: [], blocked: false });
     expect(partition(await snapshotTable(client, tableName), CLAIMS_PARTITION)).toHaveLength(0);
 
     const applied = await reindexControlRecords(client, tableName, { write: true });
-    expect(applied).toMatchObject({ written: 11, blocked: false });
+    expect(applied).toMatchObject({ written: 6, blocked: false });
     const items = await snapshotTable(client, tableName);
-    expect(partition(items, CLAIMS_PARTITION)).toHaveLength(6);
-    expect(partition(items, ARTISTS_PARTITION)).toHaveLength(5);
+    expect(partition(items, CLAIMS_PARTITION)).toHaveLength(3);
+    expect(partition(items, ARTISTS_PARTITION)).toHaveLength(3);
+    expectNoSpotify(items);
     expect(await reindexControlRecords(client, tableName, { write: true })).toMatchObject({
       written: 0,
       blocked: false,
@@ -143,17 +139,13 @@ describe('reindexación de canciones antiguas sin reservas', () => {
 
     // Las reservas creadas ya protegen el catálogo antiguo.
     const repo = new DynamoTrackRepository(client, tableName);
-    const reuseId = track(addDays(BASE_DATE, 300), 9, {
-      spotifyTrackId: legacy[0]!.spotifyTrackId,
+    const reuse = track(addDays(BASE_DATE, 300), 9, {
+      title: legacy[0]!.title,
+      artist: legacy[0]!.artist,
     });
-    expect(await repo.create(reuseId)).toBe('duplicate-track');
+    expect(await repo.create(reuse)).toBe('duplicate-recording');
     const sameArtist = track(addDays(BASE_DATE, 120), 10, { artist: 'Antiguo Dos' });
     expect(await repo.create(sameArtist)).toBe('artist-cooldown');
-    const byId = track(addDays(BASE_DATE, 220), 11, {
-      artist: 'Otra Grafía',
-      spotifyArtistId: 'artist00000000000000BB',
-    });
-    expect(await repo.create(byId)).toBe('artist-cooldown');
   });
 
   it('con repetidos reales bloquea y no escribe nada ni con write', async () => {
@@ -162,12 +154,15 @@ describe('reindexación de canciones antiguas sin reservas', () => {
     await putLegacyTrack(
       client,
       tableName,
-      track(addDays(BASE_DATE, 100), 2, { spotifyTrackId: track(BASE_DATE, 1).spotifyTrackId }),
+      track(addDays(BASE_DATE, 100), 2, {
+        title: track(BASE_DATE, 1).title,
+        artist: track(BASE_DATE, 1).artist,
+      }),
     );
     const before = await snapshotTable(client, tableName);
     const report = await reindexControlRecords(client, tableName, { write: true });
     expect(report.blocked).toBe(true);
-    expect(report.conflicts.join('\n')).toMatch(/repite la canción/);
+    expect(report.conflicts.join('\n')).toMatch(/repite la grabación/);
     expect(await snapshotTable(client, tableName)).toEqual(before);
   });
 });
@@ -178,7 +173,7 @@ describe('reservas huérfanas y titulares incorrectos', () => {
     const repo = new DynamoTrackRepository(client, tableName);
     const kept = track(BASE_DATE, 1);
     expect(await repo.create(kept)).toBe('created');
-    await putClaim(client, tableName, 'id#huerfana', '2026-05-05');
+    await putClaim(client, tableName, 'rec#huerfana', '2026-05-05');
     await client.send(
       new PutCommand({
         TableName: tableName,
@@ -223,8 +218,8 @@ describe('reservas huérfanas y titulares incorrectos', () => {
     const second = track(addDays(BASE_DATE, 100), 2);
     expect(await repo.create(first)).toBe('created');
     expect(await repo.create(second)).toBe('created');
-    // La reserva de ID de la primera canción figura a nombre de otra fecha que sí existe.
-    await putClaim(client, tableName, claimKeysOf(first).id, second.date);
+    // La reserva de grabación de la primera canción figura a nombre de otra fecha que sí existe.
+    await putClaim(client, tableName, claimKeysOf(first).recording, second.date);
 
     const audit = await auditControlRecords(client, tableName);
     expect(audit.findings).toEqual([
@@ -245,7 +240,7 @@ describe('reservas huérfanas y titulares incorrectos', () => {
     const claim = await client.send(
       new GetCommand({
         TableName: tableName,
-        Key: { pk: CLAIMS_PARTITION, date: claimKeysOf(first).id },
+        Key: { pk: CLAIMS_PARTITION, date: claimKeysOf(first).recording },
         ConsistentRead: true,
       }),
     );
@@ -256,10 +251,10 @@ describe('reservas huérfanas y titulares incorrectos', () => {
   it('los repetidos entre canciones quedan sin resolver y no se autocorrigen', async () => {
     const { client, tableName } = await newTable();
     const first = track(BASE_DATE, 1);
-    const clone = track(addDays(BASE_DATE, 200), 2, { spotifyTrackId: first.spotifyTrackId });
+    const clone = track(addDays(BASE_DATE, 200), 2, { title: first.title, artist: first.artist });
     await putLegacyTrack(client, tableName, first);
     await putLegacyTrack(client, tableName, clone);
-    await putClaim(client, tableName, claimKeysOf(first).id, clone.date);
+    await putClaim(client, tableName, claimKeysOf(first).recording, clone.date);
     const audit = await auditControlRecords(client, tableName);
     expect(audit.unresolved.length).toBeGreaterThanOrEqual(1);
     expect(planControlRepair(audit).ops).toEqual([]);
@@ -272,7 +267,7 @@ describe('reparación por lotes', () => {
     for (let start = 0; start < count; start += 25) {
       await Promise.all(
         Array.from({ length: Math.min(25, count - start) }, (_, k) =>
-          putClaim(client, tableName, `id#huerfana${start + k}`, '2026-05-05'),
+          putClaim(client, tableName, `rec#huerfana${start + k}`, '2026-05-05'),
         ),
       );
     }
@@ -325,7 +320,7 @@ describe('reparación por lotes', () => {
     await seedOrphans(client, tableName, 3);
     const plan = planControlRepair(await auditControlRecords(client, tableName));
     // Otro operador reasigna una de las reservas entre la auditoría y la aplicación.
-    await putClaim(client, tableName, 'id#huerfana1', '2026-06-06');
+    await putClaim(client, tableName, 'rec#huerfana1', '2026-06-06');
     const before = await snapshotTable(client, tableName);
     expect(await applyControlRepair(client, tableName, plan)).toEqual({
       status: 'control-changed',
@@ -452,7 +447,7 @@ describe('edición condicional de descripciones', () => {
   it('conserva las reservas y los artistas al modificar solo una descripción', async () => {
     const { client, tableName } = await newTable();
     const repo = new DynamoTrackRepository(client, tableName);
-    const value = track(BASE_DATE, 1, { spotifyArtistId: 'artist00000000000000AA' });
+    const value = track(BASE_DATE, 1);
     expect(await repo.create(value)).toBe('created');
     const before = await snapshotTable(client, tableName);
     expect(
@@ -470,9 +465,9 @@ describe('edición condicional de descripciones', () => {
     // Y la canción sigue sin poder reutilizarse.
     expect(
       await repo.create(
-        track(addDays(BASE_DATE, 300), 2, { spotifyTrackId: value.spotifyTrackId }),
+        track(addDays(BASE_DATE, 300), 2, { title: value.title, artist: value.artist }),
       ),
-    ).toBe('duplicate-track');
+    ).toBe('duplicate-recording');
   });
 });
 
@@ -480,7 +475,7 @@ describe('removeTrack real', () => {
   it('libera la fecha, la canción y la fecha del artista; conserva lo de otras fechas', async () => {
     const { client, tableName } = await newTable();
     const repo = new DynamoTrackRepository(client, tableName);
-    const artist = { artist: 'Dos Veces', spotifyArtistId: 'artist00000000000000AA' };
+    const artist = { artist: 'Dos Veces' };
     const first = track(BASE_DATE, 1, artist);
     const second = track(addDays(BASE_DATE, 100), 2, artist);
     expect(await repo.create(first)).toBe('created');
@@ -492,9 +487,9 @@ describe('removeTrack real', () => {
     expect(await repo.getByDate(first.date)).toBeNull();
     expect(await repo.getByDate(second.date)).toEqual(second);
     const items = await snapshotTable(client, tableName);
-    expect(partition(items, CLAIMS_PARTITION)).toHaveLength(2);
+    expect(partition(items, CLAIMS_PARTITION)).toHaveLength(1);
     const artists = partition(items, ARTISTS_PARTITION);
-    expect(artists).toHaveLength(2);
+    expect(artists).toHaveLength(1);
     expect(artists.every((a) => JSON.stringify(a.dates) === JSON.stringify([second.date]))).toBe(
       true,
     );
@@ -514,7 +509,7 @@ describe('removeTrack real', () => {
     const audit = await auditControlRecords(client, tableName);
     expect(audit.tracks).toBe(0);
     expect(audit.conflicts).toEqual([]);
-    expect(audit.emptyArtistRecords).toHaveLength(2);
+    expect(audit.emptyArtistRecords).toHaveLength(1);
     expect(partition(await snapshotTable(client, tableName), CLAIMS_PARTITION)).toHaveLength(0);
   });
 
@@ -571,12 +566,12 @@ describe('replaceTrack (operador)', () => {
 
     const result = await replace(input(track(date, 2)), BEFORE_LAUNCH);
     expect(result).toMatchObject({ status: 'replaced' });
-    expect((await repo.getByDate(date))?.spotifyTrackId).toBe(track(date, 2).spotifyTrackId);
+    expect((await repo.getByDate(date))?.title).toBe(track(date, 2).title);
     expect(await repo.create(track(addDays(BASE_DATE, 200), 1))).toBe('created');
 
     // Una repetición se rechaza y la canción vigente vuelve a su fecha.
     const conflict = await replace(input(track(date, 1)), BEFORE_LAUNCH);
     expect(conflict).toMatchObject({ status: 'conflict', now: 'previous' });
-    expect((await repo.getByDate(date))?.spotifyTrackId).toBe(track(date, 2).spotifyTrackId);
+    expect((await repo.getByDate(date))?.title).toBe(track(date, 2).title);
   });
 });

@@ -2,7 +2,10 @@ import type { IsoDate } from '../shared/dates.ts';
 import { NotImplementedError } from '../shared/errors.ts';
 import type { TimeBudget } from '../shared/time-budget.ts';
 
-/** Resultado de la curaduría editorial; Spotify aporta después los metadatos. */
+/**
+ * Resultado de la curaduría editorial; Spotify aporta después los metadatos. `spotifyTrackId`
+ * vive solo en memoria durante la generación: nunca se guarda ni se registra.
+ */
 export interface TrackSelection {
   spotifyTrackId: string;
   selectionCriterion: string;

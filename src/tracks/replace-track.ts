@@ -6,6 +6,7 @@ import { isPublicSomewhere } from './publication.ts';
 import type { TrackRepository } from './repository.ts';
 import { parseTrackInput } from './track-input.ts';
 import type { DailyTrack } from './types.ts';
+import { withoutSpotifyFields } from '../editorial/identification.ts';
 
 export interface ReplaceTrackInput {
   client: DynamoDBDocumentClient;
@@ -68,14 +69,16 @@ export async function replaceTrack({
   }
   if (isPublicSomewhere(date, now)) return { status: 'published' };
 
-  const previous = await repository.getByDate(date);
-  if (!previous) return { status: 'not-found' };
+  const stored = await repository.getByDate(date);
+  if (!stored) return { status: 'not-found' };
+  // Una fila legada puede traer campos de Spotify: no se informan ni se vuelven a escribir.
+  const previous = withoutSpotifyFields(stored);
   if (!write) return { status: 'valid', previous, track };
 
-  // Igualdad de todo lo persistido: un reemplazo puede conservar el ID de Spotify y cambiar el resto.
+  // Igualdad de todo lo persistido (sin campos legados de Spotify).
   const fields = (value: DailyTrack) =>
     JSON.stringify(
-      Object.entries(value)
+      Object.entries(withoutSpotifyFields(value))
         .filter(([, field]) => field !== undefined)
         .sort(),
     );
@@ -105,7 +108,7 @@ export async function replaceTrack({
       now,
       clock,
       // Si otro escritor cambió la fecha después de leer `previous`, no se borra su canción.
-      expectedSpotifyTrackId: previous.spotifyTrackId,
+      expected: { title: previous.title, artist: previous.artist },
     });
   } catch (error) {
     // La baja pudo haberse aplicado (respuesta perdida): misma recuperación que un alta fallida.

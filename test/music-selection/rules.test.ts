@@ -13,7 +13,7 @@ import { preparedTrack, spotifyId, spotifyTrack } from '../support/music.ts';
 const ARTIST_ID = 'artist00000000000000AA';
 
 const stored = (date: string, n: number, overrides = {}) =>
-  preparedTrack(date, n, { artist: 'Radiohead', spotifyArtistId: ARTIST_ID, ...overrides });
+  preparedTrack(date, n, { artist: 'Radiohead', ...overrides });
 
 const candidate = (n: number, overrides = {}) =>
   spotifyTrack(spotifyId(n), {
@@ -26,8 +26,11 @@ const candidate = (n: number, overrides = {}) =>
 describe('findViolation', () => {
   const history = buildHistory([stored('2027-03-01', 1, { title: 'Creep' })]);
 
-  it('rechaza una canción ya elegida por ID de Spotify', () => {
-    expect(findViolation(candidate(1), '2027-08-01', history)).toBe('duplicate-track');
+  it('rechaza una canción ya elegida por título y artista, sin IDs de Spotify', () => {
+    expect(findViolation(candidate(1, { title: 'Creep' }), '2027-08-01', history)).toBe(
+      'duplicate-recording',
+    );
+    expect(Object.keys(history)).toEqual(['recordings', 'artists']);
   });
 
   it('rechaza la misma grabación con otro ID de Spotify (título + artista)', () => {
@@ -52,9 +55,9 @@ describe('findViolation', () => {
     expect(findViolation(byName, '2027-03-10', noId)).toBe('artist-cooldown');
   });
 
-  it('detecta el mismo artista por ID aunque el nombre cambie', () => {
+  it('la rotación compara solo el nombre normalizado: un ID de artista igual no cuenta', () => {
     const byId = candidate(7, { artist: 'Thom Yorke' });
-    expect(findViolation(byId, '2027-03-10', history)).toBe('artist-cooldown');
+    expect(findViolation(byId, '2027-03-10', history)).toBeNull();
   });
 
   it('acepta un artista distinto', () => {

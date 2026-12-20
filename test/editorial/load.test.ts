@@ -20,6 +20,7 @@ import {
   work,
   type WorkSpec,
 } from '../support/editorial.ts';
+import { expectNoSpotify } from '../support/spotify-free.ts';
 
 const date = (day: number) => `2027-01-${String(day).padStart(2, '0')}`;
 
@@ -43,6 +44,7 @@ const row = (n: number, day: number): ImportRow => ({
   outcome: 'created',
   failures: [],
 });
+/** Resultado con la forma de un archivo anterior a la política: trae ID y URL que se ignoran. */
 const link = (n: number, verdict: 'verified' | 'review' = 'verified') => ({
   recordingId: `rec_${n}`,
   verdict,
@@ -431,18 +433,23 @@ describe('casos de la revisión independiente', () => {
     expect(kept.status).not.toBe('rejected');
   });
 
-  it('no pisa un enlace de Spotify distinto que ya existía', async () => {
+  it('no pisa una identificación propia que ya existía', async () => {
     const t = setup();
-    await t.service.link('rec_2', spotify(9), { reason: 'enlace manual' });
-    await t.service.link('rec_3', spotify(3), { reason: 'el mismo enlace' });
+    const accepted = { identification: 'accepted', tolerate: ['other-version'] } as const;
+    await t.service.link('rec_2', accepted, { reason: 'versión aceptada por Mati' });
     const report = await loadSchedule(t.target, t.input(), { write: true });
-    expect(report.dates[1]).toMatchObject({ status: 'blocked', linked: false });
-    expect(report.dates[1]!.error?.message).toMatch(/enlace/);
-    expect(report.dates[2]).toMatchObject({ status: 'ready', linked: true });
-    expect((await t.store.get('LINK', 'spotify#rec_2'))?.data).toMatchObject({
-      trackId: spotify(9),
+    expect(report.dates[1]).toMatchObject({ status: 'ready', linked: true });
+    expect((await t.store.get('LINK', 'spotify#rec_2'))?.data).toMatchObject(accepted);
+  });
+
+  it('registra solo la identificación verified: los IDs del archivo de enlaces no se copian', async () => {
+    const t = setup();
+    await loadSchedule(t.target, t.input(), { write: true });
+    expect((await t.store.get('LINK', 'spotify#rec_1'))?.data).toEqual({
+      identification: 'verified',
+      linkedAt: expect.any(String),
     });
-    expect((await t.service.calendar(date(2), date(2)))[0]?.entryId).toBeUndefined();
+    expectNoSpotify(t.store.snapshot(), spotify(1), spotify(2), spotify(3));
   });
 
   it('una corrección posterior del catálogo destino no impide repetir la carga', async () => {

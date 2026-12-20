@@ -209,12 +209,8 @@ if (command === 'replace') {
       fail(`not-found · ${date}: nothing to replace; use load-track to fill an empty date.`);
       break;
     case 'valid':
-      console.log(
-        `current:  ${result.previous.title} — ${result.previous.artist} (${result.previous.spotifyTrackId})`,
-      );
-      console.log(
-        `new:      ${result.track.title} — ${result.track.artist} (${result.track.spotifyTrackId})`,
-      );
+      console.log(`current:  ${result.previous.title} — ${result.previous.artist}`);
+      console.log(`new:      ${result.track.title} — ${result.track.artist}`);
       console.log('valid: add --write to replace (repetition rules are checked when writing).');
       break;
     case 'replaced':

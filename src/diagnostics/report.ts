@@ -82,7 +82,7 @@ function formatSample(sample: SampleReport): string[] {
   if (selected !== undefined) {
     lines.push(
       `Elegida: "${selected.title}" de ${selected.artist}`,
-      `  Spotify: álbum "${selected.album}", año ${selected.releaseYear}, ${selected.spotifyUrl}`,
+      `  Álbum "${selected.album}", año ${selected.releaseYear}`,
       `  Criterio: ${selected.criterion}`,
       `  Descripción: ${selected.description}`,
       `  Motivo: ${selected.reasonId ?? '-'}; rasgos: ${selected.traits.join(', ') || '-'}`,

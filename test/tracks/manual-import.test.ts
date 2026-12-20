@@ -5,18 +5,16 @@ import type { TrackRepository } from '../../src/tracks/repository.ts';
 import { parseTrackInput } from '../../src/tracks/track-input.ts';
 import type { DailyTrack } from '../../src/tracks/types.ts';
 import { DESCRIPTION } from '../support/music.ts';
+import { expectNoSpotify, fakeSpotifyId, fakeSpotifyUrl } from '../support/spotify-free.ts';
 
 const NOW = new Date('2026-11-21T13:00:00Z');
 
-const spotifyId = (n: number) => `track${String(n).padStart(17, '0')}`;
 const input = (n: number, overrides: Record<string, unknown> = {}) => ({
   date: `2027-01-${String(n).padStart(2, '0')}`,
   title: `Song ${n}`,
   artist: `Artist ${n}`,
   album: 'Album',
   releaseYear: 1991,
-  spotifyTrackId: spotifyId(n),
-  spotifyUrl: `https://open.spotify.com/track/${spotifyId(n)}`,
   selectionCriterion: 'manual',
   description: DESCRIPTION,
   ...overrides,
@@ -88,17 +86,23 @@ describe('importTracks', () => {
     expect((await repository.list({ limit: 10 })).items).toEqual([]);
   });
 
-  it('detecta IDs de Spotify duplicados dentro del archivo', async () => {
+  it('rechaza registros con datos de Spotify citando la política y no escribe nada', async () => {
     const repository = new InMemoryTrackRepository();
     const raw = [
       input(1),
-      input(2, { spotifyTrackId: spotifyId(1), spotifyUrl: input(1).spotifyUrl }),
+      input(2, { spotifyTrackId: fakeSpotifyId(1), spotifyUrl: fakeSpotifyUrl(1) }),
     ];
     const report = await importTracks({ raw, now: NOW, repository });
     expect(report.ok).toBe(false);
-    expect(statuses(report)).toEqual(['conflict', 'conflict']);
-    expect(report.records[1]?.errors[0]).toContain(spotifyId(1));
+    expect(statuses(report)).toEqual(['not-written', 'invalid']);
+    expect(report.records[1]?.errors.join()).toContain('zero Spotify persistence policy');
     expect((await repository.list({ limit: 10 })).items).toEqual([]);
+  });
+
+  it('lo importado no contiene datos de Spotify', async () => {
+    const repository = new InMemoryTrackRepository();
+    await importTracks({ raw: month(), now: NOW, repository });
+    expectNoSpotify((await repository.list({ limit: 100 })).items);
   });
 
   it('también valida duplicados en dry-run', async () => {
@@ -137,14 +141,12 @@ describe('importTracks', () => {
   it('una canción ya guardada en otra fecha bloquea el lote sin escribir nada', async () => {
     const repository = new InMemoryTrackRepository();
     await importTracks({ raw: [input(1)], now: NOW, repository });
-    const raw = [
-      input(2),
-      input(3, { spotifyTrackId: spotifyId(1), spotifyUrl: input(1).spotifyUrl }),
-    ];
+    // Misma grabación (título + artista) en otra fecha, fuera del intervalo del artista.
+    const raw = [input(2), input(3, { date: '2027-09-01', title: 'Song 1', artist: 'Artist 1' })];
     const report = await importTracks({ raw, now: NOW, repository });
     expect(report.ok).toBe(false);
     expect(statuses(report)).toEqual(['not-written', 'conflict']);
-    expect(report.records[1]?.errors[0]).toContain('already used on 2027-01-01');
+    expect(report.records[1]?.errors[0]).toContain('already used on another date');
     expect(await repository.getByDate('2027-01-02')).toBeNull();
   });
 
@@ -158,20 +160,13 @@ describe('importTracks', () => {
       await repository.create({
         ...storedTrack(1),
         date: `2027-02-${String(n).padStart(2, '0')}`,
-        spotifyTrackId: spotifyId(100 + n),
         title: `Clone ${n}`,
         artist: `Clone artist ${n}`,
       });
     }
     const list = vi.spyOn(repository, 'list');
     const report = await importTracks({
-      raw: [
-        input(2, {
-          date: '2028-01-01',
-          spotifyTrackId: spotifyId(1),
-          spotifyUrl: input(1).spotifyUrl,
-        }),
-      ],
+      raw: [input(2, { date: '2028-01-01', title: 'Song 1', artist: 'Artist 1' })],
       now: NOW,
       repository,
     });

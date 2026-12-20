@@ -28,7 +28,7 @@ ListenBrainz listen counts are per recording. The title figure adds the recordin
 
 ## Spotify links
 
-Kept apart from the catalog (`src/links`): only ID, URL and verdict (`verified`, `review`, `not-found`, `error`). Search goes by ISRC and then by title and artist; a different version, a different duration or an unplayable track is left for review.
+Kept apart from the catalog (`src/links`) and resolved on demand (zero Spotify persistence). The local `spotify-links.json` keeps only the own result per recording: verdict (`verified`, `review`, `not-found`, `error`), method, reasons and date, never track IDs or URLs; an older file is read ignoring them and rewritten without them. Search goes by ISRC and then by title and artist; a different version, a different duration or an unplayable track is left for review. The editorial `link` records the identification (`verified`, or `accepted` with tolerated reasons).
 
 ## Usage
 

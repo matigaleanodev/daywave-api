@@ -16,15 +16,13 @@ export function preparedTrack(
   n: number,
   overrides: Partial<DailyTrack> = {},
 ): DailyTrack {
-  const id = spotifyId(n);
+  // Sin datos de Spotify: la canción solo guarda datos propios (cero persistencia).
   return {
     date,
     title: `Title ${n}`,
     artist: `Artist ${n}`,
     album: 'Album',
     releaseYear: 1990,
-    spotifyTrackId: id,
-    spotifyUrl: spotifyUrl(id),
     selectionCriterion: 'manual',
     description: DESCRIPTION,
     createdAt: '2026-11-21T13:00:00.000Z',

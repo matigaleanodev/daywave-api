@@ -11,7 +11,10 @@ export const EXTRA_ID_PATTERN = /^ext_[A-Za-z0-9_-]{12}$/;
 /** Instante ISO 8601 en UTC con milisegundos opcionales y `Z`. */
 const INSTANT_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/;
 
-/** Ítem plano de la partición `EXTRA`. Solo existe aprobado y completo: lo pendiente no se guarda. */
+/**
+ * Ítem plano de la partición `EXTRA`. Solo existe aprobado y completo: lo pendiente no se guarda.
+ * Sin datos de Spotify: la reproducción se resuelve bajo demanda desde `recordingId`.
+ */
 export interface ExtraEdition {
   pk: typeof EXTRA_PARTITION;
   /** `<editionDate>#<id>`: varias extraordinarias de un mismo día no chocan. */
@@ -24,8 +27,6 @@ export interface ExtraEdition {
   artist: string;
   album: string;
   releaseYear: number;
-  spotifyTrackId: string;
-  spotifyUrl: string;
   description: string;
   descriptionEn: string;
   createdAt: string;
@@ -57,8 +58,6 @@ export type PublicExtraFields = Pick<
   | 'artist'
   | 'album'
   | 'releaseYear'
-  | 'spotifyTrackId'
-  | 'spotifyUrl'
   | 'description'
   | 'descriptionEn'
 > & { date: IsoDate };
@@ -107,8 +106,6 @@ export function toPublicExtraFields(extra: ExtraEdition): PublicExtraFields {
     artist: extra.artist,
     album: extra.album,
     releaseYear: extra.releaseYear,
-    spotifyTrackId: extra.spotifyTrackId,
-    spotifyUrl: extra.spotifyUrl,
     description: extra.description,
     descriptionEn: extra.descriptionEn,
   };

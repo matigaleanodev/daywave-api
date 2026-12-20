@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { importSongs, parseImportFile, type ImportRow, type LinkFile } from './import.ts';
+import { importSongs, parseImportFile, parseLinkFile, type ImportRow } from './import.ts';
 import { InMemoryCatalogRepository, type CatalogSnapshot } from './in-memory-repository.ts';
 import { lock, readJson, writeJson, writeText } from './local-store.ts';
 import { renderReport, type ImportRun } from './report.ts';
@@ -233,7 +233,7 @@ async function execute(argv: string[], dependencies: CliDependencies): Promise<n
       useEditorialIds: !values['ignore-editorial-ids'],
       reference: path.basename(file),
     });
-    const linkData = await readJson<LinkFile>(linkFile, {});
+    const linkData = parseLinkFile(await readJson<unknown>(linkFile, {}));
     const provider = values.spotify ? (dependencies.links ?? (await spotifyLinks(env))) : undefined;
     const run = await readJson<ImportRun>(runFile, { rows: [], runs: [] });
     const startedAt = new Date();
@@ -273,7 +273,7 @@ async function execute(argv: string[], dependencies: CliDependencies): Promise<n
     const report = renderReport(
       run,
       await repository.listWorks(),
-      await readJson<LinkFile>(linkFile, {}),
+      parseLinkFile(await readJson<unknown>(linkFile, {})),
     );
     if (values.out) await writeText(values.out, report);
     else log(report);

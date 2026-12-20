@@ -152,10 +152,13 @@ describe('argumentos y catálogo', () => {
     expect(parseCatalog([good])).toHaveLength(1);
     expect(() => parseCatalog({})).toThrow(CatalogFileError);
     expect(() => parseCatalog([{ ...good, description: undefined }])).toThrow(/incomplete/);
-    expect(() => parseCatalog([good, { ...good, spotifyTrackId: 'x'.repeat(22) }])).toThrow(
-      /duplicate date/,
-    );
-    expect(() => parseCatalog([{ ...good, coverUrl: 3 }])).toThrow(/coverUrl/);
+    expect(() => parseCatalog([good, { ...good, title: 'Otra' }])).toThrow(/duplicate date/);
+    // Cero persistencia: un catálogo local con datos de Spotify se rechaza citando la política.
+    for (const field of ['spotifyTrackId', 'spotifyUrl', 'coverUrl', 'spotifyArtistId']) {
+      expect(() => parseCatalog([{ ...good, [field]: 'x'.repeat(22) }])).toThrow(
+        new RegExp(`${field} not accepted.*zero Spotify persistence policy`),
+      );
+    }
   });
 
   it('--catalog siembra el repositorio en memoria y las reglas aplican', async () => {

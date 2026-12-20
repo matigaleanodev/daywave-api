@@ -2,7 +2,11 @@
 
 [English](editorial.md)
 
-Propuestas, aprobaciones, asignación de fechas, vetos e historial sobre el [catálogo canónico](catalog.es.md) (`src/editorial`). La API pública solo lee la proyección `TRACK`, que contiene ediciones aprobadas con enlace de Spotify; las fechas futuras siguen ocultas hasta que empiezan.
+Propuestas, aprobaciones, asignación de fechas, vetos e historial sobre el [catálogo canónico](catalog.es.md) (`src/editorial`). La API pública solo lee la proyección `TRACK`, que contiene ediciones aprobadas cuya grabación tiene identificación propia para reproducirse; las fechas futuras siguen ocultas hasta que empiezan.
+
+## Cero persistencia de Spotify
+
+Nada que venga de Spotify (IDs de pista, artista o álbum, URI, URL, portadas, popularidad, respuestas de disponibilidad) se guarda en DynamoDB, archivos, logs ni eventos. La proyección `TRACK`, las extraordinarias y sus eventos conservan `workId` y `recordingId`; la reproducción se resuelve bajo demanda con datos propios. Los escritores heredados (cargas manuales, reemplazo, catálogos locales) rechazan entradas con `spotifyTrackId`, `spotifyUrl`, `coverUrl` o `spotifyArtistId`, y la unicidad usa claves propias (título y artista normalizados).
 
 ## Reglas
 
@@ -15,11 +19,11 @@ node scripts/editorial.ts help
 node scripts/editorial.ts propose --work=<id> --local
 ```
 
-Sin `--write` no se guarda nada. `--local` trabaja sobre los archivos de `.tmp/catalog` y no llama a ningún proveedor; `link` solo registra una referencia de Spotify. `revalidate` reproyecta lo programado con el catálogo actual; `catalog.ts` lo hace después de escribir.
+Sin `--write` no se guarda nada. `--local` trabaja sobre los archivos de `.tmp/catalog` y no llama a ningún proveedor; `link` solo registra la identificación propia de la grabación: `--identification=verified`, o `accepted` con `--tolerate=motivo,motivo` (`duration-unknown`, `duration-mismatch`, `other-version`, `title-mismatch`). Nunca acepta IDs, URI ni URL de Spotify; cambiar la identificación reinicia la disponibilidad guardada. `revalidate` reproyecta lo programado con el catálogo actual; `catalog.ts` lo hace después de escribir.
 
 ## Carga de una programación aprobada
 
-`load` lleva una programación aprobada (`editions` y `reserve`) a este modelo con los mismos casos de uso: copia al destino las obras que falten desde el catálogo de `--dir`, propone, aprueba, registra los enlaces verificados, asigna y fija. Las reservas quedan con la selección aprobada, sin fecha y sin notas.
+`load` lleva una programación aprobada (`editions` y `reserve`) a este modelo con los mismos casos de uso: copia al destino las obras que falten desde el catálogo de `--dir`, propone, aprueba, registra la identificación `verified` de las grabaciones verificadas, asigna y fija. Las reservas quedan con la selección aprobada, sin fecha y sin notas.
 
 ```bash
 node scripts/editorial.ts load --file=programacion.json --local            # ensayo
@@ -27,10 +31,10 @@ node scripts/editorial.ts load --file=programacion.json --accept-file=revisiones
 node scripts/editorial.ts rollback --file=programacion.json --reason=M --local --write
 ```
 
-- Usa `catalog.json`, `import-run.json` y `spotify-links.json` de `--dir`: no resuelve fuentes ni llama a Spotify. Un enlace que no está `verified` no se registra y la fecha queda fuera de la proyección.
+- Usa `catalog.json`, `import-run.json` y `spotify-links.json` de `--dir`: no resuelve fuentes ni llama a Spotify. Una grabación cuyo resultado no es `verified` queda sin identificación y su fecha fuera de la proyección. Los IDs o URL de archivos de enlaces anteriores se ignoran.
 - Sin `--write`, todo se ensaya contra el destino real con escrituras en memoria. Termina con código 2 si alguna fecha no queda publicable o alguna reserva no queda preparada.
 - Las revisiones (por ejemplo, confianza baja) solo se resuelven con `--accept-file`, que asigna una lista de códigos a cada fecha o `reserva-N`. Una revisión que aparece al asignar se agrega al archivo y se repite la carga.
-- No pisa un enlace de Spotify distinto que ya exista ni carga una fecha que ya sea visible en algún huso: esas fechas quedan bloqueadas y se resuelven con las órdenes editoriales.
+- No pisa una identificación ya registrada ni carga una fecha que ya sea visible en algún huso: esas fechas quedan bloqueadas y se resuelven con las órdenes editoriales.
 - Un error inesperado (red, límites de DynamoDB) bloquea ese paso y la carga sigue con el resto; el informe lo muestra como `INTERNAL`.
 - Cada paso tiene un identificador derivado de `--run` (por defecto, el nombre del archivo): repetir la carga no cambia nada y una interrupción se recupera repitiéndola. Cambiar las notas con el mismo `--run` da `REQUEST_REUSED`; para eso está `revise`.
 - `rollback` solo deshace propuestas creadas por esa carga, en fechas que todavía ocupan, sin revisiones posteriores y aún no visibles; lo demás se informa y se conserva. No desactiva el modelo editorial ni borra enlaces, obras copiadas o historial. Termina con código 2 si algo quedó sin revertir. Después de revertir, una carga nueva necesita otro `--run`.
@@ -69,7 +73,7 @@ node scripts/editorial.ts availability                         # solo lectura, n
 - **Revalidación.** Cada tick revisa las 30 fechas siguientes con las mismas reglas que una asignación y mantiene un aviso por problema: huecos, fijadas comprometidas y revisiones que se acercan. Nunca reprograma.
 - **Contingencia.** Solo en fechas protegidas y todavía no visibles: la edición programada si sigue siendo válida, después el banco en su orden, después una entrada aprobada del catálogo (mayor separación del artista, aprobada hace más, id); si no hay, no publica y avisa. Nunca aprueba nada, no toca fijadas ni visibles y no reemplaza una edición con revisión pendiente o piezas faltantes. Una disponibilidad `unknown` nunca reemplaza.
 - **Banco de reservas.** Hasta siete entradas aprobadas, sin fecha y elegibles en `BANK/current`; su orden es la prioridad. El tick retira lo que dejó de ser elegible y repone desde las aprobadas hace más; `bank set` (solo Mati) fija el orden.
-- **Disponibilidad en Spotify.** Las fechas asignadas se comprueban 72 y 24 horas antes de verse en UTC+14. `unavailable` exige dos negativas separadas por al menos una hora; timeouts y errores del servidor no concluyen, y un 429 al pedir el token o consultar una pista corta la tanda, incluso con `Retry-After: 0`. La espera completa se mantiene en un bloqueo compartido que solo se puede extender. El presupuesto cuenta las solicitudes de token y de pista, verifica el tiempo para cada llamada y difiere los chequeos sin margen. Los reintentos se hacen en comprobaciones posteriores. Cada veredicto solo vale para la pista observada. La indisponibilidad confirmada retira la proyección futura en la misma transacción y conserva la asignación y el historial publicado.
+- **Disponibilidad en Spotify.** Las fechas asignadas se comprueban 72 y 24 horas antes de verse en UTC+14. `unavailable` exige dos negativas separadas por al menos una hora; timeouts y errores del servidor no concluyen, y un 429 al pedir el token o consultar una pista corta la tanda, incluso con `Retry-After: 0`. La espera completa se mantiene en un bloqueo compartido que solo se puede extender. El presupuesto cuenta las solicitudes de token y de pista, verifica el tiempo para cada llamada y difiere los chequeos sin margen. Los reintentos se hacen en comprobaciones posteriores. Cada veredicto solo vale para la identificación vigente de la grabación. La indisponibilidad confirmada retira la proyección futura en la misma transacción y conserva la asignación y el historial publicado.
 - **Avisos.** La contingencia guarda el reemplazo y los avisos de contingencia y cambio de X en la misma transacción. El tick reclama los pendientes por versión con vencimiento, registra intentos y distingue errores recuperables de definitivos. El tópico SNS estándar puede duplicar una entrega si aceptó el mensaje y se perdió la confirmación. Los avisos llevan fechas, ids y códigos.
 - **Reintentos técnicos.** El Scheduler reintenta la entrega una vez con una antigüedad máxima de 15 minutos. La cola asíncrona de la Lambda editorial vence a los 15 minutos y no reintenta errores de función. Los pasos que fallan y pueden registrar y procesar su aviso quedan en el informe del tick. Un fallo sin ese respaldo llega a la alarma técnica de Lambda. El siguiente tick recupera los pendientes.
 
@@ -77,7 +81,7 @@ node scripts/editorial.ts availability                         # solo lectura, n
 
 Una API HTTP aparte (`365-tracks-admin-api`) expone los casos de uso de la cola, el [catálogo](catalog.es.md#api-protegida) y sus enlaces, el calendario, el banco y la preparación de X en `/api/admin/...` con IAM (SigV4), sin CORS y con límites de tráfico. `GET /api/admin/x/next` lista los próximos diez posts con la protección de cada fecha.
 
-Las escrituras llevan `requestId` y admiten `dryRun`. Las decisiones requieren `reason`. Para editar un día, enviar `expectedVersion` con la versión de calendario o decisión (0 si el día aún no existe). Mover una entrada entre días exige además `expectedSource: { date, version }` de la fecha de origen. Para registrar un enlace de Spotify previamente verificado por el operador, usar el identificador de grabación, la versión de obra y `expectedLinkVersion` de su enlace en el detalle de obra (0 si falta). La API valida y registra la referencia en DynamoDB. Las modificaciones de entradas y notas de X usan `expectedRevision` y `expectedXRevision`, respectivamente. Para fijar el banco, usar su `expectedVersion` de `GET /bank`. Una versión distinta devuelve `409 VERSION_CONFLICT`. Cambiar una fecha cerrada requiere `override` explícito y motivo. Repetir la misma orden autenticada devuelve el resultado guardado y su identificador de evento.
+Las escrituras llevan `requestId` y admiten `dryRun`. Las decisiones requieren `reason`. Para editar un día, enviar `expectedVersion` con la versión de calendario o decisión (0 si el día aún no existe). Mover una entrada entre días exige además `expectedSource: { date, version }` de la fecha de origen. Para registrar la identificación propia de una grabación (`PUT /works/{id}/spotify`), enviar el identificador de grabación, `identification` (`verified`, o `accepted` con al menos un motivo en `tolerate`), la versión de obra y `expectedLinkVersion` del detalle de obra (0 si falta). Un ID, URI o URL de Spotify en el cuerpo devuelve `400` (política de cero persistencia). Las modificaciones de entradas y notas de X usan `expectedRevision` y `expectedXRevision`, respectivamente. Para fijar el banco, usar su `expectedVersion` de `GET /bank`. Una versión distinta devuelve `409 VERSION_CONFLICT`. Cambiar una fecha cerrada requiere `override` explícito y motivo. Repetir la misma orden autenticada devuelve el resultado guardado y su identificador de evento.
 
 Las respuestas usan `{ data, evaluation, eventId }`. `eventId` es nulo en lecturas, ensayos u órdenes que no generan un evento. Los errores del handler usan `{ error: { code, message, requestId } }` y, cuando corresponde, añaden `evaluation`. Mientras no exista la carga inicial, se admiten lecturas y ensayos (las escrituras efectivas devuelven `409 EDITORIAL_MODEL_INACTIVE`).
 

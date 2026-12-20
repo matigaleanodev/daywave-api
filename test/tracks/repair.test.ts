@@ -4,7 +4,7 @@ import { TransactWriteCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-
 import { describe, expect, it } from 'vitest';
 import { coreTitle } from '../../src/spotify/matching.ts';
 import { artistControlKeys } from '../../src/tracks/artist-key.ts';
-import { idClaimKey } from '../../src/tracks/dynamo-repository.ts';
+import { recordingClaimKey } from '../../src/tracks/dynamo-repository.ts';
 import {
   applyControlRepair,
   auditControlRecords,
@@ -18,7 +18,7 @@ import { preparedTrack } from '../support/music.ts';
 
 const band = preparedTrack('2027-01-01', 1, { artist: 'Band', title: 'Song A' });
 const other = preparedTrack('2027-06-01', 2, { artist: 'Other', title: 'Song B' });
-const claimKey = `id#${band.spotifyTrackId}`;
+const claimKey = recordingClaimKey(band.title, band.artist);
 const legacyKey = `name#${'x'.repeat(500)}`;
 
 /** Catálogo con registros de control completos y, encima, tres daños heredados. */
@@ -160,10 +160,7 @@ describe('reparación de registros de control', () => {
 
   it('los repetidos entre canciones y reservas de una fecha que deriva la clave quedan sin resolver', async () => {
     const dynamo = fakeDynamo();
-    const dup = preparedTrack('2027-06-01', 3, {
-      artist: 'Zed',
-      spotifyTrackId: band.spotifyTrackId,
-    });
+    const dup = preparedTrack('2027-06-01', 3, { artist: band.artist, title: band.title });
     for (const track of [band, dup]) {
       dynamo.items.set(`TRACK|${track.date}`, { pk: 'TRACK', ...track });
     }
@@ -172,9 +169,7 @@ describe('reparación de registros de control', () => {
 
     const plan = planControlRepair(await auditControlRecords(dynamo.client, dynamo.table));
     expect(plan.ops).toEqual([]);
-    expect(plan.unresolved.join('\n')).toMatch(
-      /2027-06-01 repite la canción o grabación de 2027-01-01/,
-    );
+    expect(plan.unresolved.join('\n')).toMatch(/2027-06-01 repite la grabación de 2027-01-01/);
     expect(plan.unresolved.join('\n')).toMatch(
       /a nombre de 2027-06-01, pero la clave la deriva la canción de 2027-01-01/,
     );
@@ -198,8 +193,6 @@ describe('reparación de registros de control', () => {
         .digest('hex')}`;
     for (const track of tracks) {
       dynamo.items.set(`TRACK|${track.date}`, { pk: 'TRACK', ...track });
-      const id = idClaimKey(track.spotifyTrackId);
-      dynamo.items.set(`CLAIM|${id}`, { pk: 'CLAIM', date: id, trackDate: track.date });
       const old = oldRecKey(track.title);
       dynamo.items.set(`CLAIM|${old}`, { pk: 'CLAIM', date: old, trackDate: track.date });
       const [nameKey] = artistControlKeys(track);
@@ -248,7 +241,7 @@ describe('reparación de registros de control', () => {
 
 describe('aplicación en lotes y clasificación de errores', () => {
   const ORPHANS = 101;
-  const orphanKey = (i: number) => `id#orphan${String(i).padStart(3, '0')}`;
+  const orphanKey = (i: number) => `rec#orphan${String(i).padStart(3, '0')}`;
 
   /** Tabla con una canción y 101 reservas huérfanas (a nombre de una fecha sin canción). */
   async function manyOrphans() {
@@ -315,7 +308,7 @@ describe('aplicación en lotes y clasificación de errores', () => {
       appliedOps: 100,
       failedBatch: 2,
     });
-    const left = [...dynamo.items.keys()].filter((key) => key.startsWith('CLAIM|id#orphan'));
+    const left = [...dynamo.items.keys()].filter((key) => key.startsWith('CLAIM|rec#orphan'));
     expect(left).toEqual([`CLAIM|${last}`]);
     expect(dynamo.items.get(`CLAIM|${last}`)?.trackDate).toBe('2027-02-02');
   });
@@ -334,7 +327,7 @@ describe('aplicación en lotes y clasificación de errores', () => {
         /batch 2 of 2 failed \(1 batches and 100 operations already applied\)/,
       );
       // El lote 1 se aplicó; el lote 2 quedó intacto.
-      const left = [...dynamo.items.keys()].filter((key) => key.startsWith('CLAIM|id#orphan'));
+      const left = [...dynamo.items.keys()].filter((key) => key.startsWith('CLAIM|rec#orphan'));
       expect(left).toEqual([`CLAIM|${orphanKey(ORPHANS - 1)}`]);
     },
   );
@@ -349,7 +342,7 @@ describe('aplicación en lotes y clasificación de errores', () => {
     const error = await applyControlRepair(client, dynamo.table, plan).catch((e: unknown) => e);
     expect((error as Error).cause).toBe(original);
     expect((error as Error).message).toMatch(/batch 1 of 2 failed \(0 batches and 0 operations/);
-    expect([...dynamo.items.keys()].filter((k) => k.startsWith('CLAIM|id#orphan'))).toHaveLength(
+    expect([...dynamo.items.keys()].filter((k) => k.startsWith('CLAIM|rec#orphan'))).toHaveLength(
       ORPHANS,
     );
   });

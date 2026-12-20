@@ -4,7 +4,7 @@ import type { CatalogRepository } from '../src/catalog/repository.ts';
 import { DynamoEditorialStore } from '../src/editorial/dynamo-store.ts';
 import { createExtraReader } from '../src/editorial/extra-reader.ts';
 import type { Command } from '../src/editorial/service.ts';
-import { editorial, NOTES, spotify, work, type WorkSpec } from '../test/support/editorial.ts';
+import { editorial, NOTES, VERIFIED, work, type WorkSpec } from '../test/support/editorial.ts';
 import { useTables } from './support/fixtures.ts';
 
 const newTable = useTables();
@@ -42,7 +42,7 @@ describe('extraordinarias sobre DynamoDB Local', () => {
     const w = await world([{}, {}]);
     const ordinary = await w.approved(2);
     await w.service.assign(DATE, ordinary);
-    await w.service.link('rec_1', spotify(1));
+    await w.service.link('rec_1', VERIFIED);
     const tracks = await w.store.list('TRACK');
     const order = { ...ORDER, requestId: 'extra-local-1' };
     const first = await w.extra(1, {}, order);
@@ -63,7 +63,7 @@ describe('extraordinarias sobre DynamoDB Local', () => {
 
   it('dos extras con la misma obra a la vez: gana una', async () => {
     const w = await world([{}]);
-    await w.service.link('rec_1', spotify(1));
+    await w.service.link('rec_1', VERIFIED);
     expect(
       await outcomes([
         w.extra(1),
@@ -76,14 +76,14 @@ describe('extraordinarias sobre DynamoDB Local', () => {
   it('extra y ordinaria del mismo artista dentro de la ventana a la vez: gana una', async () => {
     const w = await world([{ artistId: 'art_x' }, { artistId: 'art_x' }]);
     const id = await w.approved(2);
-    await w.service.link('rec_1', spotify(1));
+    await w.service.link('rec_1', VERIFIED);
     expect(await outcomes([w.extra(1), w.service.assign('2027-03-15', id)])).toEqual(ONE_WINS);
   });
 
   it('dos extras distintas en la misma fecha a la vez conviven', async () => {
     const w = await world([{}, {}]);
-    await w.service.link('rec_1', spotify(1));
-    await w.service.link('rec_2', spotify(2));
+    await w.service.link('rec_1', VERIFIED);
+    await w.service.link('rec_2', VERIFIED);
     const results = await Promise.allSettled([w.extra(1), w.extra(2)]);
     expect(results.map((r) => r.status)).toEqual(['fulfilled', 'fulfilled']);
     expect(await w.reader.listExtras({ from: DATE, to: DATE })).toHaveLength(2);

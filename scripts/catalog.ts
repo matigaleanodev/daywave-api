@@ -118,7 +118,7 @@ if (command === 'list') {
       const missing =
         entry.missingFields.length > 0 ? ` [falta: ${entry.missingFields.join(', ')}]` : '';
       console.log(
-        `${entry.date}  ${entry.status.padEnd(10)}  ${clip(`${entry.title} — ${entry.artist}`, 50).padEnd(50)}  ${entry.spotifyTrackId}  ${note}${missing}`,
+        `${entry.date}  ${entry.status.padEnd(10)}  ${clip(`${entry.title} — ${entry.artist}`, 50).padEnd(50)}  ${note}${missing}`,
       );
     }
     const count = (status: string) => entries.filter((entry) => entry.status === status).length;

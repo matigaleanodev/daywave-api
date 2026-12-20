@@ -4,7 +4,7 @@ import { createApiHandler } from '../../src/api/app.ts';
 import { extraSourceFrom } from '../../src/api/extras.ts';
 import { createExtraReader } from '../../src/editorial/extra-reader.ts';
 import { InMemoryTrackRepository } from '../../src/tracks/in-memory-repository.ts';
-import { NOTES, spotify, work, world } from '../support/editorial.ts';
+import { NOTES, VERIFIED, work, world } from '../support/editorial.ts';
 import { adminClient, USER_ARN } from './support.ts';
 
 /**
@@ -26,8 +26,6 @@ const PUBLIC_KEYS = [
   'id',
   'publishAt',
   'releaseYear',
-  'spotifyTrackId',
-  'spotifyUrl',
   'title',
 ];
 
@@ -46,7 +44,7 @@ async function setup(works = [work(1), work(2), work(3)]) {
     now: () => new Date(AFTER),
   });
   const linked = async (n: number) => {
-    await w.service.link(`rec_${n}`, spotify(n));
+    await w.service.link(`rec_${n}`, VERIFIED);
   };
   const order = (body: Record<string, unknown> = {}) =>
     admin.call('POST', '/api/admin/extras', {

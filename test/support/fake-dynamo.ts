@@ -53,8 +53,8 @@ export function fakeDynamo({ pageSize }: { pageSize?: number } = {}) {
           let ok: boolean;
           if (condition.includes('attribute_not_exists')) ok = current === undefined;
           else if (condition.includes('#version')) ok = current?.version === values?.[':version'];
-          else if (condition.includes('spotifyTrackId'))
-            ok = current?.spotifyTrackId === values?.[':id'];
+          else if (condition.includes('#title = :title'))
+            ok = current?.title === values?.[':title'] && current?.artist === values?.[':artist'];
           else if (condition.includes('trackDate'))
             ok = current?.trackDate === (values?.[':heldBy'] ?? values?.[':date']);
           else ok = true;

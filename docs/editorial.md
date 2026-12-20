@@ -2,7 +2,11 @@
 
 [Español](editorial.es.md)
 
-Proposals, approvals, date assignments, vetoes and history over the [canonical catalog](catalog.md) (`src/editorial`). The public API only reads the `TRACK` projection, which holds approved editions with a Spotify link; future dates stay hidden until they start.
+Proposals, approvals, date assignments, vetoes and history over the [canonical catalog](catalog.md) (`src/editorial`). The public API only reads the `TRACK` projection, which holds approved editions whose recording has its own playback identification; future dates stay hidden until they start.
+
+## Zero Spotify persistence
+
+Nothing that comes from Spotify (track, artist or album IDs, URIs, URLs, covers, popularity, availability responses) is stored in DynamoDB, files, logs or events. The `TRACK` projection, extraordinary editions and their events keep `workId` and `recordingId`; playback is resolved on demand from own data. Legacy writers (manual loads, replacement, local catalogs) reject inputs with `spotifyTrackId`, `spotifyUrl`, `coverUrl` or `spotifyArtistId`, and uniqueness uses own keys (normalized title and artist).
 
 ## Rules
 
@@ -15,11 +19,11 @@ node scripts/editorial.ts help
 node scripts/editorial.ts propose --work=<id> --local
 ```
 
-Nothing is saved without `--write`. `--local` works on the files in `.tmp/catalog` and calls no provider; `link` only records a Spotify reference. Run `revalidate` to reproject scheduled dates with the current catalog; `catalog.ts` does it after writing.
+Nothing is saved without `--write`. `--local` works on the files in `.tmp/catalog` and calls no provider; `link` only records the recording's own identification: `--identification=verified`, or `accepted` with `--tolerate=reason,reason` (`duration-unknown`, `duration-mismatch`, `other-version`, `title-mismatch`). It never accepts Spotify IDs, URIs or URLs; changing the identification resets the stored availability. Run `revalidate` to reproject scheduled dates with the current catalog; `catalog.ts` does it after writing.
 
 ## Loading an approved schedule
 
-`load` brings an approved schedule (`editions` and `reserve`) into this model through the same use cases: it copies missing works from the `--dir` catalog to the target, proposes, approves, records verified links, assigns and pins. Reserves end with an approved selection, no date and no notes.
+`load` brings an approved schedule (`editions` and `reserve`) into this model through the same use cases: it copies missing works from the `--dir` catalog to the target, proposes, approves, records the `verified` identification of verified recordings, assigns and pins. Reserves end with an approved selection, no date and no notes.
 
 ```bash
 node scripts/editorial.ts load --file=schedule.json --local            # rehearsal
@@ -27,10 +31,10 @@ node scripts/editorial.ts load --file=schedule.json --accept-file=reviews.json -
 node scripts/editorial.ts rollback --file=schedule.json --reason=M --local --write
 ```
 
-- It reads `catalog.json`, `import-run.json` and `spotify-links.json` from `--dir`: it does not resolve sources or call Spotify. A link that is not `verified` is not recorded and its date stays out of the projection.
+- It reads `catalog.json`, `import-run.json` and `spotify-links.json` from `--dir`: it does not resolve sources or call Spotify. A recording whose result is not `verified` gets no identification and its date stays out of the projection. IDs or URLs in older link files are ignored.
 - Without `--write`, everything is rehearsed against the real target with writes kept in memory. It exits with code 2 if any date is not publishable or any reserve is not prepared.
 - Reviews (for example, low confidence) are only resolved with `--accept-file`, which maps a list of codes to each date or `reserva-N`. A review that shows up at assignment is added to the file and the load is repeated.
-- It does not overwrite a different existing Spotify link or load a date that is already visible in some time zone: those dates stay blocked and are handled with the editorial commands.
+- It does not overwrite an existing identification or load a date that is already visible in some time zone: those dates stay blocked and are handled with the editorial commands.
 - An unexpected error (network, DynamoDB limits) blocks that step and the load goes on with the rest; the report shows it as `INTERNAL`.
 - Each step has an identifier derived from `--run` (the file name by default): repeating the load changes nothing and an interruption is recovered by repeating it. Changing notes under the same `--run` gives `REQUEST_REUSED`; use `revise` for that.
 - `rollback` only undoes proposals created by that load, on dates they still hold, with no later revisions and not yet visible; everything else is reported and kept. It does not deactivate the editorial model or delete links, copied works or history. It exits with code 2 if anything was left unreverted. After a rollback, a new load needs another `--run`.
@@ -69,7 +73,7 @@ node scripts/editorial.ts availability                         # read-only, does
 - **Revalidation.** Each tick reviews the next 30 dates with the same rules as an assignment and keeps one alert per problem: gaps, compromised pinned dates and reviews that are due. It never reschedules.
 - **Contingency.** Only on protected dates not yet visible: the scheduled edition if still valid, then the bank in order, then an approved catalog entry (greatest artist separation, oldest approval, id), otherwise nothing is published and an alert is raised. It never approves anything, never touches pinned or visible dates and never replaces an edition pending review or with missing pieces. An `unknown` availability never replaces anything.
 - **Reserve bank.** Up to seven approved, undated, eligible entries in `BANK/current`; their order is the priority. The tick removes what stopped being eligible and refills from the oldest approvals; `bank set` (Mati only) fixes the order.
-- **Spotify availability.** Assigned dates are checked 72 and 24 hours before they become visible in UTC+14. `unavailable` needs two negatives at least one hour apart; timeouts and server errors are inconclusive, and a 429 while requesting a token or checking a track stops the batch, including with `Retry-After: 0`. A shared block retains the full wait and can only be extended. The budget counts token and track requests, checks time before each call, and defers checks that do not fit. Retries happen in later checks. Each verdict applies only to the track observed. Confirmed unavailability withdraws the future projection in the same transaction and preserves the assignment and published history.
+- **Spotify availability.** Assigned dates are checked 72 and 24 hours before they become visible in UTC+14. `unavailable` needs two negatives at least one hour apart; timeouts and server errors are inconclusive, and a 429 while requesting a token or checking a track stops the batch, including with `Retry-After: 0`. A shared block retains the full wait and can only be extended. The budget counts token and track requests, checks time before each call, and defers checks that do not fit. Retries happen in later checks. Each verdict applies only to the current identification of the recording. Confirmed unavailability withdraws the future projection in the same transaction and preserves the assignment and published history.
 - **Alerts.** Contingency commits the replacement and its contingency and X change alerts in one transaction. The tick claims pending alerts with version checks and an expiry, records attempts, and distinguishes retryable and permanent failures. Standard SNS can duplicate delivery if it accepts a message and the acknowledgment is lost. Alerts contain dates, IDs and codes.
 - **Technical retries.** Scheduler retries delivery once with a maximum age of 15 minutes. The editorial Lambda async queue expires events after 15 minutes and does not retry function errors. A failed step that can record and process its alert remains in the tick report. A failure without that fallback reaches the Lambda technical alarm. The next tick picks up pending work.
 
@@ -77,7 +81,7 @@ node scripts/editorial.ts availability                         # read-only, does
 
 A separate HTTP API (`365-tracks-admin-api`) exposes the editorial queue, the [catalog](catalog.md#protected-api) and its links, calendar, reserve bank and X preparation under `/api/admin/...` with IAM (SigV4), no CORS and low throttling. `GET /api/admin/x/next` lists the next ten posts with the protection for each date.
 
-Writes take `requestId` and support `dryRun`. Decisions require `reason`. To edit a day, pass `expectedVersion` from the calendar or decision (0 for a day that does not yet exist). Moving an entry between days also requires `expectedSource: { date, version }` for its source day. To record a Spotify link that the operator has verified, pass the recording ID, the work version and `expectedLinkVersion` from the work detail (0 when no link exists). The API validates and records the reference in DynamoDB. Entry and X note changes use `expectedRevision` and `expectedXRevision` respectively. To set the bank, use its `expectedVersion` from `GET /bank`. A different version returns `409 VERSION_CONFLICT`. Changing a closed date requires explicit `override` and a reason. Repeating the same authenticated command returns the recorded result and its event ID.
+Writes take `requestId` and support `dryRun`. Decisions require `reason`. To edit a day, pass `expectedVersion` from the calendar or decision (0 for a day that does not yet exist). Moving an entry between days also requires `expectedSource: { date, version }` for its source day. To record a recording's own identification (`PUT /works/{id}/spotify`), pass the recording ID, `identification` (`verified`, or `accepted` with at least one `tolerate` reason), the work version and `expectedLinkVersion` from the work detail (0 when none exists). A Spotify ID, URI or URL in the body returns `400` (zero persistence policy). Entry and X note changes use `expectedRevision` and `expectedXRevision` respectively. To set the bank, use its `expectedVersion` from `GET /bank`. A different version returns `409 VERSION_CONFLICT`. Changing a closed date requires explicit `override` and a reason. Repeating the same authenticated command returns the recorded result and its event ID.
 
 Responses use `{ data, evaluation, eventId }`. `eventId` is null for reads, dry runs and commands that produce no event. Handler errors use `{ error: { code, message, requestId } }` and include `evaluation` where applicable. Reads and dry runs are available before initial load (effective writes return `409 EDITORIAL_MODEL_INACTIVE`).
 

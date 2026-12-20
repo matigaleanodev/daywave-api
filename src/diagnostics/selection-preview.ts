@@ -33,8 +33,6 @@ export interface SelectedSong {
   artist: string;
   album: string;
   releaseYear: number;
-  spotifyTrackId: string;
-  spotifyUrl: string;
   criterion: string;
   description: string;
   reasonId: string | undefined;
@@ -192,8 +190,6 @@ export async function runSelectionPreview(options: PreviewRunOptions): Promise<P
           artist: result.track.artist,
           album: result.track.album,
           releaseYear: result.track.releaseYear,
-          spotifyTrackId: result.track.spotifyTrackId,
-          spotifyUrl: result.track.spotifyUrl,
           criterion: result.track.selectionCriterion,
           description: result.track.description ?? '',
           reasonId: accepted?.type === 'accepted' ? accepted.proposal.reasonId : undefined,

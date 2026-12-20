@@ -3,7 +3,7 @@ import { createCatalogService } from '../../src/catalog/service.ts';
 import { EditorialError } from '../../src/editorial/service.ts';
 import { EditorialConflictError } from '../../src/editorial/store.ts';
 import { LegacyWriteBlockedError } from '../../src/tracks/legacy-guard.ts';
-import { artist, NOTES, spotify, work, world } from '../support/editorial.ts';
+import { artist, NOTES, VERIFIED, work, world } from '../support/editorial.ts';
 
 const code = (expected: string) => expect.objectContaining({ code: expected }) as unknown as Error;
 const rules = async (promise: Promise<unknown>) => {
@@ -30,8 +30,6 @@ describe('aprobación y proyección pública', () => {
       artist: 'Artista art_1',
       album: 'Disco 1',
       releaseYear: 1990,
-      spotifyTrackId: spotify(1),
-      spotifyUrl: `https://open.spotify.com/track/${spotify(1)}`,
       selectionCriterion: 'editorial',
       createdAt: '2026-12-12T12:00:00.000Z',
       description: NOTES.es,
@@ -42,7 +40,7 @@ describe('aprobación y proyección pública', () => {
   it('una propuesta pendiente nunca llega a lo público ni ocupa una fecha', async () => {
     const w = world([work(1)]);
     const { data } = await w.service.propose({ workId: 'wrk_1', notes: NOTES });
-    await w.service.link('rec_1', spotify(1));
+    await w.service.link('rec_1', VERIFIED);
     await expect(w.service.assign(DATE, data.id)).rejects.toEqual(code('RULE_VIOLATION'));
     expect(await w.projected()).toEqual([]);
     expect(await w.store.list('DAY')).toEqual([]);
@@ -67,19 +65,18 @@ describe('aprobación y proyección pública', () => {
     const assigned = await w.service.assign(DATE, id);
     expect(assigned.publication?.[0]?.pending).toEqual(['sin-enlace-de-spotify']);
     expect(await w.projected()).toEqual([]);
-    await w.service.link('rec_1', spotify(1));
+    await w.service.link('rec_1', VERIFIED);
     expect(await w.projected()).toHaveLength(1);
   });
 
-  it('cambiar el enlace no cambia identidad ni invalida la aprobación', async () => {
+  it('cambiar la identificación no cambia identidad ni invalida la aprobación', async () => {
     const w = world([work(1)]);
     const id = await w.approved(1);
     await w.service.assign(DATE, id);
-    await w.service.link('rec_1', spotify(99));
-    expect((await w.projected())[0]).toMatchObject({
-      spotifyTrackId: spotify(99),
-      workId: 'wrk_1',
-    });
+    const before = await w.projected();
+    await w.service.link('rec_1', { identification: 'accepted', tolerate: ['other-version'] });
+    expect(await w.projected()).toEqual(before);
+    expect((await w.projected())[0]).toMatchObject({ workId: 'wrk_1', recordingId: 'rec_1' });
     expect((await w.service.show(id)).status).toBe('approved');
   });
 
@@ -448,7 +445,7 @@ describe('idempotencia, concurrencia y fallos', () => {
       notes: NOTES,
     });
     await w.service.approve(data.id);
-    await w.service.link('rec_1b', spotify(2));
+    await w.service.link('rec_1b', VERIFIED);
     const results = await Promise.allSettled([
       w.service.assign('2027-02-01', id),
       w.service.assign('2027-09-01', data.id),
@@ -621,7 +618,7 @@ describe('listados que se cruzan con otra asignación (falso «sin adoptar»)', 
       notes: NOTES,
     });
     await w.service.approve(data.id);
-    await w.service.link('rec_1b', spotify(2));
+    await w.service.link('rec_1b', VERIFIED);
     raceAfterDayList(w, () => w.service.assign('2027-09-01', data.id));
     const error = (await w.service.assign(DATE, id).catch((e: unknown) => e)) as EditorialError;
     expect(error.code).toBe('RULE_VIOLATION');
@@ -725,8 +722,8 @@ describe('regresiones de la revisión', () => {
       }
       return items;
     };
-    await w.service.link('rec_1', spotify(99));
-    expect((await w.projected())[0]?.spotifyTrackId).toBe(spotify(99));
+    await w.service.link('rec_1', { identification: 'accepted', tolerate: ['title-mismatch'] });
+    expect((await w.projected())[0]).toMatchObject({ date: DATE, recordingId: 'rec_1' });
   });
 
   it('una fecha pasada que nunca se publicó puede completarse o cambiar', async () => {
@@ -739,7 +736,7 @@ describe('regresiones de la revisión', () => {
     expect((await w.projected())[0]?.title).toBe('Tema 2');
   });
 
-  it.each(['replace', 'move', 'postpone', 'link'] as const)(
+  it.each(['replace', 'move', 'postpone'] as const)(
     'preserva la edición publicada si %s se inició antes del umbral pero confirma después',
     async (operation) => {
       const w = world([work(1), work(2)]);
@@ -758,20 +755,20 @@ describe('regresiones de la revisión', () => {
         replace: () => w.service.assign(date, replacement, { replace: true }),
         move: () => w.service.assign(DATE, original),
         postpone: () => w.service.postpone(date),
-        link: () => w.service.link('rec_1', spotify(99)),
       }[operation]!;
       await expect(execute()).rejects.toEqual(code('ALREADY_VISIBLE'));
       expect(w.store.snapshot()).toEqual(previous);
     },
   );
 
-  it('cambiar el enlace de una edición visible exige override y motivo', async () => {
+  it('cambiar la identificación de una edición visible no altera lo que se ve', async () => {
+    // Ya no hay un ID mostrado que proteger: la proyección solo lleva datos editoriales propios.
     const w = world([work(1)]);
     await w.service.assign('2027-01-01', await w.approved(1));
     w.clock.now = new Date('2027-01-02T12:00:00Z');
-    await expect(w.service.link('rec_1', spotify(99))).rejects.toEqual(code('ALREADY_VISIBLE'));
-    await w.service.link('rec_1', spotify(99), { reason: 'enlace caído' }, { override: true });
-    expect((await w.projected())[0]?.spotifyTrackId).toBe(spotify(99));
+    const shown = await w.projected();
+    await w.service.link('rec_1', { identification: 'accepted', tolerate: ['duration-unknown'] });
+    expect(await w.projected()).toEqual(shown);
   });
 
   it('dos obras con igual título y artista piden revisión', async () => {
