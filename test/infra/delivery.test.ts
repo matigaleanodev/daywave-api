@@ -29,9 +29,12 @@ import {
   roleBoundary,
   roleTrust,
   roleArn,
+  SPOTIFY_PURGE_PARTITIONS,
   SSM_PARAMETERS,
 } from '../../infra/delivery.ts';
 import { FoundationStack } from '../../infra/foundation-stack.ts';
+import { planItem, type Item as PurgeItem } from '../../src/privacy/purge.ts';
+import { legacyItems, NOW } from '../privacy/fixtures.ts';
 
 type Statement = { Action: string[]; Resource: string[]; Condition?: unknown };
 const statements = (document: unknown) => (document as { Statement: Statement[] }).Statement;
@@ -66,7 +69,13 @@ describe('modelo de entrega', () => {
       );
     const expectedRoles = {
       runtime: ['admin', 'editorial', 'generate', 'http', 'playlist', 'scheduler', 'xpost'],
-      distribution: ['editorial-loader', 'meta-secrets', 'social', 'social-operator'],
+      distribution: [
+        'editorial-loader',
+        'meta-secrets',
+        'social',
+        'social-operator',
+        'spotify-purge',
+      ],
       delivery: ['execute', 'prepare', 'secrets'],
       deploy: ['cloudformation'],
     };
@@ -128,6 +137,7 @@ describe('modelo de entrega', () => {
       'meta-secrets': 'secrets',
       'social-operator': 'foundation',
       'editorial-loader': 'editorial-load',
+      'spotify-purge': 'editorial-load',
     };
     const federated = Object.values(template.findResources('AWS::IAM::Role')).filter((role) =>
       JSON.stringify(role.Properties.AssumeRolePolicyDocument).includes(
@@ -183,6 +193,20 @@ describe('modelo de entrega', () => {
       DeletionPolicy: 'Retain',
     });
     expect(JSON.stringify(template.toJSON()).length).toBeLessThan(51_200);
+  });
+
+  it('el workflow de fundación envía la plantilla compactada que mide el límite de CloudFormation', () => {
+    const workflow = readFileSync(
+      fileURLToPath(new URL('../../.github/workflows/foundation.yml', import.meta.url)),
+      'utf8',
+    );
+    // --template-body admite 51200 bytes: la plantilla con sangría de CDK ya no entra.
+    expect(workflow).toContain(
+      'jq -c . cdk.foundation.out/Tracks365Foundation.template.json > foundation-template.json',
+    );
+    expect(workflow).toContain('test "$(wc -c < foundation-template.json)" -le 51200');
+    expect(workflow).toContain('--template-body file://foundation-template.json');
+    expect(workflow).not.toContain('--template-body file://cdk.foundation.out');
   });
 
   it('CloudFormation queda limitado a la boundary autorizada para cada rol', () => {
@@ -372,11 +396,17 @@ describe('modelo de entrega', () => {
     expect(dynamo('generate').flatMap((s) => s.Action)).not.toContain('dynamodb:PutItem');
     // Solo la operación editorial (API protegida y tick) borra, y solo en sus particiones.
     const { admin, editorial, ...rest } = roles;
+    // Además del cargador, solo la limpieza temporal de Spotify borra (reservas legadas `id#…`) y
+    // recorre la tabla; sus permisos se prueban aparte.
+    const { 'spotify-purge': purge, ...unpurged } = roles;
     const others = Object.fromEntries(
-      Object.entries(rest).filter(([name]) => name !== 'editorial-loader'),
+      Object.entries(rest).filter(
+        ([name]) => !['editorial-loader', 'spotify-purge'].includes(name),
+      ),
     );
     expect(JSON.stringify(others)).not.toContain('dynamodb:DeleteItem');
-    expect(JSON.stringify(roles)).not.toContain('dynamodb:Scan');
+    expect(JSON.stringify(unpurged)).not.toContain('dynamodb:Scan');
+    expect(JSON.stringify(purge)).toContain('dynamodb:Scan');
     const deleteKeys = (name: string) =>
       dynamo(name).filter((statement) => statement.Action.includes('dynamodb:DeleteItem'));
     expect(deleteKeys('editorial')[0]?.Condition).toEqual({
@@ -565,8 +595,99 @@ describe('aislamiento de la tabla y cargador editorial', () => {
     expect(roleTrust('editorial-loader')).toEqual(githubTrust('editorial-load'));
   });
 
+  it('el cargador alcanza para tick status|enable|disable y alerts resolve desde editorial-load', () => {
+    const statements = rolePolicies()['editorial-loader'] as unknown as Stmt[];
+    const keys = (action: string) =>
+      statements
+        .filter((s) => s.Action.includes(action))
+        .flatMap((s) => {
+          const condition = s.Condition as Record<string, Record<string, string[]>>;
+          return condition['ForAllValues:StringLike']!['dynamodb:LeadingKeys']!;
+        });
+    // tick.ts lee CONFIG (modelo y tick) y JOB (candado y último tick) y escribe CONFIG; alerts.ts
+    // lee y escribe ALERT. Las escrituras van en TransactWriteItems (Put condicional).
+    expect(keys('dynamodb:GetItem')).toEqual(expect.arrayContaining(['CONFIG', 'JOB', 'ALERT']));
+    expect(keys('dynamodb:PutItem')).toEqual(expect.arrayContaining(['CONFIG', 'ALERT']));
+  });
+
   it('la tabla sintetizada lleva protección contra eliminación y la resource policy', () => {
     // Cubierto en stack.test.ts con la plantilla completa; aquí solo el contrato del documento.
     expect(JSON.stringify(tableResourcePolicy())).toContain('DenyItemWritesOutsideProjectRoles');
+  });
+});
+
+describe('limpieza de datos de Spotify (rol temporal del estreno)', () => {
+  type Stmt = { Action: string[]; Resource: string[]; Condition?: Record<string, unknown> };
+  const table = `arn:aws:dynamodb:us-east-1:650387442642:table/${TABLE_NAME}`;
+  const purge = () => rolePolicies()['spotify-purge'] as unknown as Stmt[];
+  const keysFor = (action: string) =>
+    purge()
+      .filter((s) => s.Action.includes(action))
+      .flatMap((s) => {
+        const like = s.Condition?.['ForAllValues:StringLike'] as Record<string, string[]>;
+        expect(s.Condition?.Null).toEqual({ 'dynamodb:LeadingKeys': 'false' });
+        return like['dynamodb:LeadingKeys']!;
+      });
+
+  it('lo asume solo el entorno editorial-load, bajo la boundary de distribución, y escribe la tabla', () => {
+    expect(roleTrust('spotify-purge')).toEqual(githubTrust('editorial-load'));
+    expect(roleBoundary('spotify-purge')).toBe(
+      'arn:aws:iam::650387442642:policy/tracks365-distribution-ceiling',
+    );
+    expect(TABLE_WRITER_ROLES).toContain('spotify-purge');
+  });
+
+  it('tiene exactamente lo que usa la limpieza: Scan, escrituras por partición y el backup previo', () => {
+    const grants = purge().flatMap((s) => s.Action.map((action) => [action, s.Resource] as const));
+    expect(new Set(grants.map(([action]) => action))).toEqual(
+      new Set([
+        'dynamodb:Scan',
+        'dynamodb:GetItem',
+        'dynamodb:UpdateItem',
+        'dynamodb:PutItem',
+        'dynamodb:DeleteItem',
+        'dynamodb:CreateBackup',
+        'dynamodb:DescribeBackup',
+        's3:GetObject',
+        's3:PutObject',
+      ]),
+    );
+    for (const [action, resources] of grants) {
+      if (action === 'dynamodb:DescribeBackup') expect(resources).toEqual([`${table}/backup/*`]);
+      else if (action.startsWith('dynamodb:')) expect(resources, action).toEqual([table]);
+    }
+    // Ni Query, ni lotes, ni transacciones, ni Parameter Store, ni otros servicios.
+    expect(JSON.stringify(purge())).not.toMatch(
+      /ssm:|sns:|iam:|sts:|lambda:|BatchWriteItem|ConditionCheckItem|Query|PartiQL/,
+    );
+    expect(keysFor('dynamodb:UpdateItem')).toEqual([...SPOTIFY_PURGE_PARTITIONS.update]);
+    expect(keysFor('dynamodb:PutItem')).toEqual([...SPOTIFY_PURGE_PARTITIONS.put]);
+    expect(keysFor('dynamodb:DeleteItem')).toEqual([...SPOTIFY_PURGE_PARTITIONS.delete]);
+    expect(keysFor('dynamodb:GetItem').sort()).toEqual(
+      Object.values(SPOTIFY_PURGE_PARTITIONS).flat().sort(),
+    );
+    // Insumos e informes: solo el archivo de identificaciones y sus propios informes.
+    const s3 = purge().filter((s) => s.Action.some((a) => a.startsWith('s3:')));
+    expect(s3.map((s) => [s.Action, s.Resource])).toEqual([
+      [['s3:GetObject'], [`arn:aws:s3:::${BUCKET}/${LOAD_PREFIX}*/identificaciones.json`]],
+      [['s3:PutObject'], [`arn:aws:s3:::${BUCKET}/${LOAD_PREFIX}*/informes/spotify-purge-*`]],
+    ]);
+  });
+
+  it('cada corrección que planifica la limpieza cae en una partición que el rol puede escribir', () => {
+    const allowedFor = { put: 'put', remove: 'update', delete: 'delete' } as const;
+    const matches = (pk: string, patterns: readonly string[]) =>
+      patterns.some((pattern) =>
+        pattern.endsWith('*') ? pk.startsWith(pattern.slice(0, -1)) : pk === pattern,
+      );
+    let fixes = 0;
+    for (const item of legacyItems as unknown as PurgeItem[]) {
+      const plan = planItem(item, NOW.toISOString());
+      if (plan.kind !== 'fix') continue;
+      fixes += 1;
+      const pk = plan.write.type === 'put' ? plan.write.item.pk : plan.write.key.pk;
+      expect(matches(pk, SPOTIFY_PURGE_PARTITIONS[allowedFor[plan.write.type]]), pk).toBe(true);
+    }
+    expect(fixes).toBeGreaterThanOrEqual(8);
   });
 });

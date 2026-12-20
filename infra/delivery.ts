@@ -110,7 +110,7 @@ const parameterArn = (name: string) => `arn:aws:ssm:${REGION}:${ACCOUNT}:paramet
  */
 const BOUNDARY_ROLES = {
   runtime: ['http', 'generate', 'playlist', 'scheduler', 'xpost', 'admin', 'editorial'],
-  distribution: ['social', 'meta-secrets', 'social-operator', 'editorial-loader'],
+  distribution: ['social', 'meta-secrets', 'social-operator', 'editorial-loader', 'spotify-purge'],
   delivery: ['prepare', 'execute', 'secrets'],
   deploy: ['cloudformation'],
 } as const;
@@ -276,6 +276,18 @@ export const CATALOG_READ_PARTITIONS = ['WORK', 'CATART', 'XREF'] as const;
 export const PLAYLIST_WRITE_PARTITIONS = ['PLAYLIST', 'PLAYLIST#*', 'PLAYLIST_LOCK'] as const;
 
 export const EXTRA_READ_PARTITIONS = ['EXTRA'] as const;
+
+/**
+ * Limpieza de datos de Spotify guardados con la política anterior (`scripts/spotify-purge.ts`,
+ * src/privacy/purge.ts): qué escritura hace en cada partición. Quita atributos de primer nivel de
+ * las proyecciones y del estado de la playlist (UpdateItem), reescribe enlaces, órdenes e historial
+ * con su forma propia (PutItem) y borra las reservas legadas con clave `id#…` (DeleteItem).
+ */
+export const SPOTIFY_PURGE_PARTITIONS = {
+  update: ['TRACK', 'EXTRA', 'PLAYLIST', 'PLAYLIST#*'],
+  put: ['LINK', 'REQ', 'EVENT#*'],
+  delete: ['CLAIM', 'ARTIST'],
+} as const;
 
 /**
  * Distribución (sesión 10): un registro `DIST` por edición y canal. La Lambda social lee las
@@ -465,6 +477,30 @@ export function rolePolicies(): Record<RoleName, Json[]> {
       allow(['dynamodb:CreateBackup'], [tableArn]),
       allow(['dynamodb:DescribeBackup'], [`${tableArn}/backup/*`]),
       allow(['s3:GetObject', 's3:PutObject'], [`arn:aws:s3:::${BUCKET}/${LOAD_PREFIX}*`]),
+    ],
+    // Limpieza de datos de Spotify (cero persistencia), solo por `editorial-load` con revisores.
+    // Rol temporal del estreno: se retira con un cambio de fundación posterior (DEPLOYMENT.md).
+    // Scan recorre toda la tabla (ensayo y verificación); cada escritura es condicional y por
+    // partición; GetItem relee tras un conflicto. Sin Parameter Store: solo el archivo de
+    // identificaciones y los informes en el prefijo privado de la carga.
+    'spotify-purge': [
+      allow(['dynamodb:Scan'], [tableArn]),
+      allow(
+        ['dynamodb:GetItem'],
+        [tableArn],
+        leadingKeysLike([
+          ...SPOTIFY_PURGE_PARTITIONS.update,
+          ...SPOTIFY_PURGE_PARTITIONS.put,
+          ...SPOTIFY_PURGE_PARTITIONS.delete,
+        ]),
+      ),
+      allow(['dynamodb:UpdateItem'], [tableArn], leadingKeysLike(SPOTIFY_PURGE_PARTITIONS.update)),
+      allow(['dynamodb:PutItem'], [tableArn], leadingKeysLike(SPOTIFY_PURGE_PARTITIONS.put)),
+      allow(['dynamodb:DeleteItem'], [tableArn], leadingKeysLike(SPOTIFY_PURGE_PARTITIONS.delete)),
+      allow(['dynamodb:CreateBackup'], [tableArn]),
+      allow(['dynamodb:DescribeBackup'], [`${tableArn}/backup/*`]),
+      allow(['s3:GetObject'], [`arn:aws:s3:::${BUCKET}/${LOAD_PREFIX}*/identificaciones.json`]),
+      allow(['s3:PutObject'], [`arn:aws:s3:::${BUCKET}/${LOAD_PREFIX}*/informes/spotify-purge-*`]),
     ],
     'meta-secrets': [
       allow(
@@ -697,6 +733,7 @@ export const roleTrust = (name: RoleName): Json => {
     case 'social-operator':
       return githubTrust(ENVIRONMENTS.foundation);
     case 'editorial-loader':
+    case 'spotify-purge':
       return githubTrust(ENVIRONMENTS.editorialLoad);
   }
 };
@@ -881,6 +918,8 @@ export const TABLE_WRITER_ROLES = [
   'xpost',
   'social',
   'social-operator',
+  // Temporal: limpieza de datos de Spotify del estreno (ver SPOTIFY_PURGE_PARTITIONS).
+  'spotify-purge',
 ] as const satisfies readonly RoleName[];
 
 export function tableResourcePolicy(): Json {

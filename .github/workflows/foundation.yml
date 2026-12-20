@@ -74,7 +74,10 @@ jobs:
         run: |
           npm test -- test/infra/delivery.test.ts
           npm run synth:foundation
-          test "$(wc -c < cdk.foundation.out/Tracks365Foundation.template.json)" -le 51200
+          # CloudFormation admite hasta 51200 bytes en --template-body: se envía la plantilla
+          # compactada (mismo contenido; el apply la compara en forma canónica).
+          jq -c . cdk.foundation.out/Tracks365Foundation.template.json > foundation-template.json
+          test "$(wc -c < foundation-template.json)" -le 51200
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: arn:aws:iam::650387442642:role/tracks365-foundation
@@ -103,7 +106,7 @@ jobs:
           if [[ "$STAGE" == plan ]]; then
             change_set="${STACK}-${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
             aws cloudformation create-change-set --stack-name "$STACK" --change-set-name "$change_set" \
-              --change-set-type "$kind" --template-body file://cdk.foundation.out/Tracks365Foundation.template.json \
+              --change-set-type "$kind" --template-body file://foundation-template.json \
               --role-arn "arn:aws:iam::$ACCOUNT:role/tracks365-foundation-cloudformation" \
               --capabilities CAPABILITY_NAMED_IAM > created.json
             changeset_arn=$(jq -er '.Id' created.json)
