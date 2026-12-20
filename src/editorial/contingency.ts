@@ -411,7 +411,9 @@ export function createContingency({
         return replaced(base, 2, current, id, causes, dayVersion, discarded, position);
       }
     }
-    const bankExhausted = discarded.some((d) => d.step === 2);
+    // El banco no dio ninguna sustituta usable (por reproducción, reglas editoriales o vacío):
+    // alerta crítica aunque el catálogo aprobado todavía ofrezca una.
+    const bankExhausted = true;
 
     // Paso 3: solo entradas ya aprobadas, comprobadas bajo demanda con las mismas reglas.
     let checks = 0;
@@ -521,7 +523,7 @@ export function createContingency({
         key: `bank-exhausted#${date}`,
         level: 'critical',
         date,
-        summary: `${date}: ningún respaldo del banco está disponible para reemplazar la edición`,
+        summary: `${date}: el banco no tiene ningún respaldo usable para reemplazar la edición`,
         detail: {
           unavailable: discarded.filter((d) => d.verdict === 'unavailable').length,
           ambiguous: discarded.filter((d) => d.verdict === 'ambiguous').length,

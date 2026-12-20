@@ -272,6 +272,7 @@ describe('pasos de revalidación y contingencia', () => {
       new Set([
         'pinned-compromised',
         'contingency-applied',
+        'bank-exhausted',
         'x-post-changed',
         'schedule-gap',
         'nothing-publishable',
