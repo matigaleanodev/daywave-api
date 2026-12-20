@@ -9,6 +9,7 @@ import { syncPlaylists } from '../src/playlist/sync.ts';
 import type { SpotifyPlaylistClient } from '../src/spotify/playlist-client.ts';
 import { InMemoryTrackRepository } from '../src/tracks/in-memory-repository.ts';
 import { edition, SPOTIFY_TRACE, trackId as spotifyId } from '../test/playlist/support.ts';
+import { allowLegacySpotifyData } from './support/aws.ts';
 import { useTables } from './support/fixtures.ts';
 
 /** Ordinarias con grabación propia `r<n>`; el resolvedor simulado nunca llama a Spotify. */
@@ -166,6 +167,8 @@ describe('playlist con extraordinarias sobre DynamoDB Local', () => {
 
   it('lee las extraordinarias guardadas en EXTRA con el lector del dominio y las agrega', async () => {
     const { client, tableName } = await newTable();
+    // Siembra registros legados a propósito: el control de cero persistencia no revisa esta tabla.
+    allowLegacySpotifyData(tableName);
     const stored = (id: string, editionDate: string, publishAt: string, n: number) => ({
       pk: 'EXTRA',
       date: `${editionDate}#${id}`,
