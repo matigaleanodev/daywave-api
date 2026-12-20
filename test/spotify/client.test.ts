@@ -3,8 +3,8 @@ import { createSpotifyClient, parseSpotifyTrack } from '../../src/spotify/client
 import { SpotifyMetadataError, SpotifyTrackNotFoundError } from '../../src/spotify/errors.ts';
 import type { HttpPolicy } from '../../src/shared/resilient-fetch.ts';
 
-const TRACK_ID = '4uLU6hMCjMI75M1A2tKUQC';
-const ARTIST_ID = '6ZLTlhejhndI4Rh53vYhrY';
+const TRACK_ID = 'SyntheticTrackId000001';
+const ARTIST_ID = 'SyntheticArtist0000001';
 
 const rawTrack = (overrides: Record<string, unknown> = {}) => ({
   id: TRACK_ID,
