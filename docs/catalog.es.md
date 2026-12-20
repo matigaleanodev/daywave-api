@@ -28,7 +28,7 @@ Las escuchas de ListenBrainz son por grabación. La cifra del título suma las g
 
 ## Enlaces de Spotify
 
-Van aparte del catálogo (`src/links`): solo ID, URL y veredicto (`verified`, `review`, `not-found`, `error`). Se busca por ISRC y después por título y artista; otra versión, otra duración o una pista no reproducible quedan a revisar.
+Van aparte del catálogo (`src/links`) y se resuelven bajo demanda (cero persistencia de Spotify). El archivo local `spotify-links.json` guarda solo el resultado propio de cada grabación: veredicto (`verified`, `review`, `not-found`, `error`), método, motivos y fecha, nunca IDs ni URL de pistas; un archivo anterior se lee ignorándolos y, si se reescribe, sale sin ellos. Se busca por ISRC y después por título y artista; otra versión, otra duración o una pista no reproducible quedan a revisar. El `link` editorial registra la identificación (`verified`, o `accepted` con motivos tolerados).
 
 ## Uso
 

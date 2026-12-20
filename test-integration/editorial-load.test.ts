@@ -17,10 +17,10 @@ import {
   catalogSnapshot,
   editorial,
   NOTES,
-  spotify,
   work,
 } from '../test/support/editorial.ts';
 import { snapshotTable } from './support/aws.ts';
+import { expectNoSpotify } from '../test/support/spotify-free.ts';
 import { track, useTables } from './support/fixtures.ts';
 
 const newTable = useTables();
@@ -62,8 +62,6 @@ function fixture() {
       {
         recordingId: `rec_${n}`,
         verdict: 'verified' as const,
-        trackId: spotify(n),
-        url: `https://open.spotify.com/track/${spotify(n)}`,
         reasons: [],
         checkedAt: '2026-12-01T00:00:00.000Z',
       },
@@ -117,6 +115,8 @@ describe('carga inicial sobre DynamoDB Local', () => {
     expect(again.dates.every((d) => d.replayed)).toBe(true);
 
     const loaded = await snapshotTable(t.client, t.tableName);
+    // Cero persistencia: la carga registra la identificación propia, sin datos de Spotify.
+    expectNoSpotify(loaded);
     const dryRollback = await rollbackSchedule(t.target, input(), {
       write: false,
       reason: 'ensayo',

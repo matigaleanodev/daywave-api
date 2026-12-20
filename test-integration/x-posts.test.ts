@@ -20,8 +20,6 @@ const repository = {
     album: 'Album',
     releaseYear: 1995,
     date,
-    spotifyTrackId: '4uLU6hMCjMI75M1A2tKUQC',
-    spotifyUrl: 'https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC',
     selectionCriterion: 'manual',
     createdAt: '2026-12-01T00:00:00Z',
     description: DESCRIPTION,

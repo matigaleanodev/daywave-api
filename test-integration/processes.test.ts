@@ -76,11 +76,11 @@ describe('concurrencia entre procesos node reales', () => {
       expect([...results].sort()).toEqual(['already-exists', 'created']);
       const winner = results[0] === 'created' ? a : b;
       const stored = await new DynamoTrackRepository(client, tableName).getByDate(date);
-      expect(stored?.spotifyTrackId).toBe(winner.spotifyTrackId);
+      expect(stored?.title).toBe(winner.title);
     }
     const items = await snapshotTable(client, tableName);
     expect(items.filter((item) => item.pk === 'TRACK')).toHaveLength(3);
-    expect(items.filter((item) => item.pk === 'CLAIM')).toHaveLength(6);
+    expect(items.filter((item) => item.pk === 'CLAIM')).toHaveLength(3);
     expect(items.filter((item) => item.pk === 'ARTIST')).toHaveLength(3);
   });
 
@@ -92,6 +92,6 @@ describe('concurrencia entre procesos node reales', () => {
     expect([...results].sort()).toEqual(['artist-cooldown', 'created']);
     const items = await snapshotTable(client, tableName);
     expect(items.filter((item) => item.pk === 'TRACK')).toHaveLength(1);
-    expect(items.filter((item) => item.pk === 'CLAIM')).toHaveLength(2);
+    expect(items.filter((item) => item.pk === 'CLAIM')).toHaveLength(1);
   });
 });
