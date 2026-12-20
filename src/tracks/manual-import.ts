@@ -50,9 +50,9 @@ function recordDate(raw: unknown): string | null {
 }
 
 /**
- * Importa varias canciones. Todo se valida antes de escribir: un registro inválido, una fecha o
- * un ID de Spotify repetidos en el archivo, o un ID ya usado en otra fecha guardada abortan el
- * lote completo sin escribir nada. Las fechas que ya tienen canción se informan y no se
+ * Importa varias canciones. Todo se valida antes de escribir: un registro inválido (incluido uno
+ * con campos de Spotify), una fecha repetida en el archivo, o una grabación (título + artista) ya
+ * usada en el archivo o en otra fecha guardada abortan el lote completo sin escribir nada. Las fechas que ya tienen canción se informan y no se
  * sobrescriben, así que repetir la importación es seguro.
  */
 export async function importTracks({ raw, now, repository }: ImportOptions): Promise<ImportReport> {
@@ -107,10 +107,6 @@ export async function importTracks({ raw, now, repository }: ImportOptions): Pro
     (track) => track.date,
     (date) => `date ${date} appears more than once in the file`,
   );
-  flagDuplicates(
-    (track) => track.spotifyTrackId,
-    (id) => `spotifyTrackId ${id} appears more than once in the file`,
-  );
 
   const abort = (): ImportReport => ({
     ok: false,
@@ -125,18 +121,11 @@ export async function importTracks({ raw, now, repository }: ImportOptions): Pro
   // Contra el catálogo guardado (si hay repositorio): una canción no puede repetirse en otra fecha.
   // Sin repositorio (dry-run) se aplican igual las reglas internas del archivo.
   const stored = repository ? await readAllTracks(repository) : [];
-  const dateById = new Map(stored.map((track) => [track.spotifyTrackId, track.date]));
   const storedDates = new Set(stored.map((track) => track.date));
   for (const [index, track] of tracks) {
     const record = records[index]!;
     if (storedDates.has(track.date)) {
       record.status = 'already-exists';
-      continue;
-    }
-    const usedOn = dateById.get(track.spotifyTrackId);
-    if (usedOn !== undefined) {
-      record.status = 'conflict';
-      record.errors.push(`spotifyTrackId ${track.spotifyTrackId} is already used on ${usedOn}`);
     }
   }
   // Mismas reglas que la selección (grabación repetida, artista a menos de 60 días), contra lo
@@ -152,7 +141,6 @@ export async function importTracks({ raw, now, repository }: ImportOptions): Pro
       record.errors.push(conflictMessage(violation));
     } else {
       const next = buildHistory([track]);
-      next.trackIds.forEach((id) => history.trackIds.add(id));
       next.recordings.forEach((key) => history.recordings.add(key));
       history.artists.push(...next.artists);
     }

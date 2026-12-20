@@ -19,7 +19,6 @@ export interface ManualLoadOptions {
 
 export const conflictMessage = (conflict: TrackConflict): string =>
   ({
-    'duplicate-track': 'this Spotify track is already used on another date',
     'duplicate-recording': 'this recording (title + artist) is already used on another date',
     'artist-cooldown': 'this artist appears within the minimum interval of another date',
   })[conflict];

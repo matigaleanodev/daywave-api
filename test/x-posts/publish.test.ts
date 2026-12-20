@@ -2,7 +2,12 @@ import { lastEligibleDate } from '../../src/playlist/eligibility.ts';
 import { getLocalDate } from '../../src/shared/dates.ts';
 import { isPublishedDate } from '../../src/tracks/publication.ts';
 import { describe, expect, it, vi } from 'vitest';
-import { publishXEdition, type XPostRecord, type XPostStore } from '../../src/x-posts/publish.ts';
+import {
+  previewXEdition,
+  publishXEdition,
+  type XPostRecord,
+  type XPostStore,
+} from '../../src/x-posts/publish.ts';
 import { DESCRIPTION } from '../support/music.ts';
 import { XRequestError } from '../../src/x-posts/x-client.ts';
 
@@ -20,8 +25,6 @@ function dependencies() {
         artist: 'Artist',
         album: 'Album',
         releaseYear: 1995,
-        spotifyTrackId: '4uLU6hMCjMI75M1A2tKUQC',
-        spotifyUrl: 'https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC',
         selectionCriterion: 'manual',
         createdAt: '2026-12-01T00:00:00Z',
         description: DESCRIPTION,
@@ -87,5 +90,18 @@ describe('publishXEdition', () => {
     await publishXEdition(deps, '2027-01-03');
     expect(deps.repository.getByDate).not.toHaveBeenCalled();
     expect(deps.store.reserve).not.toHaveBeenCalled();
+  });
+});
+
+describe('X sin datos de Spotify (cero persistencia)', () => {
+  it('una edición sin datos de Spotify es publicable y el texto solo lleva el enlace propio', async () => {
+    const deps = dependencies();
+    const preview = await previewXEdition(deps, date);
+    expect(preview.ok).toBe(true);
+    const text = preview.ok ? preview.text : '';
+    expect(text).toContain(`https://daywave.matiasgaleano.dev/tracks/${date}`);
+    expect(text).not.toMatch(/spotify/i);
+    await publishXEdition(deps, date);
+    expect(JSON.stringify(deps.client.publish.mock.calls)).not.toMatch(/spotify/i);
   });
 });

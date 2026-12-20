@@ -1,9 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import { findIncompleteFields } from '../tracks/completeness.ts';
 import type { DailyTrack } from '../tracks/types.ts';
+import { SPOTIFY_POLICY_EN, spotifyFieldsIn } from '../editorial/identification.ts';
 
 const MAX_REPORTED_ISSUES = 10;
-const OPTIONAL_TEXT = ['coverUrl', 'description', 'spotifyArtistId'] as const;
+const OPTIONAL_TEXT = ['description'] as const;
 
 /** El archivo de catálogo local no sirve. El mensaje enumera problemas, nunca el contenido. */
 export class CatalogFileError extends Error {
@@ -18,7 +19,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 /**
  * Valida un catálogo local (`DailyTrack[]`): cada canción completa (mismos requisitos que una
- * canción preparada) y una sola por fecha. Descarta campos desconocidos.
+ * canción preparada) y una sola por fecha. Descarta campos desconocidos y rechaza los de Spotify
+ * (política de cero persistencia).
  */
 export function parseCatalog(raw: unknown): DailyTrack[] {
   if (!Array.isArray(raw)) throw new CatalogFileError('Catalog must be a JSON array of tracks');
@@ -31,14 +33,17 @@ export function parseCatalog(raw: unknown): DailyTrack[] {
       issues.push(`[${index}]: must be an object`);
       return;
     }
+    const spotify = spotifyFieldsIn(item);
+    if (spotify.length > 0) {
+      issues.push(`[${index}]: ${spotify.join(', ')} ${SPOTIFY_POLICY_EN}`);
+      return;
+    }
     const track = {
       date: item.date,
       title: item.title,
       artist: item.artist,
       album: item.album,
       releaseYear: item.releaseYear,
-      spotifyTrackId: item.spotifyTrackId,
-      spotifyUrl: item.spotifyUrl,
       selectionCriterion: item.selectionCriterion,
       createdAt: item.createdAt,
     } as unknown as DailyTrack;

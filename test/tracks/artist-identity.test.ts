@@ -11,8 +11,6 @@ import { fakeDynamo } from '../support/fake-dynamo.ts';
 import { DESCRIPTION, preparedTrack } from '../support/music.ts';
 
 const NOW = new Date('2026-11-21T13:00:00Z');
-const ARTIST_A = 'A'.repeat(22);
-const ARTIST_B = 'B'.repeat(22);
 
 type Pair = [DailyTrack, DailyTrack];
 const pair = (
@@ -61,11 +59,8 @@ async function importOutcome(tracks: Pair, repository?: TrackRepository): Promis
 }
 
 describe.each(Object.entries(paths))('identidad de artista: %s', (_, run) => {
-  it('"!!!" y "***" son artistas distintos (títulos, IDs de pista y de artista distintos)', async () => {
+  it('"!!!" y "***" son artistas distintos (títulos y nombres distintos)', async () => {
     expect(await run(pair('!!!', '***'))).toBe('created');
-    expect(
-      await run(pair('!!!', '***', [{ spotifyArtistId: ARTIST_A }, { spotifyArtistId: ARTIST_B }])),
-    ).toBe('created');
   });
 
   it('"!!!" dos veces en fechas consecutivas es el mismo artista', async () => {
@@ -75,11 +70,21 @@ describe.each(Object.entries(paths))('identidad de artista: %s', (_, run) => {
   it('"The Beatles" y "Beatles" siguen siendo el mismo artista', async () => {
     expect(await run(pair('The Beatles', 'Beatles'))).toBe('artist-cooldown');
   });
+});
 
-  it('el mismo ID de artista de Spotify bloquea aunque los nombres de símbolos difieran', async () => {
+describe('claves de control sin datos de Spotify', () => {
+  it('dynamo solo escribe claves propias (nombre normalizado y grabación)', async () => {
+    const { repository, items } = fakeDynamo();
+    const [first, second] = pair('Radiohead', 'Björk');
+    await repository.create(first);
+    await repository.create(second);
+    const keys = [...items.values()].map((item) => `${String(item.pk)}|${String(item.date)}`);
     expect(
-      await run(pair('!!!', '***', [{ spotifyArtistId: ARTIST_A }, { spotifyArtistId: ARTIST_A }])),
-    ).toBe('artist-cooldown');
+      keys
+        .filter((key) => /^(CLAIM|ARTIST)\|/.test(key))
+        .every((key) => /\|(rec|name|namehash)#/.test(key)),
+    ).toBe(true);
+    expect(keys.some((key) => key.includes('|id#'))).toBe(false);
   });
 });
 

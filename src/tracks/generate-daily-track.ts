@@ -69,22 +69,18 @@ async function selectAndStore(
   const selection = await selector.select(date, options);
   const metadata = await spotify.getTrack(selection.spotifyTrackId, options);
 
+  // Spotify se usa solo en memoria para validar la elegida: se guardan únicamente título,
+  // artista, álbum, año y notas. Ni IDs, ni URL, ni portada (política de cero persistencia).
   const track: DailyTrack = {
     date,
     title: metadata.title,
     artist: metadata.artist,
     album: metadata.album,
     releaseYear: metadata.releaseYear,
-    spotifyTrackId: metadata.id,
-    spotifyUrl: metadata.url,
     selectionCriterion: selection.selectionCriterion,
     description: selection.description,
-    spotifyArtistId: metadata.artistId,
     createdAt: now().toISOString(),
   };
-  if (metadata.coverUrl !== undefined) {
-    track.coverUrl = metadata.coverUrl;
-  }
 
   // Nunca se escribe una canción incompleta: la fecha queda libre para un reintento.
   const incomplete = findIncompleteFields(track);

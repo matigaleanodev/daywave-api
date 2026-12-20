@@ -4,6 +4,7 @@ import { dueEditions, editionPermalink } from '../../src/social/edition.ts';
 import type { DailyTrack } from '../../src/tracks/types.ts';
 import { preparedTrack } from '../support/music.ts';
 import { NOTE_EN } from '../support/social.ts';
+import { expectNoSpotify, fakeSpotifyId, fakeSpotifyUrl } from '../support/spotify-free.ts';
 
 const EXTRA_ID = 'ext_AAAAAAAAAAAA';
 
@@ -149,5 +150,26 @@ describe('dueEditions', () => {
     const due = await dueEditions(src, new Date('2027-01-02T12:30:00Z'));
     expect(due.map((d) => d.key)).toEqual(['2027-01-02', `2027-01-03#${EXTRA_ID}`]);
     expect(src.repository.getByDate.mock.calls.map(([d]) => d)).toEqual(['2027-01-02']);
+  });
+});
+
+describe('ediciones sin datos de Spotify (cero persistencia)', () => {
+  it('una edición sin datos de Spotify es publicable y solo enlaza a la web propia', async () => {
+    const src = sources([day('2027-01-02')]);
+    const [due] = await dueEditions(src, new Date('2027-01-02T13:00:00Z'));
+    expect(due?.ok).toBe(true);
+    expectNoSpotify(due);
+  });
+
+  it('una fila legada con campos de Spotify no los pasa a la edición', async () => {
+    const legacy = {
+      ...day('2027-01-02'),
+      spotifyTrackId: fakeSpotifyId(4),
+      spotifyUrl: fakeSpotifyUrl(4),
+      coverUrl: 'https://i.scdn.co/image/synthetic',
+    } as DailyTrack;
+    const [due] = await dueEditions(sources([legacy]), new Date('2027-01-02T13:00:00Z'));
+    expect(due?.ok).toBe(true);
+    expectNoSpotify(due, fakeSpotifyId(4));
   });
 });

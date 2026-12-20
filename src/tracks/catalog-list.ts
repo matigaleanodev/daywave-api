@@ -16,7 +16,6 @@ export interface CatalogEntry {
   status: CatalogEntryStatus;
   title: string;
   artist: string;
-  spotifyTrackId: string;
   description: string | undefined;
   /** Campos faltantes o inválidos (vacío salvo en `incomplete`). */
   missingFields: string[];
@@ -52,7 +51,6 @@ export async function listCatalog(
       status,
       title: text(track.title),
       artist: text(track.artist),
-      spotifyTrackId: text(track.spotifyTrackId),
       description: typeof track.description === 'string' ? track.description : undefined,
       missingFields,
     };

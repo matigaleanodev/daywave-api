@@ -14,7 +14,7 @@ export interface TrackPage {
 }
 
 /** Regla editorial violada al escribir: la fecha no se ocupa y la canción debe reemplazarse. */
-export type TrackConflict = 'duplicate-track' | 'duplicate-recording' | 'artist-cooldown';
+export type TrackConflict = 'duplicate-recording' | 'artist-cooldown';
 
 export type CreateTrackResult = 'created' | 'already-exists' | TrackConflict;
 
@@ -23,7 +23,7 @@ export interface TrackRepository {
   list(options: ListTracksOptions): Promise<TrackPage>;
   /**
    * Escritura condicional y atómica: nunca sobrescribe una fecha ya existente y nunca guarda la
-   * misma grabación (ID de Spotify o título + artista) en dos fechas ni el mismo artista a menos
+   * misma grabación (título + artista normalizados) en dos fechas ni el mismo artista a menos
    * de 60 días de otra fecha. Es la última garantía: la selección editorial valida antes, pero una
    * ejecución concurrente puede haber ocupado el lugar entre la lectura y la escritura.
    */

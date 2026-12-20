@@ -37,15 +37,12 @@ function fake(
     artist: 'Band',
     album: 'Album',
     releaseYear: 1990,
-    spotifyTrackId: 'abc123',
-    spotifyUrl: 'https://open.spotify.com/track/abc123',
     selectionCriterion: 'manual',
     description: OLD,
     createdAt: '2026-11-21T13:00:00.000Z',
-    spotifyArtistId: 'art1',
   };
   items.set('TRACK|2027-03-01', track);
-  items.set('CLAIM|id#abc123', { pk: 'CLAIM', date: 'id#abc123', trackDate: '2027-03-01' });
+  items.set('CLAIM|rec#abc123', { pk: 'CLAIM', date: 'rec#abc123', trackDate: '2027-03-01' });
   items.set('ARTIST|name#band', {
     pk: 'ARTIST',
     date: 'name#band',
@@ -74,6 +71,8 @@ function fake(
           throw new ConditionalCheckFailedException({ message: 'condition', $metadata: {} });
         }
         expect(command.input.UpdateExpression).toBe('SET #description = :new');
+        // Identifica la canción por datos propios: nada de Spotify en la condición.
+        expect(JSON.stringify(command.input)).not.toMatch(/spotify/i);
         const field = command.input.ExpressionAttributeNames?.['#description'];
         if (current && field) current[field] = command.input.ExpressionAttributeValues?.[':new'];
         return {};

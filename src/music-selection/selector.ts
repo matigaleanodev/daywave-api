@@ -38,7 +38,6 @@ export type SelectionEvaluationEvent =
       type: 'accepted';
       criterion: EditorialCriterion;
       proposal: SongProposal;
-      spotifyTrackId: string;
     };
 
 export interface EditorialSelectorOptions {
@@ -139,12 +138,8 @@ export function createEditorialSelector({
         const violation = findViolation(match.track, date, history, artistCooldownDays);
         if (violation !== null) return discard(violation);
 
-        onEvaluation?.({
-          type: 'accepted',
-          criterion,
-          proposal,
-          spotifyTrackId: match.track.id,
-        });
+        // El ID de Spotify solo vive en memoria para que el generador lea los metadatos.
+        onEvaluation?.({ type: 'accepted', criterion, proposal });
         return {
           spotifyTrackId: match.track.id,
           selectionCriterion: criterion,

@@ -15,7 +15,7 @@ import { candidateOf, preview, scripted, song, world } from '../support/http-fak
 const ALLOWED_HOSTS = ['api.openai.com', 'api.spotify.com', 'accounts.spotify.com'];
 
 describe('preview de selección con HTTP simulado', () => {
-  it('una canción válida completa el recorrido y se informa con sus metadatos de Spotify', async () => {
+  it('una canción válida completa el recorrido y se informa sin IDs ni URL de Spotify', async () => {
     const a = song(1, { album: 'Álbum Uno', releaseYear: 1991 });
     const run = await preview(
       world(
@@ -35,10 +35,10 @@ describe('preview de selección con HTTP simulado', () => {
       artist: a.artist,
       album: 'Álbum Uno',
       releaseYear: 1991,
-      spotifyTrackId: simId('sim', 1),
-      spotifyUrl: `https://open.spotify.com/track/${simId('sim', 1)}`,
       traits: ['mood-calm', 'rhythm-slow'],
     });
+    expect(JSON.stringify(run)).not.toContain(simId('sim', 1));
+    expect(JSON.stringify(run)).not.toContain('open.spotify.com');
     expect(sample?.selected?.description).toContain('Se destaca por');
     expect(sample?.rejections).toEqual([]);
     expect(exitCodeFor(run)).toBe(0);
@@ -94,14 +94,14 @@ describe('preview de selección con HTTP simulado', () => {
     const a = song(1);
     const b = song(2);
     const catalog = [
-      // Mismo ID de Spotify que `a`, otro artista: duplicado por ID.
-      preparedTrack('2026-06-01', 1, { spotifyTrackId: simId('sim', 1), artist: 'Otro Artista' }),
+      // Misma grabación que `a` (título y artista), fuera del intervalo del artista.
+      preparedTrack('2026-06-01', 1, { title: a.title, artist: a.artist }),
     ];
     const run = await preview(
       world([a, b], scripted([{ candidates: [candidateOf(a), candidateOf(b)] }])),
       { catalog },
     );
-    expect(run.samples[0]?.rejections.map((r) => r.reason)).toEqual(['duplicate-track']);
+    expect(run.samples[0]?.rejections.map((r) => r.reason)).toEqual(['duplicate-recording']);
     expect(run.samples[0]?.selected?.title).toBe(b.title);
   });
 

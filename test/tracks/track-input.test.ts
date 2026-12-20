@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseTrackInput } from '../../src/tracks/track-input.ts';
 import { DESCRIPTION } from '../support/music.ts';
+import { expectNoSpotify, fakeSpotifyId, fakeSpotifyUrl } from '../support/spotify-free.ts';
 
 const NOW = new Date('2026-11-21T13:00:00Z');
 
@@ -10,39 +11,38 @@ const valid = () => ({
   artist: 'Artist',
   album: 'Album',
   releaseYear: 1991,
-  spotifyTrackId: '4uLU6hMCjMI75M1A2tKUQC',
-  spotifyUrl: 'https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC',
   selectionCriterion: 'manual',
   description: DESCRIPTION,
 });
 
 describe('parseTrackInput', () => {
-  it('arma la entidad sin portada ni artista y fija createdAt', () => {
+  it('arma la entidad solo con datos propios y fija createdAt', () => {
     const result = parseTrackInput(valid(), NOW);
     expect(result).toEqual({
       ok: true,
       track: { ...valid(), createdAt: '2026-11-21T13:00:00.000Z' },
     });
-    expect(result.ok && result.track).not.toHaveProperty('coverUrl');
-    expect(result.ok && result.track).not.toHaveProperty('spotifyArtistId');
+    expectNoSpotify(result);
   });
 
-  it('acepta campos opcionales y recorta espacios', () => {
+  it('recorta espacios', () => {
     const result = parseTrackInput(
-      {
-        ...valid(),
-        title: '  Song  ',
-        coverUrl: 'https://i.scdn.co/image/x',
-        description: `  ${DESCRIPTION}  `,
-        spotifyArtistId: 'artist00000000000000AA',
-      },
+      { ...valid(), title: '  Song  ', description: `  ${DESCRIPTION}  ` },
       NOW,
     );
-    expect(result.ok && result.track).toMatchObject({
-      title: 'Song',
-      coverUrl: 'https://i.scdn.co/image/x',
-      description: DESCRIPTION,
-      spotifyArtistId: 'artist00000000000000AA',
+    expect(result.ok && result.track).toMatchObject({ title: 'Song', description: DESCRIPTION });
+  });
+
+  it.each([
+    ['spotifyTrackId', fakeSpotifyId(1)],
+    ['spotifyUrl', fakeSpotifyUrl(1)],
+    ['spotifyArtistId', fakeSpotifyId(2)],
+    ['coverUrl', 'https://i.scdn.co/image/synthetic'],
+  ])('rechaza %s citando la política de cero persistencia', (field, value) => {
+    const result = parseTrackInput({ ...valid(), [field]: value }, NOW);
+    expect(result).toEqual({
+      ok: false,
+      errors: [expect.stringMatching(new RegExp(`^${field}: .*zero Spotify persistence policy`))],
     });
   });
 
@@ -73,12 +73,6 @@ describe('parseTrackInput', () => {
     ['año no entero', { ...valid(), releaseYear: 1991.5 }, /^releaseYear/],
     ['año como texto', { ...valid(), releaseYear: '1991' }, /^releaseYear/],
     ['año demasiado futuro', { ...valid(), releaseYear: 2028 }, /^releaseYear/],
-    ['id de Spotify inválido', { ...valid(), spotifyTrackId: 'abc' }, /^spotifyTrackId/],
-    [
-      'url que no corresponde al id',
-      { ...valid(), spotifyUrl: 'https://open.spotify.com/track/x' },
-      /^spotifyUrl/,
-    ],
     ['sin descripción', { ...valid(), description: undefined }, /^description/],
     ['descripción corta', { ...valid(), description: 'Muy corta.' }, /^description/],
     [
@@ -91,8 +85,6 @@ describe('parseTrackInput', () => {
       { ...valid(), description: `${DESCRIPTION} https://x.example` },
       /^description/,
     ],
-    ['artista con ID inválido', { ...valid(), spotifyArtistId: 'corto' }, /^spotifyArtistId/],
-    ['portada no https', { ...valid(), coverUrl: 'http://x.example/a.jpg' }, /^coverUrl/],
     ['campo desconocido', { ...valid(), mood: 'x' }, 'mood: unknown field'],
   ])('rechaza: %s', (_name, input, expected) => {
     const result = parseTrackInput(input, NOW);

@@ -107,7 +107,7 @@ describe('createEditorialSelector', () => {
     expect((await selector.select(DATE)).spotifyTrackId).toBe(spotifyId(2));
   });
 
-  it('no repite artista dentro de 60 días (por ID)', async () => {
+  it('no repite artista dentro de 60 días (por nombre normalizado)', async () => {
     const { selector } = setup(
       [[proposal('Second', 'Band X'), proposal('Other', 'Band Y')]],
       [
@@ -118,8 +118,6 @@ describe('createEditorialSelector', () => {
         preparedTrack('2027-03-01', 5, {
           title: 'First',
           artist: 'Band X',
-          spotifyTrackId: spotifyId(50),
-          spotifyArtistId: `artist${String(5).padStart(16, '0')}`,
         }),
       ],
     );

@@ -4,6 +4,7 @@ import type { SpotifyClient } from '../../src/spotify/index.ts';
 import { InMemoryTrackRepository } from '../../src/tracks/in-memory-repository.ts';
 import { generateDailyTrack } from '../../src/tracks/generate-daily-track.ts';
 import type { DailyTrack } from '../../src/tracks/types.ts';
+import { expectNoSpotify } from '../support/spotify-free.ts';
 import { DESCRIPTION, fakeSpotify, spotifyTrack } from '../support/music.ts';
 
 const NOW = new Date('2027-01-01T00:05:00Z');
@@ -29,7 +30,7 @@ function setup(initial: DailyTrack[] = []) {
 }
 
 describe('generateDailyTrack', () => {
-  it('crea la canción del día con los campos obligatorios y los opcionales presentes', async () => {
+  it('crea la canción del día solo con datos propios: Spotify valida en memoria', async () => {
     const { dependencies, repository } = setup();
 
     const result = await generateDailyTrack(dependencies, '2027-01-01');
@@ -41,14 +42,12 @@ describe('generateDailyTrack', () => {
       artist: 'Artist',
       album: 'Album',
       releaseYear: 1999,
-      spotifyTrackId: 'abc',
-      spotifyUrl: 'https://open.spotify.com/track/abc',
       selectionCriterion: 'test-criterion',
       description: DESCRIPTION,
-      spotifyArtistId: 'artist00000000000000AA',
       createdAt: '2027-01-01T00:05:00.000Z',
     });
     expect(await repository.getByDate('2027-01-01')).toEqual(result.track);
+    expectNoSpotify(await repository.getByDate('2027-01-01'), 'abc');
   });
 
   it('con el modelo editorial activo no consulta selección ni Spotify ni escribe (retiro legacy)', async () => {
