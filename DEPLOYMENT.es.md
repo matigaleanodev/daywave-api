@@ -10,17 +10,19 @@ El merge a `main` inicia el despliegue habitual. La variable de repositorio `DAY
 - Cada rol lleva la boundary de su grupo: `tracks365-runtime-ceiling` (aplicación), `tracks365-distribution-ceiling` (distribución en redes), `tracks365-delivery-ceiling` (pipeline y secretos) y `tracks365-deploy-ceiling` (CloudFormation de la API). Cada una reúne los permisos de su grupo y la administra un administrador.
 - Autenticación con OIDC de GitHub y subject inmutable (owner e id de repositorio). Sin claves de larga duración y sin variables de GitHub.
 
-| Rol                                                                                                                        | Lo asume                                     | Para qué                                                                                   |
-| -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `tracks365-foundation`                                                                                                     | workflow `foundation` (entorno `foundation`) | Gestiona el change set de la fundación                                                     |
-| `tracks365-foundation-cloudformation`                                                                                      | CloudFormation                               | Crea los roles (solo con la boundary) y el bucket                                          |
-| `tracks365-prepare`                                                                                                        | job `plan` (entorno `plan`)                  | Sube assets y crea el change set                                                           |
-| `tracks365-execute`                                                                                                        | job `deploy` (entorno `production`)          | Ejecuta el change set revisado                                                             |
-| `tracks365-cloudformation`                                                                                                 | CloudFormation                               | Crea los recursos de la API                                                                |
-| `tracks365-secrets`                                                                                                        | workflow `sync-secrets` (entorno `secrets`)  | Escribe los parámetros de Spotify, X, Meta y Threads                                       |
-| `tracks365-http`, `tracks365-playlist`, `tracks365-xpost`, `tracks365-admin`, `tracks365-editorial`, `tracks365-scheduler` | Lambda / Scheduler                           | Runtime, con permisos mínimos                                                              |
-| `tracks365-generate`                                                                                                       | -                                            | Generador legado retirado: ninguna función lo usa; se conserva hasta su retiro (ver abajo) |
-| `tracks365-social`                                                                                                         | Lambda                                       | Distribución en Instagram, Threads y Facebook                                              |
+| Rol                                                                                                                        | Lo asume                                             | Para qué                                                                                   |
+| -------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `tracks365-foundation`                                                                                                     | workflow `foundation` (entorno `foundation`)         | Gestiona el change set de la fundación                                                     |
+| `tracks365-foundation-cloudformation`                                                                                      | CloudFormation                                       | Crea los roles (solo con la boundary) y el bucket                                          |
+| `tracks365-prepare`                                                                                                        | job `plan` (entorno `plan`)                          | Sube assets y crea el change set                                                           |
+| `tracks365-execute`                                                                                                        | job `deploy` (entorno `production`)                  | Ejecuta el change set revisado                                                             |
+| `tracks365-cloudformation`                                                                                                 | CloudFormation                                       | Crea los recursos de la API                                                                |
+| `tracks365-secrets`                                                                                                        | workflow `sync-secrets` (entorno `secrets`)          | Escribe los parámetros de Spotify, X, Meta y Threads                                       |
+| `tracks365-http`, `tracks365-playlist`, `tracks365-xpost`, `tracks365-admin`, `tracks365-editorial`, `tracks365-scheduler` | Lambda / Scheduler                                   | Runtime, con permisos mínimos                                                              |
+| `tracks365-generate`                                                                                                       | -                                                    | Generador legado retirado: ninguna función lo usa; se conserva hasta su retiro (ver abajo) |
+| `tracks365-social`                                                                                                         | Lambda                                               | Distribución en Instagram, Threads y Facebook                                              |
+| `tracks365-editorial-loader`                                                                                               | workflow `editorial-load` (entorno `editorial-load`) | Carga editorial, tick y avisos                                                             |
+| `tracks365-spotify-purge`                                                                                                  | workflow `editorial-load` (entorno `editorial-load`) | Limpieza de datos de Spotify; temporal (ver "Limpieza de datos de Spotify")                |
 
 ## Prerrequisitos (una vez, con permisos de administración)
 
@@ -87,9 +89,10 @@ El stack de la API importa sus roles, así que un release cuyo código necesita 
 
 ```bash
 npm ci && npm run synth:foundation
+jq -c . cdk.foundation.out/Tracks365Foundation.template.json > foundation-template.json  # límite de 51200 bytes
 P="--profile PERFIL_ADMIN --region us-east-1"; S=tracks365-foundation; C=admin-$(date +%Y%m%d%H%M%S)
 aws $P cloudformation create-change-set --stack-name $S --change-set-name $C --change-set-type UPDATE \
-  --template-body file://cdk.foundation.out/Tracks365Foundation.template.json \
+  --template-body file://foundation-template.json \
   --role-arn arn:aws:iam::650387442642:role/tracks365-foundation-cloudformation --capabilities CAPABILITY_NAMED_IAM
 aws $P cloudformation wait change-set-create-complete --stack-name $S --change-set-name $C
 aws $P cloudformation describe-change-set --stack-name $S --change-set-name $C \
@@ -137,7 +140,7 @@ El subject de OIDC incluye el nombre del repositorio (`repo:<owner>@<id del owne
 El stack de la API ya no declara el generador legado: la Lambda `tracks365-api-generate`, su grupo de logs, la alarma `tracks365-api-generate-errors` y el Scheduler `tracks365-daily-track`. Ningún código lee ya los parámetros de OpenAI. La fundación conserva el rol `tracks365-generate` y los permisos que borran esos recursos, porque la fundación solo admite `Add` y `Modify`. Nada de esto se ejecuta como parte de un cambio de código. Orden:
 
 1. Antes del release, confirmá en solo lectura que la tabla tiene `CONFIG/editorial-model` y que `tracks365-daily-track` está `DISABLED`.
-2. Desplegá el release de la API como siempre. CloudFormation borra los cuatro recursos con los permisos actuales de `tracks365-cloudformation` (prefijos de funciones, grupos de logs y alarmas, y `scheduler:DeleteSchedule` sobre `tracks365-daily-track`). Los logs del generador se borran con su grupo. Este paso no requiere actualizar la fundación ni las boundaries: los documentos de `deploy/admin/` no cambian. Después, comprobá que solo quedan los cuatro Schedulers esperados y que `tracks365-api-generate` ya no existe.
+2. Desplegá el release de la API como siempre. CloudFormation borra los cuatro recursos con los permisos actuales de `tracks365-cloudformation` (prefijos de funciones, grupos de logs y alarmas, y `scheduler:DeleteSchedule` sobre `tracks365-daily-track`). Los logs del generador se borran con su grupo. El retiro en sí no requiere actualizar la fundación ni las boundaries (el mismo release sí la requiere por los permisos de reproducción del rol `tracks365-http` y por el rol de limpieza `tracks365-spotify-purge`; ver más abajo). Después, comprobá que solo quedan los cuatro Schedulers esperados y que `tracks365-api-generate` ya no existe.
 3. En un cambio de fundación posterior, pasada la ventana de rollback de ese release (una versión anterior de la API necesita el rol), quitá `generate` de `infra/delivery.ts` (`BOUNDARY_ROLES`, `rolePolicies`, `roleTrust`, `LEGACY_BOUNDARY_ROLES`, `iam:PassRole` y el `lambda:InvokeFunction` del rol `scheduler`), `RETIRED_DAILY_SCHEDULE_NAME` de la política de `tracks365-cloudformation` y las entradas de OpenAI de `SSM_PARAMETERS`, y corré `npm run admin:policies`. El change set elimina `generateRole` (`AWS::IAM::Role`). El workflow `foundation` rechaza eliminaciones, así que lo aplica un administrador con el procedimiento manual de "Cambios de roles antes de un release", verificando que ese sea el único `Remove`. Aplicalo mientras el rol de CloudFormation de la fundación conserva la política `project` actual (necesita `iam:DeleteRole` sobre ese rol). Después, publicá la política `project` regenerada y las boundaries `runtime` y `deploy` reducidas.
 4. Borrar `/tracks365/openai/api-key`, `/tracks365/openai/model` y `/tracks365/selection/criteria-weights` de Parameter Store es opcional y lo decide Mati.
 
@@ -247,6 +250,60 @@ La API protegida (salida `AdminApiUrl`) solo acepta pedidos SigV4 de principales
 Asignar ese permiso al rol de operador, acotado a los métodos y rutas que necesita. La Lambda registra el ARN autenticado en el historial. Su propio rol lee la configuración, los avisos y los registros de cierre, y escribe las particiones editoriales que usan las rutas. Las bajas se limitan a `TRACK` y `CLAIM`. Las ediciones extraordinarias (`EXTRA`) solo las crea este rol; la Lambda pública las lee y el tick editorial las consulta sin poder escribirlas.
 
 Ejemplo de consulta: `AWS_PROFILE=PERFIL_OPERADOR ADMIN_API_URL=<AdminApiUrl> node scripts/editorial.ts alerts --json`.
+
+En producción, la resource policy de la tabla niega esas escrituras a los perfiles SSO: `tick status`, `tick enable`, `tick disable` y `alerts resolve` se ejecutan con las acciones de `editorial-load` de la sección siguiente.
+
+### Operación desde GitHub Actions (`editorial-load`)
+
+El workflow manual **editorial-load** corre solo desde `main`, en el entorno `editorial-load` (revisores obligatorios: cada ejecución se aprueba ahí). Como el repositorio es público, el resumen del run muestra solo estados y conteos; el informe completo queda en el bucket privado (en estas acciones, `editorial-load/<run>/informes/<acción>-<run_id>.json` y `.stderr.txt`), y se lee con un perfil autorizado sobre el bucket. `run` es un identificador propio (`^[a-z0-9][a-z0-9-]{2,40}$`) que agrupa los informes. Ejemplos con `gh` (también se pueden despachar desde la pestaña Actions):
+
+```bash
+W="gh workflow run editorial-load.yml --repo matigaleanodev/daywave-api --ref main"
+```
+
+**Tick y avisos** (rol `tracks365-editorial-loader`, que ya lee y escribe `CONFIG`, `JOB` y `ALERT`; no cambia la fundación). No descargan insumos ni hacen backup. Las escrituras exigen `reason`.
+
+| Acción          | Comando                                                                             | Ejecuta                                                         | Resumen                                               |
+| --------------- | ----------------------------------------------------------------------------------- | --------------------------------------------------------------- | ----------------------------------------------------- |
+| `tick-status`   | `$W -f action=tick-status -f run=<run>`                                             | `editorial.ts tick status --json`                               | modelo activo, habilitado, candado y último tick      |
+| `tick-enable`   | `$W -f action=tick-enable -f run=<run> -f reason="<motivo>"`                        | `editorial.ts tick enable --reason=… --write --json`            | cambio, escrito y estado final                        |
+| `tick-disable`  | `$W -f action=tick-disable -f run=<run> -f reason="<motivo>"`                       | `editorial.ts tick disable --reason=… --write --json`           | cambio, escrito y estado final                        |
+| `alert-resolve` | `$W -f action=alert-resolve -f run=<run> -f alert_key=<clave> -f reason="<motivo>"` | `editorial.ts alerts resolve <clave> --reason=… --write --json` | cambio, nivel y estado (nunca la clave ni el resumen) |
+
+`tick-enable` falla sin `CONFIG/editorial-model` (carga inicial verificada) y solo tiene efecto si además el Scheduler `tracks365-editorial-tick` está habilitado; `tick-disable` es la pausa sin release. `alert_key` debe tener la forma de una clave de aviso (`^[a-z][a-z-]*(#[A-Za-z0-9_.:-]{1,80}){0,3}$`); las claves abiertas se consultan con `AWS_PROFILE=PERFIL_OPERADOR ADMIN_API_URL=<AdminApiUrl> node scripts/editorial.ts alerts`. Un aviso resuelto se reabre si el tick vuelve a detectar el problema.
+
+**Insumos de carga sin datos de Spotify.** En `dry-run` y `load`, después de verificar el manifiesto y antes de ejecutar, el workflow corre `node scripts/spotify-purge.ts --check-file=…` sobre los seis JSON de insumos y falla si alguno trae IDs, URI, URL o portadas de Spotify (informa solo rutas). `catalog/spotify-links.json` sigue siendo obligatorio en el manifiesto, con el formato propio (veredicto, método, motivos y fecha por grabación). `rollback` no lo verifica, porque deshace una carga con sus insumos originales.
+
+#### Limpieza de datos de Spotify
+
+Acciones `spotify-purge-dry-run`, `spotify-purge-write` y `spotify-purge-verify` con el rol temporal `tracks365-spotify-purge`, asumido por OIDC solo desde el entorno `editorial-load`. Permisos exactos: `dynamodb:Scan` sobre la tabla; `GetItem` sobre las particiones que corrige; `UpdateItem` sobre `TRACK`, `EXTRA`, `PLAYLIST` y `PLAYLIST#*`; `PutItem` sobre `LINK`, `REQ` y `EVENT#*`; `DeleteItem` sobre `CLAIM` y `ARTIST` (reservas legadas `id#…`); `CreateBackup` y `DescribeBackup`; `s3:GetObject` sobre `editorial-load/*/identificaciones.json` y `s3:PutObject` sobre `editorial-load/*/informes/spotify-purge-*`. Sin Parameter Store ni otros servicios. Boundary `tracks365-distribution-ceiling`. Está en `TABLE_WRITER_ROLES`.
+
+Orden previo (una vez, antes de la primera escritura):
+
+1. Integrar este código en `main` con el despliegue de la API pausado (`DAYWAVE_PAUSE_API_DEPLOY=true`) y ejecutar **foundation** en este orden: `update-iam` (nueva versión de `tracks365-distribution-ceiling` y política `project` del rol de CloudFormation de la fundación, que ahora incluye el rol nuevo), `plan` y `apply`. El change set esperado es solo `Add spotifypurgeRole (AWS::IAM::Role)`. Si hay que aplicarlo antes de integrar, lo hace un administrador desde la rama del release con "Cambios de roles antes de un release", después de publicar esa boundary y esa política.
+2. Desplegar la API: la resource policy de la tabla suma el rol a los escritores. Es el mismo release que deja de guardar datos de Spotify, así que la limpieza siempre corre después de él.
+3. Opcional: subir las identificaciones aprobadas a `s3://tracks365-assets-650387442642-us-east-1/editorial-load/<run>/identificaciones.json` con un perfil autorizado (el formato lo valida `src/privacy/identifications.ts`).
+
+Procedimiento (cada paso se aprueba en el entorno `editorial-load`):
+
+```bash
+$W -f action=spotify-purge-dry-run -f run=<run> [-f identifications=true]
+# Revisar el resumen y el informe en S3. Con identificaciones, anotar el hash que muestra el resumen.
+$W -f action=spotify-purge-write -f run=<run> -f confirm=tracks365-tracks [-f identifications=true -f inputs_sha256=<hash>]
+$W -f action=spotify-purge-verify -f run=<run> [-f identifications=true]
+```
+
+- La escritura exige `confirm=tracks365-tracks` y, con identificaciones, el hash del archivo revisado en el ensayo (falla si cambió). Antes de escribir crea el backup bajo demanda `spotify-purge-<run>-<run_id>` y espera a que esté disponible.
+- El resumen muestra solo el código de salida y conteos (recorridos, con datos, escritos, revisión manual, conflictos, ítems por partición y estados de las identificaciones). Las claves de los ítems y las grabaciones quedan en el informe de S3.
+- Códigos: `write` sale 2 si quedaron ítems en revisión manual o en conflicto (repetir la escritura y revisar el informe); `verify` sale 1 si queda algún dato de Spotify o alguna identificación del archivo no quedó como se aprobó.
+
+Pasos de administrador después de un `verify` en 0 (no los hace ningún workflow; borrar es irreversible):
+
+1. Insumos viejos en S3: los de la carga 11b (`editorial-load/<run>/catalog/spotify-links.json` y cualquier otro insumo que `--check-file` marque) guardan IDs. El bucket tiene versionado, así que borrar el objeto deja una marca y las versiones anteriores vencen a los 30 días. Para borrarlas ya, listar con `aws --profile PERFIL_ADMIN s3api list-object-versions --bucket tracks365-assets-650387442642-us-east-1 --prefix editorial-load/<run>/catalog/spotify-links.json` y borrar cada versión con `s3api delete-object --version-id`.
+2. Backups bajo demanda con datos anteriores a la limpieza: `aws --profile PERFIL_ADMIN dynamodb list-backups --table-name tracks365-tracks --backup-type USER` muestra los `editorial-load-*` y `spotify-purge-*`. Borrarlos con `dynamodb delete-backup --backup-arn …` cuando ya no se necesiten para rollback.
+3. La recuperación point-in-time conserva 35 días de la tabla anterior a la limpieza y vence sola. No se desactiva: la resource policy solo deja cambiarla al rol de CloudFormation del stack.
+
+**Retiro del rol `tracks365-spotify-purge`.** Es temporal: se retira después del estreno, cuando `verify` dé 0 y no haga falta repetir la limpieza. En un cambio posterior, quitar el rol de `BOUNDARY_ROLES`, `rolePolicies`, `roleTrust` y `TABLE_WRITER_ROLES` (y `SPOTIFY_PURGE_PARTITIONS`), el job `spotify-purge` y sus acciones del workflow, y su entrada de `scripts/simulate-table-isolation.ts`; correr `npm run admin:policies`. Orden: primero el release de la API (la tabla deja de admitirlo como escritor); después el cambio de fundación, que tiene un `Remove` de `spotifypurgeRole` y por eso lo aplica un administrador con el procedimiento de "Cambios de roles antes de un release", verificando que sea el único `Remove`, mientras el rol de CloudFormation de la fundación conserva la política `project` actual; por último, publicar la boundary `distribution` y la política `project` regeneradas. Puede ir junto con el retiro del rol `generate`.
 
 ### Sonda de aislamiento de escritura de la tabla
 
