@@ -237,6 +237,42 @@ describe('GET /api/tracks/{date}/spotify', () => {
     expect(logged).not.toMatch(/2027-01-10|wrk_|rec_|duration|retry/);
   });
 
+  it('falla de lectura (tabla o catálogo): 503 genérico, sin el mensaje del error en el log', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const failing: PlaybackSource = {
+      resolve: () => Promise.reject(new Error('DynamoDB: tabla-secreta wrk_1')),
+    };
+    const repository = {
+      getByDate: () => Promise.reject(new Error('DynamoDB: tabla-secreta')),
+    } as unknown as TrackRepository;
+    for (const response of [
+      await call('/api/tracks/2027-01-10/spotify', { playback: failing }),
+      await call('/api/tracks/2027-01-10/spotify', { repository, playback: fakePlayback().source }),
+    ]) {
+      expect(response.status).toBe(503);
+      expect(response.body).toEqual<ErrorResponse>({
+        error: {
+          code: 'PLAYBACK_UNAVAILABLE',
+          message: 'Playback is temporarily unavailable',
+          requestId: 'req-1',
+        },
+      });
+    }
+    const logged = error.mock.calls.map((args) => String(args[0])).join('\n');
+    expect(logged).toContain('playback-failed');
+    expect(logged).not.toMatch(/tabla-secreta|wrk_|2027-01-10/);
+  });
+
+  it('el detalle sigue respondiendo 500 ante la misma falla de lectura', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const repository = {
+      getByDate: () => Promise.reject(new Error('DynamoDB')),
+    } as unknown as TrackRepository;
+    const response = await call('/api/tracks/2027-01-10', { repository });
+    expect(response.status).toBe(500);
+    expect((response.body as ErrorResponse).error.code).toBe('INTERNAL_ERROR');
+  });
+
   it('sin fuente de reproducción configurada: 503', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const response = await call('/api/tracks/2027-01-10/spotify');
@@ -274,6 +310,19 @@ describe('GET /api/extras/{date}/{id}/spotify', () => {
       extraSource: extras([extra()]),
     });
     expect((response.body as ErrorResponse).error.code).toBe('INVALID_EXTRA_ID');
+  });
+
+  it('falla de lectura de la extraordinaria: 503 genérico; su detalle, 500', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const failing: ExtraSource = {
+      list: () => Promise.reject(new Error('DynamoDB')),
+      get: () => Promise.reject(new Error('DynamoDB')),
+    };
+    const playback = await call(path, { playback: fakePlayback().source, extraSource: failing });
+    expect(playback.status).toBe(503);
+    expect((playback.body as ErrorResponse).error.code).toBe('PLAYBACK_UNAVAILABLE');
+    const detail = await call('/api/extras/2027-01-10/ext_aaaaaaaaaaaa', { extraSource: failing });
+    expect(detail.status).toBe(500);
   });
 
   it('una extraordinaria heredada sin grabación propia: 503', async () => {
