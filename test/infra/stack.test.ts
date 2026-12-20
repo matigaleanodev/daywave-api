@@ -15,16 +15,16 @@ import {
   PLAYLIST_SCHEDULE_NAME,
   roleArn,
   rolePolicies,
-  SCHEDULE_NAME,
+  RETIRED_DAILY_SCHEDULE_NAME,
+  RETIRED_GENERATE_FUNCTION,
   SSM_PREFIX,
   TABLE_NAME,
+  X_POST_SCHEDULE_NAME,
 } from '../../infra/delivery.ts';
 import { Tracks365ApiStack } from '../../infra/tracks-api-stack.ts';
 
 const baseConfig: StackConfig = {
   corsAllowedOrigins: ['https://365tracks.example'],
-  publishTime: { hour: 0, minute: 5 },
-  scheduleEnabled: false,
   playlistSyncTime: { hour: 12, minute: 30 },
   playlistScheduleEnabled: false,
   xPostScheduleEnabled: false,
@@ -39,7 +39,6 @@ function synth(config: StackConfig = baseConfig): Template {
     config,
     code: {
       api: Code.fromInline('x'),
-      generateDailyTrack: Code.fromInline('x'),
       syncPlaylist: Code.fromInline('x'),
       xPost: Code.fromInline('x'),
       admin: Code.fromInline('x'),
@@ -103,9 +102,9 @@ describe('Tracks365ApiStack', () => {
     });
   });
 
-  it('crea siete Lambdas ARM64 con Node.js 24', () => {
+  it('crea seis Lambdas ARM64 con Node.js 24', () => {
     const template = synth();
-    template.resourceCountIs('AWS::Lambda::Function', 7);
+    template.resourceCountIs('AWS::Lambda::Function', 6);
     template.allResourcesProperties('AWS::Lambda::Function', {
       Runtime: 'nodejs24.x',
       Architectures: ['arm64'],
@@ -225,7 +224,6 @@ describe('Tracks365ApiStack', () => {
     );
     synth({
       ...baseConfig,
-      scheduleEnabled: true,
       playlistScheduleEnabled: true,
       xPostScheduleEnabled: true,
     }).hasResourceProperties('AWS::Scheduler::Schedule', {
@@ -240,13 +238,7 @@ describe('Tracks365ApiStack', () => {
       (alarm) => alarm.Properties as Record<string, unknown>,
     );
     expect(alarms.map((a) => a.AlarmName).sort()).toEqual(
-      [
-        FUNCTIONS.editorial,
-        FUNCTIONS.generate,
-        FUNCTIONS.playlist,
-        FUNCTIONS.xpost,
-        FUNCTIONS.social,
-      ]
+      [FUNCTIONS.editorial, FUNCTIONS.playlist, FUNCTIONS.xpost, FUNCTIONS.social]
         .map((name) => `${name}-errors`)
         .sort(),
     );
@@ -287,24 +279,23 @@ describe('Tracks365ApiStack', () => {
     );
   });
 
-  it('programa la generación en UTC y permite deshabilitarla', () => {
-    synth().hasResourceProperties('AWS::Scheduler::Schedule', {
-      ScheduleExpression: 'cron(5 0 * * ? *)',
-      ScheduleExpressionTimezone: 'UTC',
-      State: 'DISABLED',
-      FlexibleTimeWindow: { Mode: 'OFF' },
-    });
-    synth({ ...baseConfig, scheduleEnabled: true }).hasResourceProperties(
-      'AWS::Scheduler::Schedule',
-      {
-        State: 'ENABLED',
-      },
+  it('no incluye el generador legado: ni su Lambda, ni su Scheduler, ni su alarma', () => {
+    const template = synth();
+    const names = (type: string, key: string) =>
+      Object.values(template.findResources(type)).map((r) => r.Properties[key] as unknown);
+    expect(names('AWS::Lambda::Function', 'FunctionName')).not.toContain(RETIRED_GENERATE_FUNCTION);
+    expect(names('AWS::Scheduler::Schedule', 'Name')).not.toContain(RETIRED_DAILY_SCHEDULE_NAME);
+    expect(names('AWS::CloudWatch::Alarm', 'AlarmName')).not.toContain(
+      `${RETIRED_GENERATE_FUNCTION}-errors`,
+    );
+    expect(names('AWS::Logs::LogGroup', 'LogGroupName')).not.toContain(
+      `/aws/lambda/${RETIRED_GENERATE_FUNCTION}`,
     );
   });
 
-  it('programa la playlist a las 12:30 UTC, deshabilitada por defecto y separada de la reposición', () => {
+  it('programa la playlist a las 12:30 UTC, deshabilitada por defecto', () => {
     const template = synth();
-    template.resourceCountIs('AWS::Scheduler::Schedule', 5);
+    template.resourceCountIs('AWS::Scheduler::Schedule', 4);
     template.hasResourceProperties('AWS::Scheduler::Schedule', {
       Name: PLAYLIST_SCHEDULE_NAME,
       ScheduleExpression: 'cron(30 12 * * ? *)',
@@ -315,23 +306,23 @@ describe('Tracks365ApiStack', () => {
       'AWS::Scheduler::Schedule',
       { Name: PLAYLIST_SCHEDULE_NAME, State: 'ENABLED' },
     );
-    // Habilitar la reposición no habilita la playlist.
-    synth({ ...baseConfig, scheduleEnabled: true }).hasResourceProperties(
+    // Habilitar otro proceso no habilita la playlist.
+    synth({ ...baseConfig, xPostScheduleEnabled: true }).hasResourceProperties(
       'AWS::Scheduler::Schedule',
       { Name: PLAYLIST_SCHEDULE_NAME, State: 'DISABLED' },
     );
   });
 
   it.each([
-    [{ scheduleEnabled: false, playlistScheduleEnabled: false }, 'DISABLED', 'DISABLED'],
-    [{ scheduleEnabled: true, playlistScheduleEnabled: false }, 'ENABLED', 'DISABLED'],
-    [{ scheduleEnabled: false, playlistScheduleEnabled: true }, 'DISABLED', 'ENABLED'],
-    [{ scheduleEnabled: true, playlistScheduleEnabled: true }, 'ENABLED', 'ENABLED'],
-  ])('cada Scheduler refleja solo su flag %j', (flags, daily, playlist) => {
+    [{ xPostScheduleEnabled: false, playlistScheduleEnabled: false }, 'DISABLED', 'DISABLED'],
+    [{ xPostScheduleEnabled: true, playlistScheduleEnabled: false }, 'ENABLED', 'DISABLED'],
+    [{ xPostScheduleEnabled: false, playlistScheduleEnabled: true }, 'DISABLED', 'ENABLED'],
+    [{ xPostScheduleEnabled: true, playlistScheduleEnabled: true }, 'ENABLED', 'ENABLED'],
+  ])('cada Scheduler refleja solo su flag %j', (flags, xpost, playlist) => {
     const template = synth({ ...baseConfig, ...flags });
     template.hasResourceProperties('AWS::Scheduler::Schedule', {
-      Name: SCHEDULE_NAME,
-      State: daily,
+      Name: X_POST_SCHEDULE_NAME,
+      State: xpost,
     });
     template.hasResourceProperties('AWS::Scheduler::Schedule', {
       Name: PLAYLIST_SCHEDULE_NAME,
@@ -357,7 +348,6 @@ describe('Tracks365ApiStack', () => {
     );
     synth({
       ...baseConfig,
-      scheduleEnabled: true,
       playlistScheduleEnabled: true,
     }).hasResourceProperties('AWS::Scheduler::Schedule', {
       Name: 'tracks365-x-post',
@@ -384,18 +374,13 @@ describe('Tracks365ApiStack', () => {
     });
   });
 
-  it('acota el timeout y los parámetros de las Lambdas de música', () => {
-    const template = synth();
-    template.hasResourceProperties('AWS::Lambda::Function', {
-      FunctionName: FUNCTIONS.generate,
-      Timeout: 300,
+  it('acota el timeout de la Lambda de la playlist', () => {
+    synth().hasResourceProperties('AWS::Lambda::Function', {
+      FunctionName: FUNCTIONS.playlist,
+      Timeout: 120,
       Environment: Match.objectLike({
         Variables: Match.objectLike({ SSM_PARAMETER_PREFIX: SSM_PREFIX }),
       }),
-    });
-    template.hasResourceProperties('AWS::Lambda::Function', {
-      FunctionName: FUNCTIONS.playlist,
-      Timeout: 120,
     });
   });
 
@@ -408,12 +393,9 @@ describe('Tracks365ApiStack', () => {
       (fn) => fn.Properties.Role,
     );
     expect(roles.sort()).toEqual(
-      (['admin', 'editorial', 'generate', 'http', 'playlist', 'social', 'xpost'] as const)
-        .map(roleArn)
-        .sort(),
+      (['admin', 'editorial', 'http', 'playlist', 'social', 'xpost'] as const).map(roleArn).sort(),
     );
-    template.hasResourceProperties('AWS::Scheduler::Schedule', {
-      Name: SCHEDULE_NAME,
+    template.allResourcesProperties('AWS::Scheduler::Schedule', {
       Target: Match.objectLike({ RoleArn: roleArn('scheduler') }),
     });
   });

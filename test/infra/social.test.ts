@@ -239,8 +239,6 @@ describe('distribución en Meta (sesión 10): bucket de imágenes de la fundaci�
 describe('distribución en Meta (sesión 10): stack de la API', () => {
   const config: StackConfig = {
     corsAllowedOrigins: [],
-    publishTime: { hour: 0, minute: 0 },
-    scheduleEnabled: false,
     playlistSyncTime: { hour: 12, minute: 30 },
     playlistScheduleEnabled: false,
     xPostScheduleEnabled: false,
@@ -255,7 +253,6 @@ describe('distribución en Meta (sesión 10): stack de la API', () => {
         config: { ...config, ...overrides },
         code: {
           api: code,
-          generateDailyTrack: code,
           syncPlaylist: code,
           xPost: code,
           admin: code,
@@ -301,7 +298,6 @@ describe('distribución en Meta (sesión 10): stack de la API', () => {
     };
     synth().hasResourceProperties('AWS::Scheduler::Schedule', { ...schedule, State: 'DISABLED' });
     synth({
-      scheduleEnabled: true,
       playlistScheduleEnabled: true,
       xPostScheduleEnabled: true,
       editorialScheduleEnabled: true,

@@ -26,7 +26,6 @@ import {
   GITHUB_REPOSITORY,
   PLAYLIST_SCHEDULE_NAME,
   roleArn,
-  SCHEDULE_NAME,
   SOCIAL_BUCKET,
   SOCIAL_IMAGE_PREFIX,
   SOCIAL_SCHEDULE_NAME,
@@ -39,7 +38,6 @@ import {
 
 export interface LambdaCode {
   api: lambda.Code;
-  generateDailyTrack: lambda.Code;
   syncPlaylist: lambda.Code;
   xPost: lambda.Code;
   admin: lambda.Code;
@@ -67,7 +65,6 @@ export class Tracks365ApiStack extends Stack {
     const { config } = props;
     const code = props.code ?? {
       api: builtCode('api'),
-      generateDailyTrack: builtCode('generate-daily-track'),
       syncPlaylist: builtCode('sync-playlist'),
       xPost: builtCode('x-post'),
       admin: builtCode('admin'),
@@ -111,23 +108,6 @@ export class Tracks365ApiStack extends Stack {
       environment: { ...commonFunctionProps.environment, SSM_PARAMETER_PREFIX: SSM_PREFIX },
       role: this.importRole('ApiRole', 'http'),
       logGroup: this.logGroup('ApiLogs', FUNCTIONS.http),
-    });
-
-    // Reposición del catálogo. Cada fecha requiere llamadas a OpenAI y a Spotify con reintentos,
-    // así que una invocación no intenta las 30: procesa un tope de fechas (CATALOG_MAX_NEW_PER_RUN)
-    // y corta antes de vencer. 300 s deja margen para varias fechas con reintentos.
-    const generateFunction = new lambda.Function(this, 'GenerateDailyTrackFunction', {
-      ...commonFunctionProps,
-      functionName: FUNCTIONS.generate,
-      code: code.generateDailyTrack,
-      timeout: Duration.seconds(300),
-      environment: {
-        ...commonFunctionProps.environment,
-        SSM_PARAMETER_PREFIX: SSM_PREFIX,
-        CATALOG_MAX_NEW_PER_RUN: '5',
-      },
-      role: this.importRole('GenerateDailyTrackRole', 'generate'),
-      logGroup: this.logGroup('GenerateDailyTrackLogs', FUNCTIONS.generate),
     });
 
     // Sincronización de la playlist histórica: proceso independiente, con su propio rol.
@@ -282,24 +262,6 @@ export class Tracks365ApiStack extends Stack {
       throttle: ADMIN_THROTTLE,
     });
 
-    const { hour, minute } = config.publishTime;
-    new scheduler.CfnSchedule(this, 'DailyTrackSchedule', {
-      name: SCHEDULE_NAME,
-      description:
-        'Repone las fechas sin canción de la ventana de 30 días (hora UTC configurable).',
-      scheduleExpression: `cron(${minute} ${hour} * * ? *)`,
-      scheduleExpressionTimezone: 'UTC',
-      flexibleTimeWindow: { mode: 'OFF' },
-      state: config.scheduleEnabled ? 'ENABLED' : 'DISABLED',
-      target: {
-        arn: generateFunction.functionArn,
-        roleArn: roleArn('scheduler'),
-        input: JSON.stringify({ source: 'eventbridge-scheduler' }),
-        // El proceso es idempotente: reintentar es seguro, pero se acota el default (24 h).
-        retryPolicy: { maximumRetryAttempts: 2, maximumEventAgeInSeconds: 3600 },
-      },
-    });
-
     const playlistTime = config.playlistSyncTime;
     new scheduler.CfnSchedule(this, 'PlaylistSyncSchedule', {
       name: PLAYLIST_SCHEDULE_NAME,
@@ -369,7 +331,6 @@ export class Tracks365ApiStack extends Stack {
     });
 
     this.alarms(alertsTopic, {
-      generate: generateFunction,
       playlist: playlistFunction,
       xpost: xPostFunction,
       editorial: editorialFunction,
