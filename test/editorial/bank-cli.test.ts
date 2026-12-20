@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runEditorialCli } from '../../src/editorial/cli.ts';
-import { BEFORE_LAUNCH, catalogSnapshot, NOTES, spotify, work } from '../support/editorial.ts';
+import { BEFORE_LAUNCH, catalogSnapshot, NOTES, work } from '../support/editorial.ts';
 
 let dir: string;
 let lines: string[];
@@ -61,7 +61,7 @@ describe('órdenes bank y availability', () => {
 
   it('informa la disponibilidad de las fechas próximas sin llamar a Spotify', async () => {
     const a = await approved(1);
-    await run('link', 'rec_1', `--spotify=${spotify(1)}`, '--write');
+    await run('link', 'rec_1', '--identification=verified', '--write');
     expect(await run('assign', '2027-01-04', a, '--write')).toBe(0);
     now = new Date('2026-12-31T10:30:00Z');
     expect(await run('availability', '--json')).toBe(0);

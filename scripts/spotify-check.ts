@@ -1,9 +1,12 @@
 // Diagnóstico de Spotify con las credenciales de la app (client credentials): solo lee. Uso:
 //   AWS_PROFILE=<perfil> node scripts/spotify-check.ts search --title="..." --artist="..." [--market=AR]
 //   AWS_PROFILE=<perfil> node scripts/spotify-check.ts track --id=<22 caracteres> [--market=AR]
-//   AWS_PROFILE=<perfil> node scripts/spotify-check.ts verify-catalog [--market=AR]
-// `verify-catalog` comprueba que cada canción todavía no publicada siga existiendo en Spotify con
-// el mismo título y artista y, con --market, que sea reproducible en ese mercado. No escribe nada.
+//   AWS_PROFILE=<perfil> node scripts/spotify-check.ts verify-playback [--from=AAAA-MM-DD] [--days=30]
+// `search` y `track` son diagnósticos para uso humano local: imprimen datos de Spotify en la
+// terminal y nada se guarda; su salida nunca se pega en herramientas de IA.
+// `verify-playback` resuelve bajo demanda (mercado AR) las ediciones programadas del tramo y los
+// respaldos del banco y muestra solo veredictos propios, sin IDs ni datos del proveedor: su salida
+// sí se puede compartir. No escribe nada (política de cero persistencia de Spotify).
 import { parseArgs } from 'node:util';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { SSMClient } from '@aws-sdk/client-ssm';
@@ -13,9 +16,11 @@ import { PARAMETER_KEYS, readParameters, SsmParameterStore } from '../src/config
 import { DEFAULT_HTTP_POLICY, HttpError, requestJson } from '../src/shared/resilient-fetch.ts';
 import { createClientCredentialsProvider } from '../src/spotify/auth.ts';
 import { parseSpotifyTrack, SPOTIFY_API_URL, SPOTIFY_ID_PATTERN } from '../src/spotify/client.ts';
-import { normalizeText } from '../src/spotify/matching.ts';
-import { listCatalog } from '../src/tracks/catalog-list.ts';
-import { DynamoTrackRepository } from '../src/tracks/dynamo-repository.ts';
+import { DynamoCatalogRepository } from '../src/catalog/dynamo-repository.ts';
+import { DynamoEditorialStore } from '../src/editorial/dynamo-store.ts';
+import { checkPlaybackReadiness } from '../src/editorial/playback-readiness.ts';
+import { createSpotifyPlaybackResolver } from '../src/links/spotify-link-provider.ts';
+import { getEditorialDate, isIsoDate } from '../src/shared/dates.ts';
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -24,6 +29,8 @@ const { values, positionals } = parseArgs({
     artist: { type: 'string' },
     id: { type: 'string' },
     market: { type: 'string' },
+    from: { type: 'string' },
+    days: { type: 'string' },
   },
 });
 
@@ -33,9 +40,9 @@ function fail(message: string): never {
 }
 
 const [command] = positionals;
-if (command !== 'search' && command !== 'track' && command !== 'verify-catalog') {
+if (command !== 'search' && command !== 'track' && command !== 'verify-playback') {
   fail(
-    'Usage: node scripts/spotify-check.ts <search --title --artist|track --id|verify-catalog> [--market=XX]',
+    'Usage: node scripts/spotify-check.ts <search --title --artist|track --id> [--market=XX] | verify-playback [--from=AAAA-MM-DD] [--days=N]',
   );
 }
 if (!process.env.AWS_PROFILE) fail('Set AWS_PROFILE: credentials are read from Parameter Store.');
@@ -110,25 +117,27 @@ if (command === 'search') {
   if (!values.id || !SPOTIFY_ID_PATTERN.test(values.id)) fail('--id must be a 22-character id');
   console.log(JSON.stringify(await getTrack(values.id), null, 2));
 } else {
-  const repository = new DynamoTrackRepository(
-    DynamoDBDocumentClient.from(new DynamoDBClient({ region: REGION })),
-    TABLE_NAME,
-  );
-  const { entries } = await listCatalog(repository, new Date());
-  const pending = entries.filter((entry) => entry.status !== 'published');
-  let problems = 0;
-  for (const entry of pending) {
-    const found = await getTrack(entry.spotifyTrackId);
-    const issues: string[] = [];
-    if (!found.valid) issues.push(`not available (${found.error ?? 'invalid'})`);
-    if (found.valid && normalizeText(String(found.title)) !== normalizeText(entry.title))
-      issues.push(`title is "${String(found.title)}"`);
-    if (found.valid && normalizeText(String(found.artist)) !== normalizeText(entry.artist))
-      issues.push(`artist is "${String(found.artist)}"`);
-    if (market && found.isPlayable === false) issues.push(`not playable in ${market}`);
-    if (issues.length > 0) problems += 1;
-    console.log(`${entry.date} · ${entry.spotifyTrackId} · ${issues.join('; ') || 'ok'}`);
+  const client = DynamoDBDocumentClient.from(new DynamoDBClient({ region: REGION }));
+  const from = values.from ?? getEditorialDate(new Date());
+  const days = Number(values.days ?? '30');
+  if (!isIsoDate(from) || !Number.isInteger(days) || days < 1 || days > 60) {
+    fail('--from must be AAAA-MM-DD and --days an integer between 1 and 60');
   }
-  console.log(`checked ${pending.length} upcoming tracks · ${problems} with issues`);
-  process.exit(problems > 0 ? 2 : 0);
+  const rows = await checkPlaybackReadiness({
+    store: new DynamoEditorialStore(client, TABLE_NAME),
+    catalog: new DynamoCatalogRepository(client, TABLE_NAME),
+    resolver: createSpotifyPlaybackResolver({ tokens, market: 'AR' }),
+    from,
+    days,
+  });
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    console.log(`${row.key} · ${row.verdict}`);
+    counts.set(row.verdict, (counts.get(row.verdict) ?? 0) + 1);
+  }
+  console.log([...counts].map(([verdict, count]) => `${verdict}: ${count}`).join(' · '));
+  const blocking = rows.filter(
+    (row) => row.verdict !== 'available' && row.verdict !== 'sin-edicion',
+  ).length;
+  process.exit(blocking > 0 ? 2 : 0);
 }

@@ -533,7 +533,8 @@ describe('removeTrack real', () => {
     expect(await new DynamoTrackRepository(client, tableName).getByDate(target.date)).toEqual(
       target,
     );
-    expect(partition(await snapshotTable(client, tableName), CLAIMS_PARTITION)).toHaveLength(4);
+    // Una reserva propia (`rec#`) por canción: ya no hay claves con IDs de Spotify.
+    expect(partition(await snapshotTable(client, tableName), CLAIMS_PARTITION)).toHaveLength(2);
   });
 });
 
