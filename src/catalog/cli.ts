@@ -261,8 +261,6 @@ async function execute(argv: string[], dependencies: CliDependencies): Promise<n
       outcomes,
     });
     if (values.write) await writeJson(runFile, run);
-    const isrc = provider?.isrcSupport();
-    if (isrc) log(`Spotify: ${isrc.withIsrc} de ${isrc.seen} pistas vistas traían ISRC`);
     log(`${rows.length} canciones: ${JSON.stringify(outcomes)}${saved()}`);
     return 0;
   }

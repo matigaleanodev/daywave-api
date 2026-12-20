@@ -84,7 +84,6 @@ export function createSpotifyLinkProvider({
   now = () => new Date(),
   baseUrl = SPOTIFY_API_URL,
 }: SpotifyLinkOptions): LinkProvider {
-  const support = { seen: 0, withIsrc: 0 };
   /** Las credenciales son las de producción: tras un límite de cuota no se insiste. */
   let limited = false;
 
@@ -101,16 +100,12 @@ export function createSpotifyLinkProvider({
     const found = (items ?? []).filter(
       (item): item is RawTrack => item !== null && SPOTIFY_ID_PATTERN.test(item.id ?? ''),
     );
-    support.seen += found.length;
-    support.withIsrc += found.filter((track) => track.external_ids?.isrc).length;
     return found;
   }
 
   const clean = (value: string) => value.replace(/["\\]/g, ' ').replace(/\s+/g, ' ').trim();
 
   return {
-    isrcSupport: () => ({ ...support }),
-
     async resolve(query): Promise<LinkResult> {
       const checkedAt = now().toISOString();
       if (limited) return { verdict: 'error', reasons: ['provider-error'], checkedAt };

@@ -75,15 +75,13 @@ Contract types live in `src/api/contracts.ts`. Editions are managed with the [ed
 
 ## Configuration
 
-No variable holds a secret. Spotify and OpenAI credentials live in Parameter Store (SecureString, prefix `/tracks365`) and are read only by the backend Lambdas; see [DEPLOYMENT.md](../DEPLOYMENT.md).
+No variable holds a secret. Spotify credentials live in Parameter Store (SecureString, prefix `/tracks365`) and are read only by the backend Lambdas. The OpenAI parameters remain only for the retired generator role until the foundation change that removes it; see [DEPLOYMENT.md](../DEPLOYMENT.md).
 
 | Variable (CDK context)                        | Default | Description                                                                                                        |
 | --------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------ |
 | `CORS_ALLOWED_ORIGINS` (`corsAllowedOrigins`) | empty   | Comma-separated allowed origins. Empty = no CORS. `*` is rejected; `https` only (`http` for localhost)             |
-| `PUBLISH_TIME_UTC` (`publishTimeUtc`)         | `00:00` | UTC time (`HH:mm`) at which the daily process fires                                                                |
-| `SCHEDULE_ENABLED` (`scheduleEnabled`)        | `false` | Enables the catalog replenishment schedule                                                                         |
 | `PLAYLIST_SYNC_TIME_UTC`                      | `12:30` | UTC time of the playlist sync; must be 12:00 or later                                                              |
-| `PLAYLIST_SCHEDULE_ENABLED`                   | `false` | Enables the playlist sync schedule, independent of the one above                                                   |
+| `PLAYLIST_SCHEDULE_ENABLED`                   | `false` | Enables the playlist sync schedule                                                                                 |
 | `USE_DEV_FIXTURES`                            | —       | Local only: `true` serves fictional tracks instead of an empty repository; ignored when `TRACKS_TABLE_NAME` is set |
 | `TRACKS_TABLE_NAME`                           | —       | Set by the stack on each Lambda; when present, DynamoDB is used                                                    |
 
@@ -98,7 +96,6 @@ npm run format         # Prettier (writes); format:check only verifies
 npm run typecheck      # tsc --noEmit
 npm test               # Vitest (unit tests, no Docker)
 npm run test:integration  # repository against DynamoDB Local, see TESTING.md
-npm run preview:selection -- --date=YYYY-MM-DD --simulate  # selection preview, see TESTING.md
 npm run build          # bundle each Lambda into dist/ with esbuild
 npm run synth          # build + cdk synth (no lookups, no AWS access)
 npm run check          # lint + format:check + typecheck + test + synth

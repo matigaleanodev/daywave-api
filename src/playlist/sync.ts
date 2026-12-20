@@ -199,10 +199,7 @@ function extraItem(extra: PlaylistExtra, publishAtMs: number): Candidate {
 const isLinked = (item: Candidate): item is PlaylistItem =>
   Boolean(item.workId) && Boolean(item.recordingId);
 
-/** Campos que la completitud todavía puede exigir y que la playlist ya no usa (cero persistencia). */
-const LEGACY_SPOTIFY_FIELDS = new Set(['spotifyTrackId', 'spotifyUrl']);
-const isIncomplete = (track: DailyTrack) =>
-  findIncompleteFields(track).some((field) => !LEGACY_SPOTIFY_FIELDS.has(field));
+const isIncomplete = (track: DailyTrack) => findIncompleteFields(track).length > 0;
 
 /**
  * Última barrera: aunque el filtro de elegibilidad falle, nada futuro llega a una playlist

@@ -12,7 +12,6 @@ let file: string;
 const lines: string[] = [];
 let linkCalls = 0;
 const links: LinkProvider = {
-  isrcSupport: () => ({ seen: 1, withIsrc: 1 }),
   resolve: async () => {
     linkCalls += 1;
     return {

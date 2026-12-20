@@ -310,7 +310,6 @@ describe('última revisión: enlaces', () => {
         links: {
           file,
           provider: {
-            isrcSupport: () => ({ seen: 0, withIsrc: 0 }),
             resolve: async () => ({
               verdict,
               reasons: ['provider-error'],
