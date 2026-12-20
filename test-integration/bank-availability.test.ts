@@ -10,8 +10,15 @@ import {
 } from '../src/editorial/availability.ts';
 import { BANK_KEY, createBankService, type BankData } from '../src/editorial/bank.ts';
 import { DynamoEditorialStore } from '../src/editorial/dynamo-store.ts';
-import type { AvailabilityProbe, ProbeResult } from '../src/spotify/availability-probe.ts';
-import { BEFORE_LAUNCH, editorial, NOTES, spotify, work } from '../test/support/editorial.ts';
+import type { PlaybackQuery, PlaybackResolver, Resolution } from '../src/links/playback.ts';
+import { BEFORE_LAUNCH, editorial, NOTES, work } from '../test/support/editorial.ts';
+import {
+  available,
+  expectNoSpotify,
+  failure,
+  notPlayable,
+  putLink,
+} from '../test/editorial/support/playback.ts';
 import { useTables } from './support/fixtures.ts';
 
 const newTable = useTables();
@@ -26,15 +33,22 @@ async function world(count: number) {
   return { ...editorial(store, catalog as CatalogRepository, clock), store, catalog, clock, bank };
 }
 
-// Sonda simulada: ninguna prueba llama a Spotify.
-const probeOf = (result: ProbeResult, calls: string[] = []): AvailabilityProbe => ({
-  async check(trackId, scope) {
-    scope?.beforeRequest();
-    calls.push(trackId);
+// Resolvedor simulado: ninguna prueba llama a Spotify.
+const resolverOf = (result: Resolution, calls: PlaybackQuery[] = []): PlaybackResolver => ({
+  async resolve(query, scope) {
+    scope?.beforeRequest?.();
+    calls.push(query);
     await new Promise((resolve) => setTimeout(resolve, 20));
     return result;
   },
 });
+
+/** Aprobada con su enlace propio, sin datos de Spotify. */
+async function approvedOwn(w: Awaited<ReturnType<typeof world>>, n: number) {
+  const id = await w.approved(n, { link: false });
+  await putLink(w.store, `rec_${n}`);
+  return id;
+}
 
 describe('banco y disponibilidad sobre DynamoDB Local', () => {
   it('fija, repone y retira el banco con versiones y eventos', async () => {
@@ -72,13 +86,14 @@ describe('banco y disponibilidad sobre DynamoDB Local', () => {
 
   it('confirma la indisponibilidad y retira TRACK en una sola transacción', async () => {
     const w = await world(1);
-    const entryId = await w.approved(1);
+    const entryId = await approvedOwn(w, 1);
     const date = '2027-01-04';
     await w.service.assign(date, entryId);
     w.clock.now = new Date('2026-12-31T10:30:00Z');
     const service = createAvailabilityService({
       store: w.store,
-      probe: probeOf({ kind: 'negative', reason: 'not-playable' }),
+      catalog: w.catalog,
+      resolver: resolverOf(notPlayable),
       now: () => w.clock.now,
     });
     await service.run();
@@ -90,31 +105,34 @@ describe('banco y disponibilidad sobre DynamoDB Local', () => {
     });
     expect(await w.store.get('TRACK', date)).toBeNull();
     expect((await w.store.get('DAY', date))?.data).toMatchObject({ entryId });
+    expectNoSpotify((await w.store.get('LINK', 'spotify#rec_1'))?.data);
   });
 
   it('reclama cada comprobación una sola vez y comparte el bloqueo por 429', async () => {
     const w = await world(2);
-    const a = await w.approved(1);
-    const b = await w.approved(2);
+    const a = await approvedOwn(w, 1);
+    const b = await approvedOwn(w, 2);
     await w.service.assign('2027-01-04', a);
     await w.service.assign('2027-01-05', b);
     w.clock.now = new Date('2026-12-31T10:30:00Z');
-    const calls: string[] = [];
+    const calls: PlaybackQuery[] = [];
     const service = () =>
       createAvailabilityService({
         store: w.store,
-        probe: probeOf({ kind: 'ok', relinked: false }, calls),
+        catalog: w.catalog,
+        resolver: resolverOf(available(1), calls),
         now: () => w.clock.now,
       });
     await Promise.all([service().run(), service().run(), service().run()]);
-    expect(calls).toEqual([spotify(1)]);
+    expect(calls.map((q) => q.title)).toEqual(['Tema 1']);
     const link = (await w.store.get('LINK', 'spotify#rec_1'))!.data as LinkWithAvailability;
     expect(availabilityOf(link)).toBe('ok');
 
     w.clock.now = new Date('2027-01-02T10:30:00Z');
     const limited = createAvailabilityService({
       store: w.store,
-      probe: probeOf({ kind: 'rate-limited', retryAfterMs: 7_200_000 }),
+      catalog: w.catalog,
+      resolver: resolverOf(failure('rate-limited', 7_200_000)),
       now: () => w.clock.now,
     });
     const run = await limited.run();

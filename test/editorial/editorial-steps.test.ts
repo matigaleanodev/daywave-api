@@ -16,6 +16,7 @@ import type { TimeBudget } from '../../src/shared/time-budget.ts';
 import type { EditorialStore } from '../../src/editorial/store.ts';
 import { setCloseConfig } from '../../src/editorial/weekly-close.ts';
 import { work, world } from '../support/editorial.ts';
+import { fakeResolver } from './support/playback.ts';
 
 const AFTER_CLOSE = new Date('2027-02-06T23:30:00Z');
 
@@ -67,7 +68,11 @@ async function setup(n: number) {
   const w = world(Array.from({ length: n }, (_, i) => work(i + 1)));
   const ids: string[] = [];
   for (let i = 1; i <= n; i += 1) ids.push(await w.approved(i));
-  const contingency = createContingency({ ...w, now: () => w.clock.now });
+  const contingency = createContingency({
+    ...w,
+    resolver: fakeResolver(),
+    now: () => w.clock.now,
+  });
   const steps = {
     close: createCloseStep({ store: w.store, contingency }),
     revalidate: createRevalidateStep({ store: w.store, service: w.service }),

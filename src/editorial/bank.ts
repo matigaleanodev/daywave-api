@@ -150,7 +150,7 @@ export async function bankEligibility(
     };
   }
   const link = await read<LinkWithAvailability>('LINK', `spotify#${entry.recordingId}`);
-  if (availabilityOf(link) === 'unavailable')
+  if (availabilityOf(link, entry.recordingId) === 'unavailable')
     return { problem: 'no-disponible', needs: [], workId };
   const needs: BankNeed[] = [];
   if (!approvals.notes) needs.push('notas');

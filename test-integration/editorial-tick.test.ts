@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { DynamoCatalogRepository } from '../src/catalog/dynamo-repository.ts';
+import type { CatalogRepository } from '../src/catalog/repository.ts';
 import { createAlertService, type AlertMessage } from '../src/editorial/alerts.ts';
+import { createAvailabilityStep } from '../src/editorial/bank-steps.ts';
 import { DynamoEditorialStore } from '../src/editorial/dynamo-store.ts';
 import {
   runEditorialTick,
@@ -10,6 +13,15 @@ import {
 } from '../src/editorial/tick.ts';
 import { createTimeBudget } from '../src/shared/time-budget.ts';
 import { EDITORIAL_MARKER } from '../src/tracks/legacy-guard.ts';
+import { BEFORE_LAUNCH, editorial, work } from '../test/support/editorial.ts';
+import {
+  available,
+  expectNoSpotify,
+  failure,
+  fakeResolver,
+  notFound,
+  putLink,
+} from '../test/editorial/support/playback.ts';
 import { snapshotTable } from './support/aws.ts';
 import { useTables } from './support/fixtures.ts';
 
@@ -102,5 +114,49 @@ describe('tick editorial sobre DynamoDB Local', () => {
       date: 'schedule-gap#2027-01-12',
       data: { status: 'open', notification: { pending: false, count: 1 } },
     });
+  });
+
+  it('el control de disponibilidad confirma la caída, avisa y no deja datos de Spotify en la tabla', async () => {
+    const { client, tableName, store, sent } = await world();
+    const catalog = new DynamoCatalogRepository(client, tableName);
+    await catalog.commit({ works: [work(1), work(2)] });
+    const clock = { now: BEFORE_LAUNCH };
+    const w = editorial(store, catalog as CatalogRepository, clock);
+    const ids = [await w.approved(1, { link: false }), await w.approved(2, { link: false })];
+    await putLink(store, 'rec_1');
+    await putLink(store, 'rec_2');
+    await w.service.assign('2027-01-04', ids[0]!);
+    await w.service.assign('2027-01-05', ids[1]!);
+    const resolver = fakeResolver({
+      byTitle: { 'Tema 1': [notFound, notFound], 'Tema 2': [failure('auth'), available(2)] },
+    });
+    const step = createAvailabilityStep({ store, catalog, resolver });
+    const tick = async (iso: string, id: string) => {
+      const now = new Date(iso);
+      return runEditorialTick({
+        store,
+        alerts: createAlertService({ store, now: () => now }),
+        notifier: { publish: (m) => (sent.push(m), Promise.resolve()) },
+        steps: [step],
+        budget: createTimeBudget({ deadlineMs: Date.now() + 300_000, reserveMs: 0 }),
+        lockTtlMs: 360_000,
+        now: () => now,
+        newId: () => id,
+      });
+    };
+    await tick('2027-01-01T10:30:00Z', 'a');
+    await tick('2027-01-01T11:40:00Z', 'b');
+    expect(await store.get('TRACK', '2027-01-04')).toBeNull();
+    const alerts = (await snapshotTable(client, tableName))
+      .filter((i) => i.pk === 'ALERT')
+      .map((i) => [i.date, (i.data as { status: string }).status]);
+    // El rechazo de credenciales se avisó y se cerró cuando el reintento respondió.
+    expect(alerts.sort()).toEqual([
+      ['link-check-failed#auth', 'resolved'],
+      ['link-unavailable#2027-01-04', 'open'],
+    ]);
+    expect(sent.length).toBeGreaterThan(0);
+    expectNoSpotify(sent);
+    expectNoSpotify(await snapshotTable(client, tableName));
   });
 });

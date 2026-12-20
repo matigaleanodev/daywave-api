@@ -11,6 +11,7 @@ import { createExtraReader } from '../../src/editorial/extra-reader.ts';
 import { EditorialError, type Command } from '../../src/editorial/service.ts';
 import type { EditorialStore } from '../../src/editorial/store.ts';
 import { NOTES, spotify, work, world } from '../support/editorial.ts';
+import { setAvailability } from './support/playback.ts';
 
 const code = (expected: string) => expect.objectContaining({ code: expected }) as unknown as Error;
 const rules = async (promise: Promise<unknown>) => {
@@ -388,21 +389,7 @@ describe('extraordinarias: reglas editoriales', () => {
     const w = await setup();
     expect(await rules(w.extra())).toEqual(['link']);
     await w.linked(1);
-    const link = (await w.store.get('LINK', 'spotify#rec_1'))!;
-    await w.store.transact([
-      {
-        type: 'put',
-        item: {
-          ...link,
-          version: (link.version ?? 0) + 1,
-          data: {
-            ...(link.data as object),
-            availability: { trackId: spotify(1), status: 'unavailable' },
-          },
-        },
-        expect: link.version ?? 'absent',
-      },
-    ]);
+    await setAvailability(w.store, 'rec_1', 'unavailable');
     expect(await rules(w.extra())).toEqual(['link-unavailable']);
   });
 
