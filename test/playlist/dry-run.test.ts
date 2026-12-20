@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ParameterStore } from '../../src/config/parameters.ts';
-import { createPlaylistDependencies } from '../../src/jobs/dependencies.ts';
+import { createPlaylistDependencies } from '../../src/jobs/playlist-dependencies.ts';
 import type { PlaylistStateRepository } from '../../src/playlist/state.ts';
 import { syncPlaylists } from '../../src/playlist/sync.ts';
 import type { HttpPolicy } from '../../src/shared/resilient-fetch.ts';
 import { createRefreshTokenProvider } from '../../src/spotify/auth.ts';
 import { createSpotifyPlaylistClient } from '../../src/spotify/playlist-client.ts';
 import { InMemoryTrackRepository } from '../../src/tracks/in-memory-repository.ts';
-import { preparedTrack } from '../support/music.ts';
+import { edition, fakeResolver } from './support.ts';
 
 const policy: HttpPolicy = {
   timeoutMs: 1000,
@@ -60,7 +60,7 @@ function spotifyFetch(tokenBodies: Record<string, unknown>[]) {
   });
 }
 
-const tracks = [preparedTrack('2027-01-01', 1), preparedTrack('2027-01-02', 2)];
+const tracks = [edition('2027-01-01', 1), edition('2027-01-02', 2)];
 const NOW = new Date('2027-01-03T12:30:00Z');
 
 describe('dry-run de punta a punta', () => {
@@ -84,6 +84,7 @@ describe('dry-run de punta a punta', () => {
         tracks: new InMemoryTrackRepository(tracks),
         state: readOnlyState(),
         playlists: createSpotifyPlaylistClient({ tokens, policy, http }),
+        resolveEdition: fakeResolver().resolveEdition,
         now: () => NOW,
       },
       { dryRun: true },
@@ -116,6 +117,7 @@ describe('dry-run de punta a punta', () => {
         tracks: new InMemoryTrackRepository(tracks),
         state: readOnlyState(),
         playlists: createSpotifyPlaylistClient({ tokens, policy, http }),
+        resolveEdition: fakeResolver().resolveEdition,
         now: () => NOW,
       },
       { dryRun: true },
@@ -142,6 +144,7 @@ describe('dry-run de punta a punta', () => {
           tracks: new InMemoryTrackRepository(tracks),
           state: readOnlyState(),
           playlists: createSpotifyPlaylistClient({ tokens, policy, http }),
+          resolveEdition: fakeResolver().resolveEdition,
           now: () => NOW,
         },
         { dryRun: true },
@@ -202,6 +205,12 @@ describe('createPlaylistDependencies', () => {
     const { store } = fakeStore();
     const deps = await createPlaylistDependencies(env, store);
     expect(deps.extras?.listForPlaylist).toBeTypeOf('function');
+  });
+
+  it('incluye el resolvedor bajo demanda de ediciones', async () => {
+    const { store } = fakeStore();
+    const deps = await createPlaylistDependencies(env, store);
+    expect(deps.resolveEdition).toBeTypeOf('function');
   });
 
   it('sin rotación no invoca put', async () => {

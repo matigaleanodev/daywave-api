@@ -1,26 +1,45 @@
+import type { PlaybackResolver } from '../links/playback.ts';
 import type { IsoDate } from '../shared/dates.ts';
-import type { SpotifyTrack } from '../spotify/index.ts';
+import { normalizeText } from '../shared/text.ts';
 import type { SpotifyPlaylistClient, PlaylistInfo } from '../spotify/playlist-client.ts';
 import { InMemoryTrackRepository } from '../tracks/in-memory-repository.ts';
 import type { DailyTrack } from '../tracks/types.ts';
 import { playlistYear } from './eligibility.ts';
+import type { ResolveEdition } from './resolve-edition.ts';
 import { InMemoryPlaylistState } from './state.ts';
 import { syncPlaylists, type SyncReport } from './sync.ts';
 
+/** Canción de muestra: solo datos propios. La pista se resuelve al ensayar y no se guarda. */
+export interface RehearsalSample {
+  date: IsoDate;
+  title: string;
+  artist: string;
+  album?: string;
+}
+
+/** Datos propios de una canción del catálogo (título e intérprete), sin nada de Spotify. */
+export interface ReservedSong {
+  title: string;
+  artist: string;
+}
+
 export interface RehearsalInput {
   playlists: SpotifyPlaylistClient;
+  /** Resolvedor bajo demanda: la muestra se resuelve en el momento, igual que el catálogo. */
+  resolver: PlaybackResolver;
   /** Playlist de ensayo de la cuenta autorizada. */
   playlistId: string;
   /** IDs registrados como playlists anuales: nunca se usan para ensayar. */
   protectedPlaylistIds: readonly string[];
   /** Canciones de prueba, ajenas al lote editorial. */
-  sample: readonly DailyTrack[];
+  sample: readonly RehearsalSample[];
   /**
-   * IDs de Spotify del catálogo real que todavía no pueden estar en una playlist pública (fecha
+   * Canciones del catálogo real que todavía no pueden estar en una playlist pública (fecha
    * posterior al corte con el reloj real). La playlist de ensayo es pública: el scope autorizado es
    * `playlist-modify-public`, así que una muestra con estas canciones las revelaría antes de tiempo.
+   * Se comparan por título e intérprete propios, sin resolver nada.
    */
-  reservedTrackIds: readonly string[];
+  reserved: readonly ReservedSong[];
   /** Reloj simulado: decide qué fechas de la muestra son elegibles (corte D+1 12:00 UTC). */
   now: Date;
   dryRun: boolean;
@@ -47,10 +66,11 @@ const ANNUAL_NAME_PATTERN = /^daywave\s+\d{4}\b/i;
  */
 export async function rehearsePlaylistSync({
   playlists,
+  resolver,
   playlistId,
   protectedPlaylistIds,
   sample,
-  reservedTrackIds,
+  reserved,
   now,
   dryRun,
 }: RehearsalInput): Promise<RehearsalReport> {
@@ -67,8 +87,10 @@ export async function rehearsePlaylistSync({
   if (new Set(sample.map((track) => playlistYear(track.date))).size > 1) {
     throw new RehearsalRefusedError('the sample must belong to a single year');
   }
-  const reserved = new Set(reservedTrackIds);
-  const leaked = sample.filter((track) => reserved.has(track.spotifyTrackId));
+  const songKey = ({ title, artist }: ReservedSong) =>
+    `${normalizeText(title)}|${normalizeText(artist)}`;
+  const reservedKeys = new Set(reserved.map(songKey));
+  const leaked = sample.filter((song) => reservedKeys.has(songKey(song)));
   if (leaked.length > 0) {
     throw new RehearsalRefusedError(
       `the sample contains upcoming catalog tracks (${leaked.map((t) => t.date).join(', ')}): use tracks outside the editorial batch`,
@@ -102,10 +124,28 @@ export async function rehearsePlaylistSync({
       createdAt: now.toISOString(),
     });
   }
+  // La muestra entra como ediciones con una grabación sintética que se resuelve con sus datos.
+  const byRecording = new Map(sample.map((song, index) => [`sample-${index + 1}`, song]));
+  const resolveEdition: ResolveEdition = ({ recordingId }, scope) => {
+    const song = byRecording.get(recordingId);
+    if (!song) return Promise.resolve({ kind: 'unlinked' });
+    return resolver.resolve(
+      {
+        title: song.title,
+        artist: song.artist,
+        ...(song.album && { album: song.album }),
+        isrcs: [],
+      },
+      scope,
+    );
+  };
   const dependencies = {
-    tracks: new InMemoryTrackRepository([...sample]),
+    tracks: new InMemoryTrackRepository(
+      [...byRecording].map(([recordingId, song]) => sampleTrack(song, recordingId, now)),
+    ),
     state,
     playlists,
+    resolveEdition,
     now: () => now,
   };
   const first = await syncPlaylists(dependencies, { dryRun });
@@ -151,20 +191,23 @@ export const BUILT_IN_SAMPLE = [
 export const BUILT_IN_SAMPLE_DATES = ['2027-01-01', '2027-01-02', '2027-01-03'] as const;
 export const DEFAULT_REHEARSAL_NOW = '2027-01-03T12:30:00Z';
 
-/** Convierte un resultado de Spotify en una canción de muestra con fecha sintética. */
-export function sampleTrack(track: SpotifyTrack, date: IsoDate, now: Date): DailyTrack {
+/** La muestra integrada con sus fechas sintéticas. */
+export const builtInSample = (): RehearsalSample[] =>
+  BUILT_IN_SAMPLE.map((song, index) => ({ ...song, date: BUILT_IN_SAMPLE_DATES[index]! }));
+
+/** Edición en memoria para una canción de muestra: solo datos propios y una grabación sintética. */
+export function sampleTrack(song: RehearsalSample, recordingId: string, now: Date): DailyTrack {
   return {
-    date,
-    title: track.title,
-    artist: track.artist,
-    album: track.album,
-    releaseYear: track.releaseYear,
-    spotifyTrackId: track.id,
-    spotifyUrl: `https://open.spotify.com/track/${track.id}`,
-    spotifyArtistId: track.artistId,
+    date: song.date,
+    title: song.title,
+    artist: song.artist,
+    album: song.album ?? 'Sample',
+    releaseYear: 2000,
     selectionCriterion: 'manual',
     description:
       'Canción de muestra para ensayar la sincronización de la playlist; no forma parte del catálogo.',
     createdAt: now.toISOString(),
+    workId: recordingId,
+    recordingId,
   };
 }

@@ -15,7 +15,7 @@ import {
   createSpotifyPlaylistClient,
 } from '../../src/spotify/playlist-client.ts';
 import { InMemoryTrackRepository } from '../../src/tracks/in-memory-repository.ts';
-import { preparedTrack, spotifyId } from '../support/music.ts';
+import { edition, fakeResolver, trackId as spotifyId } from './support.ts';
 
 const PLAYLIST_ID = 'pl00000000000000000001';
 const NOW = '2027-01-04T12:30:00Z'; // última elegible: 2027-01-03
@@ -99,13 +99,14 @@ function setup(options: { days?: number; existingPlaylist?: boolean } = {}) {
   const start = new Date('2027-01-01T00:00:00Z');
   const tracks = Array.from({ length: days }, (_, i) => {
     const date = new Date(start.getTime() + i * 86_400_000).toISOString().slice(0, 10);
-    return preparedTrack(date, i + 1);
+    return edition(date, i + 1);
   });
   const state = new InMemoryPlaylistState();
   const deps: SyncDependencies = {
     tracks: new InMemoryTrackRepository(tracks),
     state,
     playlists,
+    resolveEdition: fakeResolver().resolveEdition,
     now,
   };
   const posts = (path?: string) =>
@@ -179,10 +180,14 @@ describe('presupuesto de escritura (candado y deadline de la Lambda)', () => {
     };
     ctx.deps.now = () => new Date(ctx.clock.ms + 100 * 86_400_000); // todas elegibles
 
-    await expect(syncPlaylists(ctx.deps)).rejects.toBeInstanceOf(WriteBudgetExhaustedError);
+    await expect(syncPlaylists(ctx.deps, { maxResolutions: 200 })).rejects.toBeInstanceOf(
+      WriteBudgetExhaustedError,
+    );
 
     expect(ctx.posts()).toHaveLength(1);
     expect(ctx.playlist).toHaveLength(100);
+    // El cliente parte el bloque en POST de 100: el corte llega antes de confirmarlo entero, así
+    // que no se registra nada y la próxima ejecución adopta lo que ya esté.
     expect(await ctx.state.listSynced(2027)).toEqual([]);
     expect(await ctx.lockHeld()).toBe(false);
   });

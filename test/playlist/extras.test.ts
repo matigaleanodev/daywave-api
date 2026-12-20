@@ -14,74 +14,23 @@ import {
 import {
   AmbiguousSpotifyWriteError,
   createSpotifyPlaylistClient,
-  type SpotifyPlaylistClient,
 } from '../../src/spotify/playlist-client.ts';
 import { DEFAULT_HTTP_POLICY } from '../../src/shared/resilient-fetch.ts';
 import { InMemoryTrackRepository } from '../../src/tracks/in-memory-repository.ts';
 import type { DailyTrack } from '../../src/tracks/types.ts';
-import { preparedTrack, spotifyId } from '../support/music.ts';
+import {
+  at,
+  days,
+  edition,
+  extra,
+  extraTrackId as extraTrack,
+  fakePlaylists,
+  fakeResolver,
+  SPOTIFY_TRACE,
+  trackId as spotifyId,
+} from './support.ts';
 
-const at = (iso: string) => new Date(iso);
 const PL = 'id-Daywave 2027';
-
-/** Cliente sintético: nunca llama a Spotify. `failOn` simula un fallo en el n-ésimo POST. */
-function fakePlaylists(initial: Record<string, (string | null)[]> = {}) {
-  const lists = new Map<string, (string | null)[]>(Object.entries(initial));
-  const failures: { onCall: number; error: Error }[] = [];
-  let posts = 0;
-  const client = {
-    findOwnedByName: vi.fn((name: string) =>
-      Promise.resolve(
-        lists.has(`id-${name}`)
-          ? { id: `id-${name}`, url: `https://open.spotify.com/playlist/id-${name}` }
-          : null,
-      ),
-    ),
-    create: vi.fn(({ name }: { name: string }) => {
-      lists.set(`id-${name}`, []);
-      return Promise.resolve({
-        id: `id-${name}`,
-        url: `https://open.spotify.com/playlist/id-${name}`,
-      });
-    }),
-    listItems: vi.fn((id: string) => Promise.resolve([...(lists.get(id) ?? [])])),
-    addTracks: vi.fn(
-      (id: string, ids: readonly string[], position?: number, guard?: (n: number) => void) => {
-        guard?.(0);
-        posts += 1;
-        const failure = failures.find((item) => item.onCall === posts);
-        if (failure && failure.error instanceof AmbiguousSpotifyWriteError) {
-          // La escritura se aplicó, pero la respuesta se perdió.
-          const list = [...(lists.get(id) ?? [])];
-          list.splice(position ?? list.length, 0, ...ids);
-          lists.set(id, list);
-          return Promise.reject(failure.error);
-        }
-        if (failure) return Promise.reject(failure.error);
-        const list = [...(lists.get(id) ?? [])];
-        list.splice(position ?? list.length, 0, ...ids);
-        lists.set(id, list);
-        return Promise.resolve();
-      },
-    ),
-  };
-  return {
-    client: client as unknown as SpotifyPlaylistClient,
-    lists,
-    spies: client,
-    failOn: (onCall: number, error: Error) => failures.push({ onCall, error }),
-  };
-}
-
-const extraTrack = (n: number) => spotifyId(900 + n);
-
-const extra = (
-  date: string,
-  id: string,
-  publishAt: string,
-  n: number,
-  overrides: Partial<PlaylistExtra> = {},
-): PlaylistExtra => ({ date, id, publishAt, spotifyTrackId: extraTrack(n), ...overrides });
 
 interface FakeSource extends ExtraPlaylistSource {
   items: PlaylistExtra[];
@@ -106,20 +55,17 @@ function setup(
 ) {
   const state = new InMemoryPlaylistState();
   const extrasSource = source(extras);
+  const resolver = fakeResolver();
   const deps: SyncDependencies = {
     tracks: new InMemoryTrackRepository(tracks),
     extras: extrasSource,
     state,
     playlists: playlists.client,
+    resolveEdition: resolver.resolveEdition,
     now: () => at(now),
   };
-  return { deps, state, extrasSource, ...playlists };
+  return { deps, state, extrasSource, resolver, ...playlists };
 }
-
-const days = (from: number, to: number) =>
-  Array.from({ length: to - from + 1 }, (_, index) =>
-    preparedTrack(`2027-01-${String(from + index).padStart(2, '0')}`, from + index),
-  );
 
 describe('syncPlaylists con ediciones extraordinarias', () => {
   it('agrega la extraordinaria después de la ordinaria de su fecha y antes de la del día siguiente', async () => {
@@ -164,7 +110,8 @@ describe('syncPlaylists con ediciones extraordinarias', () => {
 
     expect(ctx.lists.get(PL)).not.toContain(extraTrack(1));
     expect(report.years[0]?.added).not.toContain('2027-01-02#ext_a');
-    expect(report.skippedIncomplete).not.toContain('2027-01-02#ext_a');
+    expect(report.skippedUnlinked).not.toContain('2027-01-02#ext_a');
+    expect(ctx.resolver.calls).not.toContain('2027-01-02#ext_a');
   });
 
   it('nunca agrega una extraordinaria de fecha futura ni anterior al lanzamiento', async () => {
@@ -251,17 +198,19 @@ describe('syncPlaylists con ediciones extraordinarias', () => {
     await syncPlaylists(ctx.deps);
 
     const synced = await ctx.state.listSynced(2027);
-    expect(synced.find((entry) => entry.date === '2027-01-01' && !entry.extraId)).toMatchObject({
-      spotifyTrackId: spotifyId(1),
+    expect(synced.find((entry) => entry.date === '2027-01-01' && !entry.extraId)).toEqual({
+      date: '2027-01-01',
+      syncedAt: '2027-01-03T12:00:00.000Z',
       origin: 'added',
     });
-    expect(synced.find((entry) => entry.extraId === 'ext_a')).toMatchObject({
+    expect(synced.find((entry) => entry.extraId === 'ext_a')).toEqual({
       date: '2027-01-01',
       extraId: 'ext_a',
-      spotifyTrackId: extraTrack(1),
+      syncedAt: '2027-01-03T12:00:00.000Z',
       origin: 'added',
     });
     expect(synced).toHaveLength(3);
+    expect(JSON.stringify(synced)).not.toMatch(SPOTIFY_TRACE);
   });
 
   it('agregar extraordinarias no cambia la playlist ni el estado de las ordinarias', async () => {
@@ -277,7 +226,7 @@ describe('syncPlaylists con ediciones extraordinarias', () => {
     const ordinaryOf = async (state: InMemoryPlaylistState) =>
       (await state.listSynced(2027))
         .filter((entry) => !entry.extraId)
-        .map(({ date, spotifyTrackId, origin }) => ({ date, spotifyTrackId, origin }));
+        .map(({ date, origin }) => ({ date, origin }));
     expect(await ordinaryOf(withExtras.state)).toEqual(await ordinaryOf(without.state));
     expect(withExtras.lists.get(PL)?.filter((id) => id !== extraTrack(1))).toEqual(
       without.lists.get(PL),
@@ -333,7 +282,7 @@ describe('syncPlaylists con ediciones extraordinarias', () => {
     const report = await syncPlaylists(ctx.deps);
 
     expect(ctx.lists.get(PL)).toEqual([manual, spotifyId(1), extraTrack(1), null, spotifyId(2)]);
-    expect(report.years[0]?.external).toBe(2);
+    expect(report.years[0]?.playlistItems).toBe(4);
   });
 
   it('adopta una extraordinaria agregada a mano sin duplicarla', async () => {
@@ -357,29 +306,27 @@ describe('syncPlaylists con ediciones extraordinarias', () => {
   it('no agrega dos veces una canción que ya aparece como ordinaria', async () => {
     const ctx = setup(
       days(1, 2),
-      [
-        extra('2027-01-02', 'ext_a', '2027-01-02T18:00:00.000Z', 0, {
-          spotifyTrackId: spotifyId(1),
-        }),
-      ],
+      [extra('2027-01-02', 'ext_a', '2027-01-02T18:00:00.000Z', 0, { recordingId: 'r1' })],
       '2027-01-03T12:00:00Z',
     );
 
-    await syncPlaylists(ctx.deps);
+    const report = await syncPlaylists(ctx.deps);
 
     expect(ctx.lists.get(PL)).toEqual([spotifyId(1), spotifyId(2)]);
+    expect(report.years[0]?.shared).toEqual(['2027-01-02#ext_a']);
   });
 
-  it('informa como incompleta una extraordinaria publicada sin enlace de reproducción', async () => {
+  it('informa una extraordinaria publicada sin grabación propia y no la resuelve', async () => {
     const ctx = setup(
       days(1, 1),
-      [extra('2027-01-01', 'ext_a', '2027-01-01T18:00:00.000Z', 1, { spotifyTrackId: '' })],
+      [extra('2027-01-01', 'ext_a', '2027-01-01T18:00:00.000Z', 1, { recordingId: undefined })],
       '2027-01-02T12:00:00Z',
     );
 
     const report = await syncPlaylists(ctx.deps);
 
-    expect(report.skippedIncomplete).toEqual(['2027-01-01#ext_a']);
+    expect(report.skippedUnlinked).toEqual(['2027-01-01#ext_a']);
+    expect(ctx.resolver.calls).toEqual(['2027-01-01']);
     expect(ctx.lists.get(PL)).toEqual([spotifyId(1)]);
   });
 
@@ -398,7 +345,13 @@ describe('syncPlaylists con ediciones extraordinarias', () => {
     );
 
     await expect(syncPlaylists(ctx.deps)).rejects.toThrow('network down');
-    expect(await ctx.state.listSynced(2027)).toEqual([]);
+    // Lo confirmado queda registrado (adoptadas y primer bloque); el bloque fallido, no.
+    expect((await ctx.state.listSynced(2027)).map((e) => [e.date, e.extraId, e.origin])).toEqual([
+      ['2027-01-01', undefined, 'adopted'],
+      ['2027-01-03', undefined, 'adopted'],
+      ['2027-01-01', 'ext_a', 'added'],
+      ['2027-01-02', undefined, 'added'],
+    ]);
 
     const report = await syncPlaylists(ctx.deps);
 
@@ -410,12 +363,10 @@ describe('syncPlaylists con ediciones extraordinarias', () => {
       extraTrack(3),
     ]);
     expect(report.years[0]?.added).toEqual(['2027-01-03#ext_c']);
-    expect(report.years[0]?.adopted).toEqual(
-      expect.arrayContaining(['2027-01-01#ext_a', '2027-01-02']),
-    );
+    expect(report.years[0]?.adopted).toEqual([]);
   });
 
-  it('sin margen de escritura corta antes de agregar la extraordinaria y no registra nada', async () => {
+  it('sin margen corta antes de resolver y escribir la extraordinaria y no registra nada', async () => {
     const ctx = setup(
       days(1, 1),
       [extra('2027-01-01', 'ext_a', '2027-01-01T18:00:00.000Z', 1)],
@@ -423,12 +374,39 @@ describe('syncPlaylists con ediciones extraordinarias', () => {
       fakePlaylists({ [PL]: [spotifyId(1)] }),
     );
 
+    const report = await syncPlaylists(ctx.deps, {
+      deadlineMs: Date.parse('2027-01-02T12:00:10Z'),
+    });
+
+    expect(report.years[0]?.deferred).toEqual(['2027-01-01', '2027-01-01#ext_a']);
+    expect(ctx.resolver.resolveEdition).not.toHaveBeenCalled();
+    expect(ctx.spies.addTracks).not.toHaveBeenCalled();
+    expect(ctx.lists.get(PL)).toEqual([spotifyId(1)]);
+    expect(await ctx.state.listSynced(2027)).toEqual([]);
+  });
+
+  it('si la resolución consume el margen, no escribe y lo informa', async () => {
+    const clock = { ms: Date.parse('2027-01-02T12:00:00Z') };
+    const ctx = setup(
+      days(1, 1),
+      [extra('2027-01-01', 'ext_a', '2027-01-01T18:00:00.000Z', 1)],
+      '2027-01-02T12:00:00Z',
+      fakePlaylists({ [PL]: [spotifyId(1)] }),
+    );
+    ctx.deps.now = () => new Date(clock.ms);
+    const slow = ctx.deps.resolveEdition;
+    // Cada resolución tarda 40 s: tras la segunda ya no hay margen para escribir.
+    ctx.deps.resolveEdition = (item, scope) => {
+      clock.ms += 40_000;
+      return slow(item, scope);
+    };
+
     await expect(
-      syncPlaylists(ctx.deps, { deadlineMs: Date.parse('2027-01-02T12:00:10Z') }),
+      syncPlaylists(ctx.deps, { deadlineMs: clock.ms + 100_000 }),
     ).rejects.toBeInstanceOf(WriteBudgetExhaustedError);
 
     expect(ctx.lists.get(PL)).toEqual([spotifyId(1)]);
-    expect(await ctx.state.listSynced(2027)).toEqual([]);
+    expect((await ctx.state.listSynced(2027)).some((e) => e.extraId === 'ext_a')).toBe(false);
   });
 
   it('ante una escritura ambigua conserva el candado y la siguiente ejecución adopta sin duplicar', async () => {
@@ -450,41 +428,53 @@ describe('syncPlaylists con ediciones extraordinarias', () => {
     now.value = new Date(Date.parse(now.value) + LOCK_TTL_MS).toISOString();
     const report = await syncPlaylists(ctx.deps);
 
-    // La ordinaria previa tampoco llegó a registrarse en la ejecución cortada.
-    expect(report.years[0]?.adopted).toEqual(['2027-01-01', '2027-01-01#ext_a']);
+    // La ordinaria ya estaba y se registró antes de escribir; la extraordinaria se resuelve otra
+    // vez, se encuentra en la playlist real y se adopta: nunca se reenvía a ciegas.
+    expect(report.years[0]?.adopted).toEqual(['2027-01-01#ext_a']);
     expect(report.years[0]?.added).toEqual([]);
     expect(ctx.lists.get(PL)).toEqual([spotifyId(1), extraTrack(1)]);
   });
 
-  it('si cambia el enlace de una extraordinaria agrega el nuevo y nunca quita el anterior solo', async () => {
+  it('si cambia la resolución de una extraordinaria registrada, la informa y no toca nada', async () => {
     const ctx = setup(
       days(1, 1),
       [extra('2027-01-01', 'ext_a', '2027-01-01T18:00:00.000Z', 1)],
       '2027-01-02T12:00:00Z',
     );
     await syncPlaylists(ctx.deps);
-    ctx.extrasSource.items = [extra('2027-01-01', 'ext_a', '2027-01-01T18:00:00.000Z', 2)];
+    ctx.resolver.set('e1', { kind: 'available', trackId: extraTrack(2) });
+    ctx.spies.addTracks.mockClear();
 
     const report = await syncPlaylists(ctx.deps);
 
-    // Como en las ordinarias: el ID anterior queda como ajeno y el nuevo va detrás de la ordinaria.
-    expect(ctx.lists.get(PL)).toEqual([spotifyId(1), extraTrack(2), extraTrack(1)]);
-    expect(report.years[0]).toMatchObject({
-      added: ['2027-01-01#ext_a'],
-      relinked: ['2027-01-01#ext_a'],
-      keptPrevious: [{ date: '2027-01-01', extraId: 'ext_a', reason: 'unverified-occurrence' }],
-    });
-    expect(
-      (await ctx.state.listSynced(2027)).find((entry) => entry.extraId === 'ext_a'),
-    ).toMatchObject({
-      spotifyTrackId: extraTrack(2),
-      leftovers: [{ spotifyTrackId: extraTrack(1), origin: 'added' }],
-    });
+    expect(ctx.lists.get(PL)).toEqual([spotifyId(1), extraTrack(1)]);
+    expect(ctx.spies.addTracks).not.toHaveBeenCalled();
+    expect(ctx.spies.removeTracks).not.toHaveBeenCalled();
+    expect(report.years[0]?.drift).toEqual([
+      { key: '2027-01-01#ext_a', verdict: 'not-in-playlist' },
+    ]);
+  });
+
+  it('una extraordinaria ambigua se omite y se informa sin registrarla', async () => {
+    const ctx = setup(
+      days(1, 1),
+      [extra('2027-01-01', 'ext_a', '2027-01-01T18:00:00.000Z', 1)],
+      '2027-01-02T12:00:00Z',
+    );
+    ctx.resolver.set('e1', { kind: 'ambiguous', reasons: ['other-version'] });
+
+    const report = await syncPlaylists(ctx.deps);
+
+    expect(report.years[0]?.unresolved).toEqual([
+      { key: '2027-01-01#ext_a', verdict: 'ambiguous' },
+    ]);
+    expect(ctx.lists.get(PL)).toEqual([spotifyId(1)]);
+    expect((await ctx.state.listSynced(2027)).some((e) => e.extraId === 'ext_a')).toBe(false);
   });
 
   it('una extraordinaria del 31 de diciembre va a la playlist de su año', async () => {
     const ctx = setup(
-      [preparedTrack('2027-12-31', 1), preparedTrack('2028-01-01', 2)],
+      [edition('2027-12-31', 1), edition('2028-01-01', 2)],
       [extra('2027-12-31', 'ext_a', '2027-12-31T23:30:00.000Z', 1)],
       '2028-01-02T12:00:00Z',
     );
@@ -571,7 +561,7 @@ describe('extraordinarias con el cliente real de Spotify simulado', () => {
     });
 
     const report = await syncPlaylists({
-      tracks: new InMemoryTrackRepository([preparedTrack('2027-01-01', 1)]),
+      tracks: new InMemoryTrackRepository([edition('2027-01-01', 1)]),
       extras: source([extra('2027-01-01', 'ext_a', '2027-01-01T18:00:00.000Z', 1)]),
       state,
       playlists: createSpotifyPlaylistClient({
@@ -579,6 +569,7 @@ describe('extraordinarias con el cliente real de Spotify simulado', () => {
         policy: DEFAULT_HTTP_POLICY,
         http: { fetch: fetchMock as unknown as typeof fetch, sleep, random: () => 0.5 },
       }),
+      resolveEdition: fakeResolver().resolveEdition,
       now: () => new Date(clock.ms),
     });
 
@@ -590,25 +581,33 @@ describe('extraordinarias con el cliente real de Spotify simulado', () => {
 });
 
 describe('createExtraPlaylistSource', () => {
-  it('toma del dominio solo identidad, instante y enlace, también de las futuras', async () => {
+  it('toma del dominio solo identidad, instante y grabación propia, también de las futuras', async () => {
     const stored = {
       id: 'ext_AAAAAAAAAAAA',
       editionDate: '2027-03-10',
       publishAt: '2027-03-10T15:00:00.000Z',
+      workId: 'w1',
+      recordingId: 'r1',
+      // Campos legados de Spotify en el registro guardado: nunca se copian.
       spotifyTrackId: extraTrack(1),
+      spotifyUrl: `https://open.spotify.com/track/${extraTrack(1)}`,
       title: 'Title',
       request: { reason: 'motivo interno', actor: 'mati' },
     };
     const reader = { listExtras: vi.fn(() => Promise.resolve([stored])) };
 
-    await expect(createExtraPlaylistSource(reader).listForPlaylist()).resolves.toEqual([
+    const listed = await createExtraPlaylistSource(reader).listForPlaylist();
+
+    expect(listed).toEqual([
       {
         date: '2027-03-10',
         id: 'ext_AAAAAAAAAAAA',
         publishAt: '2027-03-10T15:00:00.000Z',
-        spotifyTrackId: extraTrack(1),
+        workId: 'w1',
+        recordingId: 'r1',
       },
     ]);
+    expect(JSON.stringify(listed)).not.toMatch(SPOTIFY_TRACE);
     expect(reader.listExtras).toHaveBeenCalledWith();
   });
 });
