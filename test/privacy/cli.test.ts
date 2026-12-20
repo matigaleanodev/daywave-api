@@ -95,6 +95,20 @@ describe('scripts/spotify-purge (CLI)', () => {
     expect(both.createClient).not.toHaveBeenCalled();
   });
 
+  it('en GitHub Actions usa las credenciales OIDC del job sin perfil', async () => {
+    const h = harness([]);
+    h.deps.env = { GITHUB_ACTIONS: 'true', AWS_ACCESS_KEY_ID: 'fixture-key' };
+    expect(await runSpotifyPurgeCli([], h.deps)).toBe(0);
+    expect(h.createClient).toHaveBeenCalledWith({ region: 'us-east-1' });
+    expect(h.output()).toContain('target: tracks365-tracks (us-east-1, github-oidc) — dry-run');
+    expect(h.output()).not.toContain('fixture-key');
+    // Fuera de GitHub Actions, unas credenciales sueltas en el entorno no alcanzan.
+    const local = harness([]);
+    local.deps.env = { AWS_ACCESS_KEY_ID: 'fixture-key' };
+    expect(await runSpotifyPurgeCli([], local.deps)).toBe(1);
+    expect(local.createClient).not.toHaveBeenCalled();
+  });
+
   it('acepta --table, --region y --profile', async () => {
     const h = harness([]);
     const args = [

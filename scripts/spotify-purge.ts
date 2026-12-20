@@ -9,6 +9,8 @@
 // Correr después de desplegar el código que ya no guarda datos de Spotify. Nunca imprime valores:
 // solo particiones, claves saneadas y rutas. Las escrituras de ítems exigen un rol de
 // TABLE_WRITER_ROLES (infra/delivery.ts): con un perfil SSO solo funcionan el ensayo y --verify.
+// En producción corre desde GitHub Actions (`editorial-load`, acciones spotify-purge-*) con el rol
+// `tracks365-spotify-purge` y sus credenciales OIDC, sin perfil.
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { REGION, TABLE_NAME } from '../infra/delivery.ts';
@@ -21,6 +23,6 @@ process.exit(
     out: (line) => console.log(line),
     err: (line) => console.error(line),
     createClient: ({ region, profile }) =>
-      DynamoDBDocumentClient.from(new DynamoDBClient({ region, profile })),
+      DynamoDBDocumentClient.from(new DynamoDBClient({ region, ...(profile && { profile }) })),
   }),
 );

@@ -14,8 +14,8 @@ export interface PurgeCliDependencies {
   env: Record<string, string | undefined>;
   out: (line: string) => void;
   err: (line: string) => void;
-  /** Crea el cliente real; las pruebas inyectan uno falso. */
-  createClient: (options: { region: string; profile: string }) => DynamoDBDocumentClient;
+  /** Crea el cliente real (sin `profile`: credenciales OIDC del job); las pruebas inyectan uno falso. */
+  createClient: (options: { region: string; profile?: string }) => DynamoDBDocumentClient;
   now?: () => Date;
   sleep?: (ms: number) => Promise<void>;
   pageSize?: number;
@@ -117,15 +117,20 @@ export async function runSpotifyPurgeCli(
     return 1;
   }
   const profile = values.profile ?? deps.env.AWS_PROFILE;
-  if (!profile) {
+  // En GitHub Actions (workflow editorial-load) las credenciales OIDC llegan por el entorno.
+  const oidc = deps.env.GITHUB_ACTIONS === 'true' && !!deps.env.AWS_ACCESS_KEY_ID;
+  if (!profile && !oidc) {
     deps.err('Set --profile or AWS_PROFILE: ambient credentials are not used on purpose.');
     return 1;
   }
   const mode: PurgeMode = values.write ? 'write' : values.verify ? 'verify' : 'dry-run';
-  deps.err(`target: ${table} (${region}, profile ${profile}) — ${mode}`);
+  deps.err(
+    `target: ${table} (${region}, ${profile ? `profile ${profile}` : 'github-oidc'}) — ${mode}`,
+  );
 
   try {
-    const report = await runPurge(deps.createClient({ region, profile }), table, {
+    const client = deps.createClient({ region, ...(profile && { profile }) });
+    const report = await runPurge(client, table, {
       mode,
       ...(deps.now && { now: deps.now }),
       ...(deps.sleep && { sleep: deps.sleep }),
