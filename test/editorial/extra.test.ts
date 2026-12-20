@@ -404,7 +404,15 @@ describe('extraordinarias: reglas editoriales', () => {
           version: (link.version ?? 0) + 1,
           data: {
             ...(link.data as object),
-            availability: { status: 'unavailable', negatives: 2, attempts: 0 },
+            // Forma de A2: atada a la grabación y a su identificación, sin IDs de Spotify.
+            availability: {
+              recordingId: 'rec_1',
+              identification: 'verified',
+              tolerate: [],
+              status: 'unavailable',
+              negatives: 2,
+              attempts: 0,
+            },
           },
         },
         expect: link.version ?? 'absent',
