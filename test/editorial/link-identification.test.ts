@@ -86,6 +86,19 @@ describe('identificación propia (link) sin datos de Spotify', () => {
     expect((await linkOf(w)).availability).toBeUndefined();
   });
 
+  it('cambiar la identificación de una fecha visible exige override y motivo', async () => {
+    const w = world([work(1)]);
+    await w.service.assign('2027-01-01', await w.approved(1));
+    w.clock.now = new Date('2026-12-31T10:00:00Z');
+    const accepted = { identification: 'accepted', tolerate: ['other-version'] } as const;
+    await expect(w.service.link('rec_1', accepted)).rejects.toEqual(code('ALREADY_VISIBLE'));
+    await expect(w.service.link('rec_1', accepted, {}, { override: true })).rejects.toEqual(
+      code('ALREADY_VISIBLE'),
+    );
+    await w.service.link('rec_1', accepted, { reason: 'versión aprobada' }, { override: true });
+    expect(await linkOf(w)).toMatchObject(accepted);
+  });
+
   it('un LINK legado con trackId y url se tolera y nunca se copia', async () => {
     const w = world([work(1)]);
     const id = await w.approved(1, { link: false });

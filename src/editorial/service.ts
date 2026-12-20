@@ -2009,6 +2009,8 @@ export function createEditorialService({
       identification: LinkIdentification,
       command: Command = {},
       options: {
+        /** Con `reason`, permite cambiar la identificación de una grabación de una fecha visible. */
+        override?: boolean;
         work?: { id: string; expectedVersion: number; expectedLinkVersion: number };
       } = {},
     ) {
@@ -2017,7 +2019,12 @@ export function createEditorialService({
       const requested = (parsed as Extract<typeof parsed, { ok: true }>).value;
       return execute<Link>(
         'link',
-        { recordingId, ...requested, ...(options.work && { work: options.work }) },
+        {
+          recordingId,
+          ...requested,
+          ...(options.work && { work: options.work }),
+          ...(options.override && { override: true }),
+        },
         command,
         async (tx) => {
           onlyMati(tx.actor);
@@ -2051,6 +2058,16 @@ export function createEditorialService({
               );
             }
           }
+          const dates = (await entryList())
+            .flatMap((e) => (e.recordingId === recordingId && e.date ? [e.date] : []))
+            .sort();
+          // Las tolerancias cambian qué pista se resuelve: una fecha visible exige override y motivo.
+          const published = dates.find(visible);
+          if (published && !(options.override && command.reason?.trim()))
+            fail(
+              'ALREADY_VISIBLE',
+              `${published} ya es visible: cambiar su identificación exige --override y --reason`,
+            );
           // Del ítem anterior solo se lee la identificación (un legado puede traer trackId/url).
           const before = await tx.uow.get<LinkWithAvailability>('LINK', key);
           const previous = before ? identificationOf(before) : undefined;
@@ -2072,9 +2089,6 @@ export function createEditorialService({
             },
             after: { identification: requested.identification, tolerate: requested.tolerate ?? [] },
           });
-          const dates = (await entryList())
-            .flatMap((e) => (e.recordingId === recordingId && e.date ? [e.date] : []))
-            .sort();
           return { data: link, publication: await syncAll(tx, dates) };
         },
       );

@@ -47,7 +47,7 @@ export const EDITORIAL_USAGE = `Uso: node scripts/editorial.ts <orden>
   work-add --title=T --artist=A [--album=D --year=N] --reason=M   (API protegida)
   work-correct <id> --field=title|album|year|genre|work-mbid --value=V --source=S --expected-version=N --reason=M
   work-enrich <id> --expected-version=N --reason=M   (MusicBrainz, ListenBrainz y Wikidata)
-  link <grabacion> --identification=verified|accepted [--tolerate=motivo,motivo]   (API: --work=W --expected-version=N --expected-link-version=L)
+  link <grabacion> --identification=verified|accepted [--tolerate=motivo,motivo] [--override]   (API: --work=W --expected-version=N --expected-link-version=L)
       (identificación propia; nunca IDs, URI ni URL de Spotify. Tolerancias: duration-unknown, duration-mismatch, other-version, title-mismatch)
   revalidate   (reproyecta lo programado con el catálogo actual)
   entries | show <entrada> | calendar --from=F --to=F | why <fecha>
@@ -339,7 +339,10 @@ export async function runEditorialCli(
       unpin: () => service.setPinned(need(first, 'la fecha'), false, command),
       veto: () => veto(true),
       unveto: () => veto(false),
-      link: () => service.link(need(first, 'la grabación'), identificationFromCli(values), command),
+      link: () =>
+        service.link(need(first, 'la grabación'), identificationFromCli(values), command, {
+          override: values.override,
+        }),
       revalidate: () => service.revalidate(command),
       entries: () => service.entries(),
       show: () => service.show(need(first, 'la entrada')),

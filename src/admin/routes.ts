@@ -266,6 +266,7 @@ export function createAdminRoutes({
         recordingId,
         identification,
         tolerate,
+        override,
         ...command
       } = readBody(event, {
         ...DECISION_FIELDS,
@@ -274,6 +275,7 @@ export function createAdminRoutes({
         recordingId: { ...ID_FIELD, required: true },
         identification: { kind: 'string', max: 20, required: true },
         tolerate: { kind: 'ids', maxItems: TOLERABLE_REASONS.length },
+        override: { kind: 'boolean' },
       });
       if (identification !== 'verified' && identification !== 'accepted')
         throw invalidBody('identification must be verified or accepted');
@@ -291,7 +293,10 @@ export function createAdminRoutes({
           recordingId,
           { identification, ...(tolerate && { tolerate }) },
           commandOf(event, command),
-          { work: { id: pathId(event), expectedVersion, expectedLinkVersion } },
+          {
+            work: { id: pathId(event), expectedVersion, expectedLinkVersion },
+            ...(override !== undefined && { override }),
+          },
         ),
       );
     },

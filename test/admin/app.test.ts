@@ -707,6 +707,33 @@ describe('contrato administrativo 06b', () => {
     expect(await w.store.get('LINK', 'spotify#rec_1')).toBeNull();
   });
 
+  it('la identificación de una fecha visible exige override y motivo', async () => {
+    const { call, w } = setup();
+    await w.service.assign('2027-01-01', await w.approved(1));
+    w.clock.now = new Date('2026-12-31T10:00:00Z');
+    const { version } = (await w.store.get('WORK', 'wrk_1'))!;
+    const linkVersion = (await w.store.get('LINK', 'spotify#rec_1'))?.version ?? 0;
+    const body = (requestId: string, extra: object = {}) => ({
+      recordingId: 'rec_1',
+      identification: 'accepted',
+      tolerate: ['other-version'],
+      expectedVersion: version,
+      expectedLinkVersion: linkVersion,
+      reason: 'versión aprobada',
+      requestId,
+      ...extra,
+    });
+    const refused = await call('PUT', '/api/admin/works/wrk_1/spotify', {
+      body: body('req-link-visible-0001'),
+    });
+    expect(refused.status).toBe(410);
+    expect(refused.body.error).toMatchObject({ code: 'ALREADY_VISIBLE' });
+    const allowed = await call('PUT', '/api/admin/works/wrk_1/spotify', {
+      body: body('req-link-visible-0002', { override: true }),
+    });
+    expect(allowed.status).toBe(200);
+  });
+
   it.each([
     [{ identification: 'accepted' }, /at least one tolerate/],
     [{ identification: 'verified', tolerate: ['other-version'] }, /does not accept tolerate/],

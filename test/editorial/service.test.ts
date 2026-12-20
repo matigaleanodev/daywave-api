@@ -762,12 +762,18 @@ describe('regresiones de la revisión', () => {
   );
 
   it('cambiar la identificación de una edición visible no altera lo que se ve', async () => {
-    // Ya no hay un ID mostrado que proteger: la proyección solo lleva datos editoriales propios.
+    // La proyección solo lleva datos editoriales propios; el cambio exige override y motivo
+    // porque las tolerancias pueden cambiar qué pista se resuelve al reproducir.
     const w = world([work(1)]);
     await w.service.assign('2027-01-01', await w.approved(1));
     w.clock.now = new Date('2027-01-02T12:00:00Z');
     const shown = await w.projected();
-    await w.service.link('rec_1', { identification: 'accepted', tolerate: ['duration-unknown'] });
+    await w.service.link(
+      'rec_1',
+      { identification: 'accepted', tolerate: ['duration-unknown'] },
+      { reason: 'duración desconocida aprobada' },
+      { override: true },
+    );
     expect(await w.projected()).toEqual(shown);
   });
 

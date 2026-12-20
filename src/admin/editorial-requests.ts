@@ -126,6 +126,7 @@ export function editorialRequest(
         ...(tolerate && { tolerate }),
         expectedVersion: version(),
         expectedLinkVersion: integer(values['expected-link-version'], '--expected-link-version'),
+        ...(values.override && { override: true }),
       });
     }
     case 'entries':
