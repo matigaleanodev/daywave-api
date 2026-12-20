@@ -6,7 +6,8 @@
 // terminal y nada se guarda; su salida nunca se pega en herramientas de IA.
 // `verify-playback` resuelve bajo demanda (mercado AR) las ediciones programadas del tramo y los
 // respaldos del banco y muestra solo veredictos propios, sin IDs ni datos del proveedor: su salida
-// sí se puede compartir. No escribe nada (política de cero persistencia de Spotify).
+// sí se puede compartir. Cada línea lleva la grabación propia y, si es `ambiguous`, sus objeciones
+// (las tolerables se cargan con `editorial.ts link`). No escribe nada (cero persistencia).
 import { parseArgs } from 'node:util';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { SSMClient } from '@aws-sdk/client-ssm';
@@ -132,7 +133,10 @@ if (command === 'search') {
   });
   const counts = new Map<string, number>();
   for (const row of rows) {
-    console.log(`${row.key} · ${row.verdict}`);
+    const reasons = row.reasons?.length ? ` (${row.reasons.join(', ')})` : '';
+    console.log(
+      `${row.key} · ${row.verdict}${reasons}${row.recordingId ? ` · ${row.recordingId}` : ''}`,
+    );
     counts.set(row.verdict, (counts.get(row.verdict) ?? 0) + 1);
   }
   console.log([...counts].map(([verdict, count]) => `${verdict}: ${count}`).join(' · '));

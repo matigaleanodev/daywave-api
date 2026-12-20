@@ -12,6 +12,12 @@ import {
   type DynamoDBDocumentClient,
 } from '@aws-sdk/lib-dynamodb';
 import {
+  linkCommandOf,
+  plannedFor,
+  type IdentificationFile,
+  type PlannedIdentification,
+} from './identifications.ts';
+import {
   findSpotifyData,
   isLegacyIdKey,
   OWN_PLAYLIST_PARTITION,
@@ -48,8 +54,16 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const versionOf = (item: Item) => (typeof item.version === 'number' ? item.version : null);
 const topLevel = (path: string) => !/[.[]/.test(path);
 
-/** Enlace legado → forma propia: identificado, con `linkedAt` y sin nada del proveedor. */
-function planLink(item: Item, paths: string[], version: number | null): ItemPlan {
+/**
+ * Enlace legado → forma propia, sin nada del proveedor. Con identificación aprobada en el archivo
+ * de identificaciones, queda con esa identificación y sus tolerancias; sin ella, `verified`.
+ */
+function planLink(
+  item: Item,
+  paths: string[],
+  version: number | null,
+  planned: PlannedIdentification | undefined,
+): ItemPlan {
   if (!isRecord(item.data) || paths.some((path) => !path.startsWith('data.'))) {
     return { kind: 'manual', paths };
   }
@@ -60,7 +74,14 @@ function planLink(item: Item, paths: string[], version: number | null): ItemPlan
     delete data.availability;
     changed.push('data.availability');
   }
-  if (data.identification !== 'verified' && data.identification !== 'accepted') {
+  if (planned) {
+    if (data.identification !== planned.identification) changed.push('data.identification');
+    const before = Array.isArray(data.tolerate) ? [...(data.tolerate as string[])].sort() : [];
+    if (before.join(',') !== (planned.tolerate ?? []).join(',')) changed.push('data.tolerate');
+    data.identification = planned.identification;
+    if (planned.tolerate && planned.tolerate.length > 0) data.tolerate = [...planned.tolerate];
+    else delete data.tolerate;
+  } else if (data.identification !== 'verified' && data.identification !== 'accepted') {
     data.identification = 'verified';
     changed.push('data.identification');
   }
@@ -76,7 +97,7 @@ function planLink(item: Item, paths: string[], version: number | null): ItemPlan
 }
 
 /** Qué hacer con un ítem leído. Puro. `now` es el instante de la marca de depuración. */
-export function planItem(item: Item, now: string): ItemPlan {
+export function planItem(item: Item, now: string, identifications?: IdentificationFile): ItemPlan {
   const paths = findSpotifyData(item);
   if (paths.length === 0) return { kind: 'clean' };
   const { pk, date } = item;
@@ -85,7 +106,9 @@ export function planItem(item: Item, now: string): ItemPlan {
   if (isLegacyIdKey(pk, date)) return { kind: 'fix', paths, write: { type: 'delete', key } };
   // Una clave del ítem con forma de Spotify no se puede reescribir sin conocer la partición.
   if (paths.includes('pk') || paths.includes('date')) return { kind: 'manual', paths };
-  if (pk === 'LINK' && date.startsWith('spotify#')) return planLink(item, paths, version);
+  if (pk === 'LINK' && date.startsWith('spotify#')) {
+    return planLink(item, paths, version, plannedFor(identifications, date));
+  }
   if (isFlat(pk)) {
     if (!paths.every(topLevel)) return { kind: 'manual', paths };
     return {
@@ -148,6 +171,35 @@ export interface PurgeReport {
   manual: ItemKey[];
   /** Ítems que siguieron cambiando o fallando tras los reintentos. */
   conflicts: ItemKey[];
+  /**
+   * Solo con archivo de identificaciones: identificación con la que queda cada `LINK` legado que
+   * se limpia (claves propias, nunca valores).
+   */
+  links?: LinkOutcome[];
+  /** Solo con archivo de identificaciones: qué pasa con cada grabación listada. */
+  identifications?: ListedReport;
+}
+
+export interface LinkOutcome {
+  recordingId: string;
+  identification: PlannedIdentification['identification'];
+  tolerate?: string[];
+  /** `file`: la del archivo de identificaciones; `default`: la que deja la limpieza. */
+  from: 'file' | 'default';
+}
+
+/**
+ * Estado de una grabación del archivo: `purge` (la limpieza la deja así), `applied` (la dejó
+ * así esta corrida), `ok` (ya la tiene), `link` (ya tiene forma propia distinta: usar `command`),
+ * `missing` (no hay `LINK`), `manual` o `unresolved` (revisar a mano).
+ */
+export type ListedStatus =
+  'purge' | 'applied' | 'ok' | 'link' | 'missing' | 'manual' | 'unresolved';
+
+export interface ListedReport {
+  apply: (PlannedIdentification & { status: ListedStatus; command?: string })[];
+  /** Decisiones abiertas: no se aplican; la grabación queda como la deje la limpieza. */
+  pending: IdentificationFile['pending'];
 }
 
 export interface PurgeOptions {
@@ -157,6 +209,8 @@ export interface PurgeOptions {
   maxAttempts?: number;
   sleep?: (ms: number) => Promise<void>;
   pageSize?: number;
+  /** Identificaciones aprobadas para los `LINK` legados (archivo validado). */
+  identifications?: IdentificationFile;
 }
 
 const MAX_ATTEMPTS = 4;
@@ -239,7 +293,13 @@ export async function runPurge(
   table: string,
   options: PurgeOptions,
 ): Promise<PurgeReport> {
-  const { mode, now = () => new Date(), maxAttempts = MAX_ATTEMPTS, pageSize } = options;
+  const {
+    mode,
+    now = () => new Date(),
+    maxAttempts = MAX_ATTEMPTS,
+    pageSize,
+    identifications,
+  } = options;
   const sleep =
     options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const report: PurgeReport = {
@@ -251,7 +311,9 @@ export async function runPurge(
     partitions: {},
     manual: [],
     conflicts: [],
+    ...(identifications && { links: [] }),
   };
+  const listed = new Map<string, ListedStatus>();
 
   const record = (item: Item, plan: Exclude<ItemPlan, { kind: 'clean' }>) => {
     const partition = (report.partitions[safeKey(item).pk] ??= {
@@ -278,14 +340,18 @@ export async function runPurge(
     return (Item as Item | undefined) ?? null;
   };
 
-  const apply = async (first: Item, firstPlan: Extract<ItemPlan, { kind: 'fix' }>) => {
+  /** `true` si esta corrida escribió la corrección. */
+  const apply = async (
+    first: Item,
+    firstPlan: Extract<ItemPlan, { kind: 'fix' }>,
+  ): Promise<boolean> => {
     let plan: ItemPlan = firstPlan;
     const key = { pk: first.pk, date: first.date };
     for (let attempt = 1; ; attempt += 1) {
       try {
         await sendWrite(client, table, plan.write);
         report.applied += 1;
-        return;
+        return true;
       } catch (error) {
         const name = errorName(error);
         const conflict = name === 'ConditionalCheckFailedException';
@@ -297,17 +363,17 @@ export async function runPurge(
         }
         if (attempt >= maxAttempts) {
           report.conflicts.push(safeKey(key));
-          return;
+          return false;
         }
         if (!conflict) await sleep(BACKOFF_MS * attempt);
         const current = await read(key);
         // Otro proceso lo borró o ya lo dejó limpio: no queda nada que hacer.
-        if (!current) return;
-        const next = planItem(current, now().toISOString());
-        if (next.kind === 'clean') return;
+        if (!current) return false;
+        const next = planItem(current, now().toISOString(), identifications);
+        if (next.kind === 'clean') return false;
         if (next.kind === 'manual') {
           report.manual.push(safeKey(key));
-          return;
+          return false;
         }
         plan = next;
       }
@@ -327,20 +393,78 @@ export async function runPurge(
     for (const raw of page.Items ?? []) {
       const item = raw as Item;
       report.scanned += 1;
-      const plan = planItem(item, now().toISOString());
-      if (plan.kind === 'clean') continue;
+      const plan = planItem(item, now().toISOString(), identifications);
+      const isLink = item.pk === 'LINK' && item.date.startsWith('spotify#');
+      const planned = isLink ? plannedFor(identifications, item.date) : undefined;
+      if (plan.kind === 'clean') {
+        if (planned) listed.set(planned.recordingId, ownStatus(item, planned));
+        continue;
+      }
       report.found += 1;
       record(item, plan);
-      if (mode === 'write' && plan.kind === 'fix') await apply(item, plan);
+      if (report.links && isLink && plan.kind === 'fix' && plan.write.type === 'put') {
+        const data = plan.write.item.data as Record<string, unknown>;
+        report.links.push({
+          recordingId: item.date.slice('spotify#'.length),
+          identification: data.identification as LinkOutcome['identification'],
+          ...(Array.isArray(data.tolerate) && { tolerate: data.tolerate as string[] }),
+          from: planned ? 'file' : 'default',
+        });
+      }
+      let written = false;
+      if (mode === 'write' && plan.kind === 'fix') written = await apply(item, plan);
+      if (planned) {
+        listed.set(
+          planned.recordingId,
+          plan.kind === 'manual'
+            ? 'manual'
+            : mode !== 'write'
+              ? 'purge'
+              : written
+                ? 'applied'
+                : 'unresolved',
+        );
+      }
     }
     startKey = page.LastEvaluatedKey;
   } while (startKey);
+  if (identifications) {
+    report.identifications = {
+      apply: [...identifications.apply.values()].map((planned) => {
+        const status = listed.get(planned.recordingId) ?? 'missing';
+        return {
+          ...planned,
+          status,
+          ...(status === 'link' && { command: linkCommandOf(planned) }),
+        };
+      }),
+      pending: identifications.pending,
+    };
+  }
   return report;
 }
 
+/** Un `LINK` ya propio: ¿tiene la identificación del archivo? */
+function ownStatus(item: Item, planned: PlannedIdentification): ListedStatus {
+  const data = isRecord(item.data) ? item.data : {};
+  const tolerate = Array.isArray(data.tolerate) ? [...(data.tolerate as string[])].sort() : [];
+  const same =
+    data.identification === planned.identification &&
+    tolerate.join(',') === (planned.tolerate ?? []).join(',');
+  return same ? 'ok' : 'link';
+}
+
+const UNSETTLED: ListedStatus[] = ['link', 'missing', 'manual', 'unresolved'];
+
 /** Código de salida: `verify` falla si quedó algo; `write`, si quedó algo sin resolver. */
 export function exitCodeOf(report: PurgeReport): number {
-  if (report.mode === 'verify') return report.found > 0 ? 1 : 0;
-  if (report.mode === 'write') return report.manual.length + report.conflicts.length > 0 ? 2 : 0;
+  const listed = report.identifications?.apply ?? [];
+  if (report.mode === 'verify') {
+    return report.found > 0 || listed.some((entry) => entry.status !== 'ok') ? 1 : 0;
+  }
+  if (report.mode === 'write') {
+    const unsettled = listed.some((entry) => UNSETTLED.includes(entry.status));
+    return report.manual.length + report.conflicts.length > 0 || unsettled ? 2 : 0;
+  }
   return 0;
 }
