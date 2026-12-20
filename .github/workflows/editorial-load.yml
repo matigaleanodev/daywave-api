@@ -1,8 +1,10 @@
 name: editorial-load
 
-# Manual. Carga editorial inicial (editorial load / rollback) con el rol `tracks365-editorial-loader`.
-# Corre en el entorno `editorial-load`, que exige revisores. Los insumos (catálogo, programación,
-# aceptaciones, textos de X) viven en un prefijo privado de S3 y NUNCA en el repositorio.
+# Manual. Carga editorial inicial (editorial load / rollback), estado y activación del tick editorial
+# y resolución de avisos con el rol `tracks365-editorial-loader`; limpieza de datos de Spotify
+# (spotify-purge-*) con el rol temporal `tracks365-spotify-purge`. Corre en el entorno
+# `editorial-load`, que exige revisores. Los insumos (catálogo, programación, aceptaciones, textos de
+# X, identificaciones) viven en un prefijo privado de S3 y NUNCA en el repositorio.
 # Este repositorio es público: los logs, el resumen y los artefactos no llevan títulos, artistas ni
 # fechas de ediciones futuras; el informe completo se guarda en S3 y aquí solo salen conteos.
 on:
@@ -13,16 +15,39 @@ on:
         type: choice
         required: true
         default: dry-run
-        options: [dry-run, load, rollback, probe]
+        options:
+          [
+            dry-run,
+            load,
+            rollback,
+            probe,
+            tick-status,
+            tick-enable,
+            tick-disable,
+            alert-resolve,
+            spotify-purge-dry-run,
+            spotify-purge-write,
+            spotify-purge-verify,
+          ]
       run:
-        description: Identificador de la carga (prefijo editorial-load/<run>/ en S3); en probe, solo nombra el informe
+        description: Identificador (prefijo editorial-load/<run>/ en S3); en probe, tick-* y alert-resolve solo nombra el informe
         type: string
         required: true
       reason:
-        description: Motivo (solo rollback)
+        description: Motivo (obligatorio en rollback, tick-enable, tick-disable y alert-resolve)
         type: string
       inputs_sha256:
-        description: Hash del manifiesto de insumos que mostró el dry-run revisado (obligatorio en load y rollback)
+        description: Hash que mostró el ensayo revisado (load y rollback; spotify-purge-write con identificaciones)
+        type: string
+      alert_key:
+        description: Clave del aviso (solo alert-resolve)
+        type: string
+      identifications:
+        description: spotify-purge-*, usar editorial-load/<run>/identificaciones.json
+        type: boolean
+        default: false
+      confirm:
+        description: spotify-purge-write, nombre de la tabla (tracks365-tracks)
         type: string
 
 permissions: {}
@@ -33,7 +58,7 @@ concurrency:
 
 jobs:
   load:
-    if: github.repository == 'matigaleanodev/daywave-api' && github.ref == 'refs/heads/main'
+    if: github.repository == 'matigaleanodev/daywave-api' && github.ref == 'refs/heads/main' && !startsWith(inputs.action, 'spotify-purge-')
     runs-on: ubuntu-24.04
     environment: editorial-load
     timeout-minutes: 30
@@ -53,11 +78,30 @@ jobs:
       - name: Validar entradas
         env:
           REASON: ${{ inputs.reason }}
+          ALERT_KEY: ${{ inputs.alert_key }}
+          CONFIRM: ${{ inputs.confirm }}
+          USE_IDENTIFICATIONS: ${{ inputs.identifications }}
         run: |
           set -euo pipefail
           [[ "$RUN_ID" =~ ^[a-z0-9][a-z0-9-]{2,40}$ ]] || { echo "run inválido"; exit 1; }
-          if [ "$ACTION" = rollback ] && [ -z "$REASON" ]; then echo "rollback exige motivo"; exit 1; fi
-          if [ "$ACTION" != dry-run ] && [ "$ACTION" != probe ] && ! [[ "$EXPECTED_MANIFEST" =~ ^[0-9a-f]{64}$ ]]; then echo "load y rollback exigen inputs_sha256 del dry-run revisado"; exit 1; fi
+          if [ -n "$CONFIRM" ] || [ "$USE_IDENTIFICATIONS" = true ]; then
+            echo "confirm e identifications solo valen en spotify-purge-*"; exit 1
+          fi
+          case "$ACTION" in
+            rollback | tick-enable | tick-disable | alert-resolve)
+              [ -n "${REASON//[[:space:]]/}" ] || { echo "$ACTION exige motivo"; exit 1; } ;;
+          esac
+          case "$ACTION" in
+            load | rollback)
+              [[ "$EXPECTED_MANIFEST" =~ ^[0-9a-f]{64}$ ]] || { echo "load y rollback exigen inputs_sha256 del dry-run revisado"; exit 1; } ;;
+          esac
+          # La clave sigue la forma de src/editorial/alerts.ts; nunca se imprime.
+          key_re='^[a-z][a-z-]*(#[A-Za-z0-9_.:-]{1,80}){0,3}$'
+          if [ "$ACTION" = alert-resolve ]; then
+            [[ "$ALERT_KEY" =~ $key_re ]] || { echo "alert_key inválida"; exit 1; }
+          elif [ -n "$ALERT_KEY" ]; then
+            echo "alert_key solo vale en alert-resolve"; exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -78,7 +122,7 @@ jobs:
           test "$(jq -r .Account <<< "$identity")" = "$ACCOUNT"
           [[ "$(jq -r .Arn <<< "$identity")" == arn:aws:sts::$ACCOUNT:assumed-role/tracks365-editorial-loader/* ]]
       - name: Descargar insumos privados
-        if: inputs.action != 'probe'
+        if: inputs.action == 'dry-run' || inputs.action == 'load' || inputs.action == 'rollback'
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/in/catalog"
@@ -101,6 +145,23 @@ jobs:
           if [ "$ACTION" != dry-run ] && [ "$manifest" != "$EXPECTED_MANIFEST" ]; then
             echo "::error::Los insumos cambiaron desde el dry-run revisado"; exit 1
           fi
+      - name: Verificar que los insumos no traen datos de Spotify
+        if: inputs.action == 'dry-run' || inputs.action == 'load'
+        # Cero persistencia: una carga nunca vuelve a subir IDs, URI, URL ni portadas de Spotify.
+        # Solo informa rutas saneadas y conteos, nunca valores. El rollback de una carga anterior
+        # puede necesitar sus insumos originales, así que no se verifica.
+        run: |
+          set -euo pipefail
+          in="$RUNNER_TEMP/in"
+          files=()
+          for f in catalog/catalog.json catalog/import-run.json catalog/spotify-links.json \
+                   programacion.json aceptaciones.json textos-x.json; do
+            files+=(--check-file="$in/$f")
+          done
+          if ! node scripts/spotify-purge.ts "${files[@]}"; then
+            echo "::error::Hay insumos con datos de Spotify: regenerarlos con el formato propio"; exit 1
+          fi
+          echo "- insumos sin datos de Spotify" >> "$GITHUB_STEP_SUMMARY"
       - name: Backup previo de la tabla (solo escritura)
         if: inputs.action == 'load' || inputs.action == 'rollback'
         run: |
@@ -117,7 +178,7 @@ jobs:
           test "$status" = AVAILABLE
           echo "Backup disponible: $name" >> "$GITHUB_STEP_SUMMARY"
       - name: Ejecutar (el informe va solo a S3)
-        if: inputs.action != 'probe'
+        if: inputs.action == 'dry-run' || inputs.action == 'load' || inputs.action == 'rollback'
         env:
           # Texto libre: solo en este paso y sin títulos ni fechas de ediciones futuras.
           REASON: ${{ inputs.reason }}
@@ -132,8 +193,9 @@ jobs:
             load)     cmd=(load "${args[@]}" --write) ;;
             rollback) cmd=(rollback --dir="$in/catalog" --file="$in/programacion.json" --run="$RUN_ID" --reason="$REASON" --write) ;;
           esac
-          node scripts/editorial.ts "${cmd[@]}" > "$report" 2>&1
-          code=$?
+          # El shell del paso corre con -e: el código se captura para guardar el informe igual.
+          code=0
+          node scripts/editorial.ts "${cmd[@]}" > "$report" 2>&1 || code=$?
           if ! aws s3 cp --only-show-errors "$report" \
             "s3://$BUCKET/editorial-load/$RUN_ID/informes/$ACTION-${{ github.run_id }}.txt"; then
             echo "::error::No se pudo guardar el informe en S3; el código de salida fue $code"
@@ -155,3 +217,174 @@ jobs:
         # El script no aborta ante un código distinto de cero: guarda la matriz y el stderr en S3
         # (privado), resume solo conteos y sale con el código de la sonda.
         run: bash scripts/probe-run.sh --s3 "s3://$BUCKET/editorial-load/$RUN_ID/informes/probe-${{ github.run_id }}-${{ github.run_attempt }}"
+      - name: Tick editorial y avisos (el informe va solo a S3)
+        if: startsWith(inputs.action, 'tick-') || inputs.action == 'alert-resolve'
+        env:
+          # Texto libre: solo en este paso y sin títulos ni fechas de ediciones futuras.
+          REASON: ${{ inputs.reason }}
+          ALERT_KEY: ${{ inputs.alert_key }}
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/operacion.json"
+          err="$RUNNER_TEMP/operacion.stderr.txt"
+          case "$ACTION" in
+            tick-status)   cmd=(tick status --json) ;;
+            tick-enable)   cmd=(tick enable --reason="$REASON" --write --json) ;;
+            tick-disable)  cmd=(tick disable --reason="$REASON" --write --json) ;;
+            alert-resolve) cmd=(alerts resolve "$ALERT_KEY" --reason="$REASON" --write --json) ;;
+            *) exit 2 ;;
+          esac
+          code=0
+          node scripts/editorial.ts "${cmd[@]}" > "$out" 2> "$err" || code=$?
+          dest="s3://$BUCKET/editorial-load/$RUN_ID/informes/$ACTION-${{ github.run_id }}"
+          if ! { aws s3 cp --only-show-errors "$out" "$dest.json" &&
+                 aws s3 cp --only-show-errors "$err" "$dest.stderr.txt"; }; then
+            echo "::error::No se pudo guardar el informe en S3; el código de salida fue $code"
+            exit 1
+          fi
+          # Solo el estado: la configuración, los avisos y sus resúmenes (que pueden nombrar
+          # canciones o fechas futuras) quedan en S3. La clave del aviso tampoco se imprime.
+          case "$ACTION" in
+            tick-status) filter='"- modelo editorial activo: \(.editorialModel)",
+              "- tick habilitado: \(.enabled)", "- candado tomado: \(.locked)",
+              "- último tick: \(.lastRun.status // "ninguno") \(.lastRun.finishedAt // "")",
+              "- pasos: \(.lastRun.steps // [] | map("\(.name)=\(.status)") | join(", "))"' ;;
+            tick-*) filter='"- cambio: \(.changed)", "- escrito: \(.written)",
+              "- tick habilitado: \(.config.enabled)"' ;;
+            *) filter='"- cambio: \(.change)", "- nivel: \(.alert.level)",
+              "- estado: \(.alert.status)"' ;;
+          esac
+          {
+            echo "### editorial-load · $ACTION · $RUN_ID"
+            echo "- código de salida: $code"
+            jq -er "$filter" "$out" 2> /dev/null || echo "- sin salida JSON (ver el informe en S3)"
+            echo "- informe completo en S3: editorial-load/$RUN_ID/informes/"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          rm -f "$out" "$err"
+          exit "$code"
+
+  spotify-purge:
+    # Limpieza de datos de Spotify guardados con la política anterior (src/privacy/purge.ts). Rol
+    # temporal del estreno: se retira después (DEPLOYMENT.md). El ensayo y la verificación no
+    # escriben; la escritura exige confirm con el nombre de la tabla y hace un backup antes.
+    if: github.repository == 'matigaleanodev/daywave-api' && github.ref == 'refs/heads/main' && startsWith(inputs.action, 'spotify-purge-')
+    runs-on: ubuntu-24.04
+    environment: editorial-load
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: us-east-1
+      AWS_EC2_METADATA_DISABLED: 'true'
+      ACCOUNT: '650387442642'
+      BUCKET: tracks365-assets-650387442642-us-east-1
+      TABLE: tracks365-tracks
+      ACTION: ${{ inputs.action }}
+      RUN_ID: ${{ inputs.run }}
+      EXPECTED_SHA256: ${{ inputs.inputs_sha256 }}
+      CONFIRM: ${{ inputs.confirm }}
+      USE_IDENTIFICATIONS: ${{ inputs.identifications }}
+    steps:
+      - name: Validar entradas
+        env:
+          ALERT_KEY: ${{ inputs.alert_key }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[a-z0-9][a-z0-9-]{2,40}$ ]] || { echo "run inválido"; exit 1; }
+          [ -z "$ALERT_KEY" ] || { echo "alert_key solo vale en alert-resolve"; exit 1; }
+          if [ "$ACTION" = spotify-purge-write ]; then
+            [ "$CONFIRM" = "$TABLE" ] || { echo "spotify-purge-write exige confirm=$TABLE"; exit 1; }
+          elif [ -n "$CONFIRM" ]; then
+            echo "confirm solo vale en spotify-purge-write"; exit 1
+          fi
+          if [ "$USE_IDENTIFICATIONS" = true ]; then
+            if [ "$ACTION" = spotify-purge-write ] && ! [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "con identificaciones, spotify-purge-write exige inputs_sha256 del ensayo revisado"; exit 1
+            fi
+          elif [ -n "$EXPECTED_SHA256" ]; then
+            echo "inputs_sha256 solo vale con identifications"; exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: arn:aws:iam::650387442642:role/tracks365-spotify-purge
+          aws-region: us-east-1
+          allowed-account-ids: '650387442642'
+          role-session-name: tracks365-spotify-purge-${{ github.run_id }}
+      - name: Verificar identidad
+        run: |
+          set -euo pipefail
+          identity=$(aws sts get-caller-identity --output json)
+          test "$(jq -r .Account <<< "$identity")" = "$ACCOUNT"
+          [[ "$(jq -r .Arn <<< "$identity")" == arn:aws:sts::$ACCOUNT:assumed-role/tracks365-spotify-purge/* ]]
+      - name: Descargar el archivo de identificaciones
+        if: inputs.identifications
+        # Queda atado al ensayo revisado por su hash; solo se imprime ese hash.
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/in"
+          aws s3 cp --only-show-errors "s3://$BUCKET/editorial-load/$RUN_ID/identificaciones.json" \
+            "$RUNNER_TEMP/in/identificaciones.json"
+          sha=$(sha256sum "$RUNNER_TEMP/in/identificaciones.json" | cut -d' ' -f1)
+          echo "- hash del archivo de identificaciones: $sha" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$ACTION" = spotify-purge-write ] && [ "$sha" != "$EXPECTED_SHA256" ]; then
+            echo "::error::El archivo de identificaciones cambió desde el ensayo revisado"; exit 1
+          fi
+      - name: Backup previo de la tabla (solo escritura)
+        if: inputs.action == 'spotify-purge-write'
+        run: |
+          set -euo pipefail
+          name="spotify-purge-$RUN_ID-${{ github.run_id }}"
+          arn=$(aws dynamodb create-backup --table-name "$TABLE" --backup-name "$name" \
+            --query BackupDetails.BackupArn --output text)
+          for _ in $(seq 1 60); do
+            status=$(aws dynamodb describe-backup --backup-arn "$arn" \
+              --query BackupDescription.BackupDetails.BackupStatus --output text)
+            [ "$status" = AVAILABLE ] && break
+            sleep 10
+          done
+          test "$status" = AVAILABLE
+          echo "Backup disponible: $name" >> "$GITHUB_STEP_SUMMARY"
+      - name: Ejecutar la limpieza (el informe va solo a S3)
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/spotify-purge.json"
+          err="$RUNNER_TEMP/spotify-purge.stderr.txt"
+          args=()
+          if [ "$USE_IDENTIFICATIONS" = true ]; then
+            args+=(--identifications="$RUNNER_TEMP/in/identificaciones.json")
+          fi
+          case "$ACTION" in
+            spotify-purge-dry-run) ;;
+            spotify-purge-write) args+=(--write --confirm="$CONFIRM") ;;
+            spotify-purge-verify) args+=(--verify) ;;
+            *) exit 2 ;;
+          esac
+          code=0
+          node scripts/spotify-purge.ts "${args[@]}" > "$out" 2> "$err" || code=$?
+          dest="s3://$BUCKET/editorial-load/$RUN_ID/informes/$ACTION-${{ github.run_id }}"
+          if ! { aws s3 cp --only-show-errors "$out" "$dest.json" &&
+                 aws s3 cp --only-show-errors "$err" "$dest.stderr.txt"; }; then
+            echo "::error::No se pudo guardar el informe en S3; el código de salida fue $code"
+            exit 1
+          fi
+          # Solo conteos por partición: las claves de los ítems (fechas de ediciones futuras) y las
+          # grabaciones del archivo de identificaciones quedan en S3.
+          {
+            echo "### editorial-load · $ACTION · $RUN_ID"
+            echo "- código de salida: $code"
+            jq -er '"- recorridos: \(.scanned) · con datos de Spotify: \(.found) · escritos: \(.applied) · revisión manual: \(.manual | length) · conflictos: \(.conflicts | length)",
+              (.partitions | to_entries[] | "- \(.key): \(.value.items) ítems (corregir \(.value.fix), borrar \(.value.delete), manual \(.value.manual))"),
+              (if .identifications then "- identificaciones: \(.identifications.apply | group_by(.status) | map("\(.[0].status) \(length)") | join(", ")) · decisiones pendientes: \(.identifications.pending | length)" else empty end)' \
+              "$out" 2> /dev/null || echo "- sin informe JSON (ver el informe en S3)"
+            echo "- informe completo en S3: editorial-load/$RUN_ID/informes/"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          rm -rf "$RUNNER_TEMP/in" "$out" "$err"
+          exit "$code"
