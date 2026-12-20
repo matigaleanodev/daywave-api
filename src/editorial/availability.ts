@@ -1,46 +1,63 @@
 /**
- * Disponibilidad de los enlaces de reproducción de las fechas programadas.
+ * Disponibilidad de reproducción de las fechas programadas (política de cero persistencia).
  *
  * - Se comprueba 72 h y 24 h antes de que la fecha empiece a verse (00:00 en UTC+14).
- * - `unavailable` exige dos negativas (no existe o no se reproduce en el mercado) separadas al
- *   menos una hora. Un timeout, un 429 o un 5xx no concluyen nada y no cambian el estado.
+ * - Cada comprobación resuelve la grabación bajo demanda con datos propios del catálogo y del
+ *   `LINK` (`playbackQueryOf`); el ID que devuelve el resolvedor se descarta al terminar.
+ * - `unavailable` exige dos negativas (no aparece o no se reproduce en el mercado) separadas al
+ *   menos una hora. `ambiguous` (identificación dudosa) es un estado propio aparte: la decide Mati
+ *   y nunca retira la edición. Las fallas técnicas (`timeout`, `rate-limited`, `auth`, `outage`)
+ *   no concluyen nada y no cambian el estado.
  * - Un 429 deja un bloqueo hasta su `Retry-After` para las tandas que leen este estado. El
  *   bloqueo nunca se acorta y, dentro de una corrida, no se vuelve a llamar.
- * - Cada comprobación se reclama con versión: dos procesos no consultan la misma pista a la vez y
- *   una respuesta tardía (de un reclamo vencido o de un enlace que cambió) se descarta.
+ * - Cada comprobación se reclama con versión: dos procesos no consultan la misma grabación a la
+ *   vez y una respuesta tardía (de un reclamo vencido o de una identificación que cambió) se
+ *   descarta.
  *
- * El estado vive en el ítem `LINK` (dato propio sobre el enlace) y nunca llega a un modelo.
+ * El estado vive en el ítem `LINK` y solo guarda veredictos propios: ningún dato de Spotify.
  * Este módulo no reemplaza canciones: eso es la contingencia, que solo actúa con `unavailable`.
  */
 import { randomBytes } from 'node:crypto';
+import type { CatalogRepository } from '../catalog/repository.ts';
+import {
+  isToleratedReason,
+  verdictOf,
+  type PlaybackQuery,
+  type PlaybackResolver,
+  type Resolution,
+  type ResolutionVerdict,
+  type ToleratedReason,
+} from '../links/playback.ts';
 import { addDays, getEditorialDate, type IsoDate } from '../shared/dates.ts';
 import { TimeBudgetExhaustedError, type TimeBudget } from '../shared/time-budget.ts';
-import type { AvailabilityProbe, ProbeResult } from '../spotify/availability-probe.ts';
 import { SpotifyRequestBudgetExhaustedError } from '../spotify/errors.ts';
+import { loadSong } from './context.ts';
+import { playbackQueryOf } from './playback-query.ts';
 import { EditorialConflictError, type EditorialStore, type Item } from './store.ts';
 import { RULES_VERSION, type Day, type EditorialEvent, type Entry, type Link } from './types.ts';
 
+/** Estado concluyente para quien decide publicar: `ambiguous` no es una indisponibilidad. */
 export type AvailabilityStatus = 'ok' | 'unavailable' | 'unknown';
+/** Estado propio guardado. */
+export type AvailabilityVerdict = 'ok' | 'unavailable' | 'ambiguous' | 'unknown';
+/** Motivo propio del último intento; nunca un texto ni un código del proveedor. */
 export type AvailabilityReason =
-  | 'not-found'
-  | 'not-playable'
-  | 'rate-limited'
-  | 'timeout'
-  | 'network'
-  | 'server-error'
-  | 'auth'
-  | 'invalid';
+  'not-found' | 'not-playable' | 'ambiguous' | 'timeout' | 'rate-limited' | 'auth' | 'outage';
 
 export interface Availability {
-  /** Pista a la que se refiere: si el enlace cambia, este estado deja de valer. */
-  trackId: string;
-  status: AvailabilityStatus;
-  /** Última comprobación concluyente (positiva o negativa). */
+  /** Grabación propia a la que se refiere. */
+  recordingId: string;
+  /** Identificación propia vigente al comprobar; si cambia, este estado deja de valer. */
+  identification?: Link['identification'];
+  /** Objeciones aceptadas vigentes al comprobar (ordenadas); si cambian, deja de valer. */
+  tolerate: ToleratedReason[];
+  status: AvailabilityVerdict;
+  /** Última comprobación concluyente (disponible, negativa o ambigua). */
   checkedAt?: string;
   /** Negativas seguidas y el instante de la primera. */
   negatives: number;
   negativeSince?: string;
-  /** Intentos no concluyentes desde la última comprobación concluyente. */
+  /** Fallas técnicas desde la última comprobación concluyente. */
   attempts: number;
   /** Inicio del último intento, de cualquier resultado. */
   attemptedAt?: string;
@@ -49,7 +66,18 @@ export interface Availability {
   inFlight?: { startedAt: string; token: string };
 }
 
+/**
+ * `LINK` con su disponibilidad. Los ítems legados pueden traer campos del proveedor (`trackId`,
+ * `url`, una disponibilidad atada a una pista): se ignoran y nunca se copian a nada nuevo.
+ */
 export type LinkWithAvailability = Link & { availability?: Availability };
+
+/** Lo que identifica al estado: la grabación y su identificación propia. */
+export interface AvailabilitySubject {
+  recordingId: string;
+  identification?: Link['identification'];
+  tolerate: ToleratedReason[];
+}
 
 export const HOUR_MS = 3_600_000;
 export const CHECKPOINT_HOURS = [72, 24] as const;
@@ -61,24 +89,87 @@ export const RETRY_SPACING_MS = 50 * 60_000;
 export const CLAIM_LEASE_MS = 5 * 60_000;
 /** Intentos sin conclusión a partir de los cuales se avisa si la fecha está cerca. */
 export const UNKNOWN_ALERT_ATTEMPTS = 3;
-export const DEFAULT_MAX_REQUESTS = 8;
+/** Caídas o timeouts seguidos que justifican un aviso operativo. */
+export const REPEATED_FAILURE_ATTEMPTS = 3;
+/**
+ * Tope de solicitudes de una resolución: token, hasta cinco ISRC y dos búsquedas por título e
+ * intérprete. Una resolución solo empieza si entra completa en el presupuesto.
+ */
+export const REQUESTS_PER_RESOLUTION = 8;
+/** Tope explícito de solicitudes por tick para los controles de 72 y 24 h (cinco canciones). */
+export const DEFAULT_MAX_REQUESTS = 5 * REQUESTS_PER_RESOLUTION;
+/** Tiempo que se exige libre antes de cada solicitud. */
+export const REQUEST_TIME_MS = 10_000;
+/** Espera de un 429 sin `Retry-After`. */
+export const DEFAULT_RETRY_AFTER_MS = 60_000;
 export const SPOTIFY_BLOCK_KEY = { pk: 'JOB', date: 'SPOTIFY#block' } as const;
 
 const MAX_UTC_OFFSET_MS = 14 * HOUR_MS;
 const MAX_WRITE_ATTEMPTS = 4;
+const MAX_DATE_MS = 8_640_000_000_000_000;
 
 /** Instante en que la fecha empieza a verse en la zona más adelantada (UTC+14). */
 export const visibleFrom = (date: IsoDate) => Date.parse(`${date}T00:00:00Z`) - MAX_UTC_OFFSET_MS;
 
-/** Estado vigente del enlace: lo guardado solo vale para la pista que tiene hoy. */
-export function availabilityOf(link: LinkWithAvailability | undefined): AvailabilityStatus {
-  const availability = link?.availability;
-  if (!link || !availability || availability.trackId !== link.trackId) return 'unknown';
-  return availability.status;
+export const linkKey = (recordingId: string) => `spotify#${recordingId}`;
+
+/** Identidad del estado a partir del enlace propio (sin ningún campo del proveedor). */
+export function subjectOf(
+  recordingId: string,
+  link: Pick<Link, 'identification' | 'tolerate'>,
+): AvailabilitySubject {
+  const subject: AvailabilitySubject = {
+    recordingId,
+    tolerate: [...new Set((link.tolerate ?? []).filter(isToleratedReason))].sort(),
+  };
+  if (link.identification) subject.identification = link.identification;
+  return subject;
 }
 
-export const isConfirmedUnavailable = (link: LinkWithAvailability | undefined) =>
-  availabilityOf(link) === 'unavailable';
+const sameSubject = (a: AvailabilitySubject, b: AvailabilitySubject) =>
+  a.recordingId === b.recordingId &&
+  (a.identification ?? null) === (b.identification ?? null) &&
+  a.tolerate.join(',') === b.tolerate.join(',');
+
+/**
+ * Estado guardado que todavía vale para el enlace: misma identificación y mismas objeciones
+ * aceptadas (y la misma grabación, si se indica). Un estado legado (atado a una pista) no vale.
+ */
+export function ownAvailability(
+  link: LinkWithAvailability | undefined,
+  recordingId?: string,
+): Availability | undefined {
+  const availability = link?.availability;
+  if (!link || !availability || typeof availability.recordingId !== 'string') return undefined;
+  if (!Array.isArray(availability.tolerate)) return undefined;
+  const expected = subjectOf(recordingId ?? availability.recordingId, link);
+  return sameSubject(availability, expected) ? availability : undefined;
+}
+
+/** Veredicto propio vigente, con `ambiguous` aparte. */
+export function availabilityVerdictOf(
+  link: LinkWithAvailability | undefined,
+  recordingId?: string,
+): AvailabilityVerdict {
+  return ownAvailability(link, recordingId)?.status ?? 'unknown';
+}
+
+/**
+ * Estado vigente para publicar: solo `unavailable` confirmado retira o reemplaza. Un resultado
+ * ambiguo no concluye nada sobre la disponibilidad y se informa como `unknown`.
+ */
+export function availabilityOf(
+  link: LinkWithAvailability | undefined,
+  recordingId?: string,
+): AvailabilityStatus {
+  const verdict = availabilityVerdictOf(link, recordingId);
+  return verdict === 'ambiguous' ? 'unknown' : verdict;
+}
+
+export const isConfirmedUnavailable = (
+  link: LinkWithAvailability | undefined,
+  recordingId?: string,
+) => availabilityOf(link, recordingId) === 'unavailable';
 
 export async function readSpotifyBlock(store: EditorialStore): Promise<Date | null> {
   const item = await store.get(SPOTIFY_BLOCK_KEY.pk, SPOTIFY_BLOCK_KEY.date);
@@ -115,19 +206,46 @@ export async function extendSpotifyBlock(store: EditorialStore, until: Date): Pr
   }
 }
 
+/** Fin del bloqueo por un 429: el `Retry-After` íntegro, o la espera por defecto. */
+export const blockUntil = (now: number, retryAfterMs: number | undefined) =>
+  new Date(Math.min(MAX_DATE_MS, now + (retryAfterMs ?? DEFAULT_RETRY_AFTER_MS)));
+
+/** Presupuestos que cortan una tanda sin concluir nada. */
+export const isBudgetError = (error: unknown) =>
+  error instanceof SpotifyRequestBudgetExhaustedError || error instanceof TimeBudgetExhaustedError;
+
+/**
+ * Consulta de reproducción de una grabación con datos propios (catálogo y `LINK`), o `null` si
+ * el catálogo ya no tiene la obra o la grabación.
+ */
+export async function playbackQueryFor(
+  catalog: Pick<CatalogRepository, 'getWork' | 'getArtist'>,
+  workId: string,
+  recordingId: string,
+  link: Pick<Link, 'tolerate'> | undefined,
+): Promise<PlaybackQuery | null> {
+  const work = await catalog.getWork(workId);
+  if (!work || work.mergedInto) return null;
+  const song = await loadSong(catalog as CatalogRepository, work, recordingId);
+  return song ? playbackQueryOf(song, link) : null;
+}
+
 export type DueReason = 'checkpoint-72h' | 'checkpoint-24h' | 'confirmation' | 'retry';
 
 export interface DueCheck {
   date: IsoDate;
   entryId: string;
+  workId: string;
   recordingId: string;
-  trackId: string;
+  /** Identidad del estado al decidir la comprobación. */
+  subject: AvailabilitySubject;
   reason: DueReason;
 }
 
 export interface MonitoredDate {
   date: IsoDate;
   entryId: string;
+  workId: string;
   recordingId: string;
   link?: LinkWithAvailability;
 }
@@ -137,6 +255,7 @@ export function dueReason(
   date: IsoDate,
   link: LinkWithAvailability,
   now: number,
+  recordingId?: string,
 ): DueReason | undefined {
   const start = visibleFrom(date);
   if (now >= start) return undefined;
@@ -145,7 +264,7 @@ export function dueReason(
   );
   if (reached.length === 0) return undefined;
   const latest = reached[reached.length - 1]!;
-  const own = link.availability?.trackId === link.trackId ? link.availability : undefined;
+  const own = ownAvailability(link, recordingId);
   const attempted = own?.attemptedAt ? Date.parse(own.attemptedAt) : undefined;
   const inFlight = own?.inFlight && now - Date.parse(own.inFlight.startedAt) < CLAIM_LEASE_MS;
   if (inFlight) return undefined;
@@ -167,30 +286,56 @@ export function dueReason(
   return undefined;
 }
 
-/** Aplica un resultado a la disponibilidad guardada. Función pura. */
+/** Estado vacío para la identidad dada. */
+const fresh = (subject: AvailabilitySubject): Availability => ({
+  ...subject,
+  tolerate: [...subject.tolerate],
+  status: 'unknown',
+  negatives: 0,
+  attempts: 0,
+});
+
+/** Copia de un estado propio con solo sus campos conocidos (descarta cualquier otro). */
+const copyOf = (own: Availability, subject: AvailabilitySubject): Availability => ({
+  ...fresh(subject),
+  status: own.status,
+  negatives: own.negatives,
+  attempts: own.attempts,
+  ...(own.checkedAt && { checkedAt: own.checkedAt }),
+  ...(own.negativeSince && { negativeSince: own.negativeSince }),
+  ...(own.attemptedAt && { attemptedAt: own.attemptedAt }),
+  ...(own.lastReason && { lastReason: own.lastReason }),
+  ...(own.inFlight && { inFlight: own.inFlight }),
+});
+
+/**
+ * Aplica una resolución al estado guardado. Función pura. Lo único que toma de la resolución es
+ * su tipo y su motivo propio: nunca el ID de la pista.
+ */
 export function applyResult(
   previous: Availability | undefined,
-  trackId: string,
-  result: ProbeResult,
+  subject: AvailabilitySubject,
+  resolution: Resolution,
   startedAt: string,
 ): Availability {
-  const base: Availability =
-    previous?.trackId === trackId
-      ? { ...previous }
-      : { trackId, status: 'unknown', negatives: 0, attempts: 0 };
+  const own = previous && sameSubject(previous, subject) ? previous : undefined;
+  const base = own ? copyOf(own, subject) : fresh(subject);
   delete base.inFlight;
   base.attemptedAt = startedAt;
-  if (result.kind === 'ok') {
+  if (resolution.kind === 'available') {
+    return { ...fresh(subject), status: 'ok', checkedAt: startedAt, attemptedAt: startedAt };
+  }
+  if (resolution.kind === 'ambiguous') {
+    // Identificación dudosa: concluye la comprobación, pero no cuenta como negativa.
     return {
-      trackId,
-      status: 'ok',
+      ...fresh(subject),
+      status: 'ambiguous',
       checkedAt: startedAt,
-      negatives: 0,
-      attempts: 0,
       attemptedAt: startedAt,
+      lastReason: 'ambiguous',
     };
   }
-  if (result.kind === 'negative') {
+  if (resolution.kind === 'unavailable') {
     const since = base.negatives > 0 && base.negativeSince ? base.negativeSince : startedAt;
     // Una negativa a menos de una hora de la primera no cuenta como segunda.
     const confirms = Date.parse(startedAt) - Date.parse(since) >= CONFIRMATION_GAP_MS;
@@ -202,30 +347,31 @@ export function applyResult(
       negatives,
       negativeSince: since,
       attempts: 0,
-      lastReason: result.reason,
+      lastReason: resolution.reason,
     };
   }
-  return {
-    ...base,
-    attempts: base.attempts + 1,
-    lastReason: result.kind === 'rate-limited' ? 'rate-limited' : result.reason,
-  };
+  return { ...base, attempts: base.attempts + 1, lastReason: resolution.error };
 }
 
+export type AvailabilityIncidentKind = 'link-unavailable' | 'link-ambiguous' | 'link-check-failed';
+
 export interface AvailabilityIncident {
-  kind: 'link-unavailable';
+  kind: AvailabilityIncidentKind;
   key: string;
   level: 'operational' | 'decision';
-  date: IsoDate;
-  entryId: string;
-  recordingId: string;
-  status: AvailabilityStatus;
+  date?: IsoDate;
+  entryId?: string;
+  recordingId?: string;
+  status?: AvailabilityVerdict;
   attempts: number;
+  reason?: AvailabilityReason;
+  /** `link-check-failed`: fechas afectadas. */
+  dates?: number;
 }
 
 export interface CheckOutcome extends DueCheck {
-  result: ProbeResult['kind'] | 'late' | 'skipped';
-  status?: AvailabilityStatus;
+  result: ResolutionVerdict | 'late' | 'skipped' | 'no-data';
+  status?: AvailabilityVerdict;
 }
 
 export interface AvailabilityRun {
@@ -241,19 +387,19 @@ const newToken = () => randomBytes(9).toString('base64url');
 
 export function createAvailabilityService({
   store,
-  probe,
+  catalog,
+  resolver,
   now = () => new Date(),
   maxRequests = DEFAULT_MAX_REQUESTS,
   newId = newToken,
 }: {
   store: EditorialStore;
-  probe: AvailabilityProbe;
+  catalog: Pick<CatalogRepository, 'getWork' | 'getArtist'>;
+  resolver: PlaybackResolver;
   now?: () => Date;
   maxRequests?: number;
   newId?: () => string;
 }) {
-  const linkKey = (recordingId: string) => `spotify#${recordingId}`;
-
   /** Fechas asignadas que todavía no se ven y entran en la ventana de 72 h (con margen). */
   async function monitored(): Promise<MonitoredDate[]> {
     const at = now();
@@ -270,6 +416,7 @@ export function createAvailabilityService({
       result.push({
         date: day.date,
         entryId: entry.id,
+        workId: entry.workId,
         recordingId: entry.recordingId,
         ...(link && { link }),
       });
@@ -283,14 +430,15 @@ export function createAvailabilityService({
     const checks: DueCheck[] = [];
     for (const m of await monitored()) {
       if (!m.link || seen.has(m.recordingId)) continue;
-      const reason = dueReason(m.date, m.link, at);
+      const reason = dueReason(m.date, m.link, at, m.recordingId);
       if (!reason) continue;
       seen.add(m.recordingId);
       checks.push({
         date: m.date,
         entryId: m.entryId,
+        workId: m.workId,
         recordingId: m.recordingId,
-        trackId: m.link.trackId,
+        subject: subjectOf(m.recordingId, m.link),
         reason,
       });
     }
@@ -298,27 +446,31 @@ export function createAvailabilityService({
     return checks.sort((a, b) => a.date.localeCompare(b.date));
   }
 
+  /** El enlace sigue siendo el mismo que decidió la comprobación. */
+  const current = (link: LinkWithAvailability | undefined, check: DueCheck) =>
+    link !== undefined && sameSubject(subjectOf(check.recordingId, link), check.subject);
+
+  const put = (item: Item, data: LinkWithAvailability) => ({
+    type: 'put' as const,
+    item: { ...item, version: (item.version ?? 0) + 1, data },
+    expect: item.version ?? 0,
+  });
+
   /** Reclama la comprobación; `null` si otro proceso se adelantó o ya no toca. */
   async function claim(check: DueCheck) {
     const item = await store.get('LINK', linkKey(check.recordingId));
     const link = item?.data as LinkWithAvailability | undefined;
-    if (!item || !link || link.trackId !== check.trackId) return null;
-    if (!dueReason(check.date, link, now().getTime())) return null;
+    if (!item || !link || !current(link, check)) return null;
+    if (!dueReason(check.date, link, now().getTime(), check.recordingId)) return null;
     const startedAt = now().toISOString();
     const token = newId();
-    const own = link.availability?.trackId === link.trackId ? link.availability : undefined;
+    const own = ownAvailability(link, check.recordingId);
     const availability: Availability = {
-      ...(own ?? { trackId: link.trackId, status: 'unknown', negatives: 0, attempts: 0 }),
+      ...(own ? copyOf(own, check.subject) : fresh(check.subject)),
       inFlight: { startedAt, token },
     };
     try {
-      await store.transact([
-        {
-          type: 'put',
-          item: { ...item, version: (item.version ?? 0) + 1, data: { ...link, availability } },
-          expect: item.version ?? 0,
-        },
-      ]);
+      await store.transact([put(item, { ...link, availability })]);
     } catch (error) {
       if (error instanceof EditorialConflictError) return null;
       throw error;
@@ -326,7 +478,7 @@ export function createAvailabilityService({
     return { startedAt, token };
   }
 
-  /** Devuelve el chequeo a pendientes cuando no se pudo solicitar el veredicto. */
+  /** Devuelve el chequeo a pendientes cuando no se pudo pedir el veredicto. */
   async function release(check: DueCheck, token: string): Promise<void> {
     const item = await store.get('LINK', linkKey(check.recordingId));
     const link = item?.data as LinkWithAvailability | undefined;
@@ -334,48 +486,33 @@ export function createAvailabilityService({
     const availability = { ...link.availability };
     delete availability.inFlight;
     try {
-      await store.transact([
-        {
-          type: 'put',
-          item: { ...item, version: (item.version ?? 0) + 1, data: { ...link, availability } },
-          expect: item.version ?? 0,
-        },
-      ]);
+      await store.transact([put(item, { ...link, availability })]);
     } catch (error) {
       if (!(error instanceof EditorialConflictError)) throw error;
       // Si otro proceso cambió el enlace, se respeta su escritura. El reclamo tiene vencimiento.
     }
   }
 
-  /** Guarda el resultado si el reclamo sigue siendo el vigente; si no, es una respuesta tardía. */
+  /** Guarda el veredicto si el reclamo sigue siendo el vigente; si no, es una respuesta tardía. */
   async function record(
     check: DueCheck,
     { startedAt, token }: { startedAt: string; token: string },
-    result: ProbeResult,
-  ): Promise<AvailabilityStatus | 'late'> {
+    resolution: Resolution,
+  ): Promise<AvailabilityVerdict | 'late'> {
     for (let attempt = 0; ; attempt += 1) {
       const item = await store.get('LINK', linkKey(check.recordingId));
       const link = item?.data as LinkWithAvailability | undefined;
-      if (
-        !item ||
-        !link ||
-        link.trackId !== check.trackId ||
-        link.availability?.inFlight?.token !== token
-      ) {
+      if (!item || !link || !current(link, check) || link.availability?.inFlight?.token !== token) {
         return 'late';
       }
-      const before = link.availability;
-      const availability = applyResult(before, link.trackId, result, startedAt);
+      const before = ownAvailability(link, check.recordingId);
+      const availability = applyResult(before, check.subject, resolution, startedAt);
       const writes: Parameters<EditorialStore['transact']>[0] = [
-        {
-          type: 'put',
-          item: { ...item, version: (item.version ?? 0) + 1, data: { ...link, availability } },
-          expect: item.version ?? 0,
-        },
+        put(item, { ...link, availability }),
       ];
       const changed =
         before?.status !== availability.status ||
-        (result.kind === 'negative' && availability.negatives !== before?.negatives);
+        (resolution.kind === 'unavailable' && availability.negatives !== before?.negatives);
       if (changed) writes.push({ type: 'put', item: eventItem(check, before, availability) });
       if (availability.status === 'unavailable' && now().getTime() < visibleFrom(check.date)) {
         const guardKey = `rec#${check.recordingId}`;
@@ -390,7 +527,6 @@ export function createAvailabilityService({
           (entry.data as Entry).recordingId === check.recordingId &&
           projected?.workId &&
           projected.recordingId === check.recordingId &&
-          projected.spotifyTrackId === link.trackId &&
           now().getTime() < visibleFrom(check.date)
         ) {
           // Las operaciones que cambian una proyección comparten este guardián.
@@ -446,20 +582,30 @@ export function createAvailabilityService({
   function incidentsOf(dates: MonitoredDate[]): AvailabilityIncident[] {
     const at = now().getTime();
     const incidents: AvailabilityIncident[] = [];
+    const failures = new Map<'auth' | 'outage', { dates: number; attempts: number }>();
     for (const m of dates) {
-      const status = availabilityOf(m.link);
-      const attempts = m.link?.availability?.attempts ?? 0;
+      const own = ownAvailability(m.link, m.recordingId);
+      const status = own?.status ?? 'unknown';
+      const attempts = own?.attempts ?? 0;
       const near = visibleFrom(m.date) - at <= 24 * HOUR_MS;
+      const scope = { date: m.date, entryId: m.entryId, recordingId: m.recordingId, status };
       if (status === 'unavailable') {
         incidents.push({
           kind: 'link-unavailable',
           key: `link-unavailable#${m.date}`,
           level: 'operational',
-          date: m.date,
-          entryId: m.entryId,
-          recordingId: m.recordingId,
-          status,
+          ...scope,
           attempts,
+        });
+      } else if (status === 'ambiguous') {
+        // La identificación no es concluyente: no se retira ni se reemplaza; decide Mati.
+        incidents.push({
+          kind: 'link-ambiguous',
+          key: `link-ambiguous#${m.date}`,
+          level: 'decision',
+          ...scope,
+          attempts,
+          reason: 'ambiguous',
         });
       } else if (
         near &&
@@ -471,13 +617,36 @@ export function createAvailabilityService({
           // Misma clave que la caída confirmada: es la misma incidencia de esa fecha, con otro nivel.
           key: `link-unavailable#${m.date}`,
           level: 'decision',
-          date: m.date,
-          entryId: m.entryId,
-          recordingId: m.recordingId,
-          status,
+          ...scope,
           attempts,
         });
       }
+      // Credenciales rechazadas: enseguida. Caídas o timeouts: cuando se repiten.
+      const failure =
+        own && attempts > 0 && own.lastReason === 'auth'
+          ? 'auth'
+          : own &&
+              attempts >= REPEATED_FAILURE_ATTEMPTS &&
+              (own.lastReason === 'outage' || own.lastReason === 'timeout')
+            ? 'outage'
+            : undefined;
+      if (failure) {
+        const tally = failures.get(failure) ?? { dates: 0, attempts: 0 };
+        failures.set(failure, {
+          dates: tally.dates + 1,
+          attempts: Math.max(tally.attempts, attempts),
+        });
+      }
+    }
+    for (const [reason, tally] of failures) {
+      incidents.push({
+        kind: 'link-check-failed',
+        key: `link-check-failed#${reason}`,
+        level: 'operational',
+        attempts: tally.attempts,
+        reason,
+        dates: tally.dates,
+      });
     }
     return incidents;
   }
@@ -486,20 +655,30 @@ export function createAvailabilityService({
     const checks = await due();
     const checked: CheckOutcome[] = [];
     const pending: DueCheck[] = [];
+    const headroom = Math.min(REQUESTS_PER_RESOLUTION, maxRequests);
     let requests = 0;
     let stopped = false;
     const beforeRequest = () => {
+      budget?.ensure(REQUEST_TIME_MS, 'Spotify playback request');
       if (requests >= maxRequests) throw new SpotifyRequestBudgetExhaustedError();
       requests += 1;
     };
     let blocked = await readSpotifyBlock(store);
     for (const check of checks) {
-      if (blocked && blocked.getTime() > now().getTime()) {
+      if (
+        (blocked && blocked.getTime() > now().getTime()) ||
+        stopped ||
+        maxRequests - requests < headroom
+      ) {
         pending.push(check);
         continue;
       }
-      if (stopped || requests >= maxRequests) {
-        pending.push(check);
+      const link = (await store.get('LINK', linkKey(check.recordingId)))?.data as
+        LinkWithAvailability | undefined;
+      const query = await playbackQueryFor(catalog, check.workId, check.recordingId, link);
+      if (!query) {
+        // Sin datos propios para armar la consulta: no hay nada que preguntar.
+        checked.push({ ...check, result: 'no-data' });
         continue;
       }
       const lease = await claim(check);
@@ -507,32 +686,31 @@ export function createAvailabilityService({
         checked.push({ ...check, result: 'skipped' });
         continue;
       }
-      let result: ProbeResult;
+      let resolution: Resolution;
       try {
-        result = await probe.check(check.trackId, { beforeRequest, ...(budget && { budget }) });
+        resolution = await resolver.resolve(query, { beforeRequest });
       } catch (error) {
-        if (
-          error instanceof SpotifyRequestBudgetExhaustedError ||
-          error instanceof TimeBudgetExhaustedError
-        ) {
+        if (isBudgetError(error)) {
           stopped = true;
           await release(check, lease.token);
           pending.push(check);
           continue;
         }
-        result = { kind: 'inconclusive', reason: 'network' };
+        resolution = { kind: 'error', error: 'outage' };
       }
-      if (result.kind === 'rate-limited') {
+      if (resolution.kind === 'error' && resolution.error === 'rate-limited') {
         // Incluso un Retry-After cero corta la tanda. Otra tanda puede empezar al vencer la espera.
         stopped = true;
-        const until = Math.min(8_640_000_000_000_000, now().getTime() + result.retryAfterMs);
-        blocked = await extendSpotifyBlock(store, new Date(until));
+        blocked = await extendSpotifyBlock(
+          store,
+          blockUntil(now().getTime(), resolution.retryAfterMs),
+        );
       }
-      const status = await record(check, lease, result);
+      const status = await record(check, lease, resolution);
       checked.push(
         status === 'late'
           ? { ...check, result: 'late' }
-          : { ...check, result: result.kind, status },
+          : { ...check, result: verdictOf(resolution), status },
       );
     }
     const blockedUntil = blocked && blocked.getTime() > now().getTime() ? blocked : undefined;

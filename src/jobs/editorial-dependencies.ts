@@ -30,7 +30,9 @@ import type { EditorialStore } from '../editorial/store.ts';
 import type { EditorialTickStep, TickDependencies } from '../editorial/tick.ts';
 import { createTimeBudget, type TimeBudget } from '../shared/time-budget.ts';
 import { createClientCredentialsProvider, type AccessTokenProvider } from '../spotify/auth.ts';
-import { createSpotifyAvailabilityProbe } from '../spotify/availability-probe.ts';
+import type { PlaybackResolver } from '../links/playback.ts';
+import { createSpotifyPlaybackResolver } from '../links/spotify-link-provider.ts';
+import { DEFAULT_HTTP_POLICY } from '../shared/resilient-fetch.ts';
 
 /** Reserva al final de la invocación para enviar avisos y guardar el resultado del tick. */
 export const TICK_RESERVE_MS = 30_000;
@@ -44,8 +46,15 @@ export interface EditorialStepsInput {
   store: EditorialStore;
   dynamo: DynamoDBDocumentClient;
   tableName: string;
-  /** Credenciales de Spotify (Client Credentials) solo para el paso de disponibilidad. */
+  /**
+   * Credenciales de Spotify (Client Credentials) del rol editorial, solo para resolver bajo
+   * demanda en los pasos de disponibilidad y contingencia.
+   */
   spotifyTokens: AccessTokenProvider;
+  /** Presupuesto de la invocación: cada solicitud a Spotify exige su margen. */
+  budget?: TimeBudget;
+  /** Resolvedor de reproducción; por defecto, el de Spotify con `spotifyTokens`. */
+  resolver?: PlaybackResolver;
   /**
    * Fuentes de efemérides (MusicBrainz y Wikidata) que dejan de pedir en el plazo dado. Todas
    * las de un tick deben compartir la cola por host (ver `createCollectorSourcePool`).
@@ -56,7 +65,7 @@ export interface EditorialStepsInput {
 /**
  * Lee client-id y client-secret de Parameter Store recién en el primer pedido de token: un tick
  * sin comprobaciones pendientes no toca SSM ni Spotify. Si la lectura falla, el próximo pedido
- * vuelve a intentarla (la sonda lo toma como no concluyente).
+ * vuelve a intentarla (el resolvedor lo toma como una falla técnica).
  */
 export function lazySpotifyTokens({
   parameters,
@@ -93,6 +102,21 @@ export function lazySpotifyTokens({
 }
 
 /**
+ * Resolución bajo demanda para el tick, sin caché persistente: sin reintentos propios (un 429
+ * corta la tanda y deja el bloqueo compartido) y con el presupuesto de tiempo de la invocación.
+ */
+export function spotifyPlaybackResolver(
+  tokens: AccessTokenProvider,
+  budget?: TimeBudget,
+): PlaybackResolver {
+  return createSpotifyPlaybackResolver({
+    tokens,
+    policy: { ...DEFAULT_HTTP_POLICY, maxRetries: 0 },
+    ...(budget && { http: { budget } }),
+  });
+}
+
+/**
  * Pasos del tick. Los aportan los casos de uso del cierre, la revalidación, la contingencia
  * (hilo 2), la disponibilidad y el banco (hilo 3), y la reverificación, las reservas y la
  * recopilación de efemérides (sesión 08); sin pasos, el tick solo envía los avisos. Las fuentes
@@ -105,11 +129,20 @@ export function editorialSteps({
   dynamo,
   tableName,
   spotifyTokens,
+  budget,
+  resolver = spotifyPlaybackResolver(spotifyTokens, budget),
   ephemerisSources,
 }: EditorialStepsInput): EditorialTickStep[] {
   const catalog = new DynamoCatalogRepository(dynamo, tableName);
   const service = createEditorialService({ store, catalog });
-  const contingency = createContingency({ store, service, catalog, now: () => new Date() });
+  const contingency = createContingency({
+    store,
+    service,
+    catalog,
+    resolver,
+    now: () => new Date(),
+    ...(budget && { budget }),
+  });
   const ephemerides = createEphemerisService({ store, catalog });
   const contact = env.DAYWAVE_CONTACT?.trim();
   // Un solo cliente por tick: cada chequeo y la recopilación tienen su plazo, pero comparten la
@@ -131,11 +164,7 @@ export function editorialSteps({
     createCloseStep({ store, contingency }),
     createRevalidateStep({ store, service }),
     createContingencyStep({ store, contingency }),
-    createAvailabilityStep({
-      store,
-      probe: createSpotifyAvailabilityProbe({ tokens: spotifyTokens }),
-      now: () => new Date(),
-    }),
+    createAvailabilityStep({ store, catalog, resolver, now: () => new Date() }),
     createBankStep({ store, catalog }),
     createReserveStep({ store, service, repository: ephemerides.repository }),
   ];
@@ -168,6 +197,7 @@ export function createEditorialTickDependencies(
   );
   const store = new DynamoEditorialStore(dynamo, tableName);
   const deadlineMs = Date.now() + remainingMs();
+  const budget = createTimeBudget({ deadlineMs, reserveMs: TICK_RESERVE_MS });
   return {
     store,
     alerts: createAlertService({ store }),
@@ -184,8 +214,9 @@ export function createEditorialTickDependencies(
         parameters: new SsmParameterStore(new SSMClient({ region: env.AWS_REGION })),
         prefix,
       }),
+      budget,
     }),
-    budget: createTimeBudget({ deadlineMs, reserveMs: TICK_RESERVE_MS }),
+    budget,
     lockTtlMs: TICK_LOCK_TTL_MS,
     log,
   };
