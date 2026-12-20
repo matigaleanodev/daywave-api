@@ -25,7 +25,8 @@ export const SPOTIFY_FIELDS = [
 /** Campos de un `LINK` legado (antes de la política). */
 export const LEGACY_LINK_FIELDS = ['trackId', 'url', 'uri'] as const;
 
-const SPOTIFY_TEXT = /open\.spotify\.com|spotify\.link|\bspotify:/i;
+const SPOTIFY_TEXT =
+  /open\.spotify\.com|spotify\.link|\bspotify:(?:track|album|artist|playlist|user|episode|show):/i;
 
 /** ¿El valor parece una referencia de Spotify (URL, URI o ID de pista)? */
 export const looksLikeSpotifyReference = (value: unknown): boolean =>

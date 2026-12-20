@@ -156,3 +156,18 @@ describe('enlace inexistente', () => {
     await expect(w.service.link('rec_9', VERIFIED)).rejects.toEqual(code('NOT_FOUND'));
   });
 });
+
+describe('detección de referencias de Spotify en textos libres', () => {
+  it('un motivo que menciona Spotify no se confunde con una URI', async () => {
+    const { containsLegacyReference } = await import('../../src/editorial/identification.ts');
+    expect(
+      containsLegacyReference({ identification: 'verified', reason: 'Spotify: versión remaster' }),
+    ).toBe(false);
+    expect(
+      containsLegacyReference({
+        identification: 'verified',
+        reason: `spotify:track:${'x'.repeat(22)}`,
+      }),
+    ).toBe(true);
+  });
+});

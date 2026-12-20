@@ -294,3 +294,20 @@ describe('fallas técnicas', () => {
     await expect(broken.playback.resolve(QUERY)).rejects.toBeInstanceOf(RangeError);
   });
 });
+
+describe('consultas rechazadas por Spotify', () => {
+  it('un 400 en una consulta pasa a la siguiente en lugar de informar una caída', async () => {
+    const { playback, queries } = resolver((q) =>
+      q.startsWith('isrc:') ? new Response('{}', { status: 400 }) : [track(1)],
+    );
+    expect(await playback.resolve(QUERY)).toEqual({ kind: 'available', trackId: id(1) });
+    expect(queries).toHaveLength(2);
+  });
+
+  it('si Spotify rechaza todas las consultas, queda ambigua: ni caída ni indisponible', async () => {
+    const { playback } = resolver(() => new Response('{}', { status: 400 }));
+    const result = await playback.resolve(QUERY);
+    expect(result).toEqual({ kind: 'ambiguous', reasons: ['provider-error'] });
+    expectNoProviderData(result);
+  });
+});

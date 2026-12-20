@@ -191,6 +191,11 @@ export interface SpotifyPlaybackResolverOptions {
   baseUrl?: string;
 }
 
+const isRejectedQuery = (error: unknown) =>
+  error instanceof HttpError &&
+  error.kind === 'client-error' &&
+  (error.status === 400 || error.status === 404);
+
 /** Clasifica una falla sin mirar el cuerpo de la respuesta (puede traer datos del proveedor). */
 function failureOf(error: unknown): { error: ResolutionError; retryAfterMs?: number } | undefined {
   const http =
@@ -263,12 +268,27 @@ export function createSpotifyPlaybackResolver({
           `track:"${clean(query.title)}" artist:"${clean(query.artist)}"`,
           `${clean(query.title)} ${clean(query.artist)}`,
         ];
+        let rejected = 0;
         for (const q of attempts) {
-          const found = await search(q, scope);
+          let found: RawTrack[];
+          try {
+            found = await search(q, scope);
+          } catch (error) {
+            // Una consulta que Spotify rechaza (400/404) no es una caída del servicio: se pasa a
+            // la siguiente, así un título problemático no traba la playlist ni los controles.
+            if (isRejectedQuery(error)) {
+              rejected += 1;
+              continue;
+            }
+            throw error;
+          }
           seen.push(...found);
           const match = rank(found.filter(acceptable), query)[0];
           if (match) return { kind: 'available', trackId: match.id as string };
         }
+        // Ninguna consulta fue aceptada: no se sabe nada de la canción. Lo decide Mati, sin
+        // contarlo como indisponible ni consumir respaldos.
+        if (rejected === attempts.length) return { kind: 'ambiguous', reasons: ['provider-error'] };
         const sameArtist = seen
           .map((track) => objections(track, query))
           .filter((reasons) => !reasons.includes('artist-mismatch'));
