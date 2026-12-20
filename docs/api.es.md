@@ -40,7 +40,7 @@ Las ediciones extraordinarias son canciones adicionales de una fecha, aparte de 
 
 La respuesta lleva `Cache-Control: no-store`. Si no hay una coincidencia disponible y sin dudas, o Spotify no responde, la respuesta es `503 PLAYBACK_UNAVAILABLE` con un mensaje genérico; el cliente puede reintentar más tarde.
 
-Daywave no guarda ningún dato que provenga de Spotify (IDs, URL, portadas, disponibilidad ni respuestas de su API) en la base de datos, archivos ni logs. La única copia es una caché en la memoria de cada instancia de la API, de hasta 60 minutos, que se pierde con ella.
+Daywave no guarda ningún dato que provenga de Spotify (IDs, URL, portadas, disponibilidad cruda ni respuestas de su API) en la base de datos, archivos ni logs; solo conserva sus propios veredictos (si la grabación identificada se pudo reproducir en el último control). En la API, la única copia es una caché en la memoria de cada instancia (`src/links/resolution-cache.ts`): una coincidencia disponible hasta 10 minutos y un veredicto negativo (sin coincidencia, no reproducible o ambiguo) hasta 2 minutos, nunca las fallas técnicas, y se pierde con la instancia. Son los plazos mínimos que siguen evitando una búsqueda en Spotify por cada vista, dentro de la caché temporal que permiten los Developer Terms de Spotify (IV.3(2)(a) y IV.3(1)(a)).
 
 `limit` es un entero entre 1 y 100 (por defecto 30). `cursor` es un valor opaco: se pide la página siguiente con el `nextCursor` recibido.
 

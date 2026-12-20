@@ -40,7 +40,7 @@ Special editions are extra songs for a date, outside the daily track; the `/api/
 
 The response carries `Cache-Control: no-store`. When there is no available, unambiguous match, or Spotify does not respond, the response is `503 PLAYBACK_UNAVAILABLE` with a generic message; clients may retry later.
 
-Daywave stores no data that comes from Spotify (IDs, URLs, covers, availability or API responses) in its database, files or logs. The only copy is an in-memory cache in each API instance, kept for up to 60 minutes and lost with the instance.
+Daywave stores no data that comes from Spotify (IDs, URLs, covers, raw availability or API responses) in its database, files or logs; it keeps only its own verdicts (whether the identified recording was playable at the last check). In the API, the only copy is an in-memory cache in each instance (`src/links/resolution-cache.ts`): an available match for up to 10 minutes and a negative verdict (no match, not playable or ambiguous) for up to 2 minutes, never technical failures, lost with the instance. These are the minimum lifetimes that still avoid one Spotify search per view, under the temporary caching allowed by Spotify's Developer Terms (IV.3(2)(a) and IV.3(1)(a)).
 
 `limit` is an integer between 1 and 100 (default 30). `cursor` is opaque: request the next page with the `nextCursor` you received.
 

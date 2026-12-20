@@ -49,9 +49,10 @@ describe('caché de resoluciones', () => {
     expect(calls()).toBe(2);
   });
 
-  it('la vigencia máxima es de 60 minutos', () => {
-    expect(AVAILABLE_TTL_MS).toBe(60 * 60_000);
-    expect(NEGATIVE_TTL_MS).toBeLessThanOrEqual(AVAILABLE_TTL_MS);
+  it('vigencias mínimas para el rendimiento: 10 minutos disponible y 2 minutos negativa', () => {
+    expect(AVAILABLE_TTL_MS).toBe(10 * 60_000);
+    expect(NEGATIVE_TTL_MS).toBe(2 * 60_000);
+    expect(NEGATIVE_TTL_MS).toBeLessThan(AVAILABLE_TTL_MS);
   });
 
   it.each<Resolution>([
