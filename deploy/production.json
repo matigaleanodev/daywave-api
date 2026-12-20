@@ -2,7 +2,7 @@
   "corsAllowedOrigins": ["https://daywave.matiasgaleano.dev"],
   "playlistScheduleEnabled": false,
   "xPostScheduleEnabled": false,
-  "editorialScheduleEnabled": false,
+  "editorialScheduleEnabled": true,
   "socialScheduleEnabled": false,
   "socialChannels": []
 }
