@@ -276,7 +276,7 @@ W="gh workflow run editorial-load.yml --repo matigaleanodev/daywave-api --ref ma
 
 #### Spotify data cleanup
 
-Actions `spotify-purge-dry-run`, `spotify-purge-write` and `spotify-purge-verify` use the temporary role `tracks365-spotify-purge`, assumed through OIDC only from the `editorial-load` environment. Exact permissions: `dynamodb:Scan` on the table; `GetItem` on the partitions it fixes; `UpdateItem` on `TRACK`, `EXTRA`, `PLAYLIST` and `PLAYLIST#*`; `PutItem` on `LINK`, `REQ` and `EVENT#*`; `DeleteItem` on `CLAIM` and `ARTIST` (legacy `id#…` reservations); `CreateBackup` and `DescribeBackup`; `s3:GetObject` on `editorial-load/*/identificaciones.json` and `s3:PutObject` on `editorial-load/*/informes/spotify-purge-*`. No Parameter Store and no other services. Boundary `tracks365-distribution-ceiling`. It is in `TABLE_WRITER_ROLES`.
+Actions `spotify-purge-dry-run`, `spotify-purge-backup`, `spotify-purge-write` and `spotify-purge-verify` use the temporary role `tracks365-spotify-purge`, assumed through OIDC only from the `editorial-load` environment. Exact permissions: `dynamodb:Scan` on the table; `GetItem` on the partitions it fixes; `UpdateItem` on `TRACK`, `EXTRA`, `PLAYLIST` and `PLAYLIST#*`; `PutItem` on `LINK`, `REQ` and `EVENT#*`; `DeleteItem` on `CLAIM` and `ARTIST` (legacy `id#…` reservations); `CreateBackup` and `DescribeBackup`; `s3:GetObject` on `editorial-load/*/identificaciones.json` and `s3:PutObject` on `editorial-load/*/informes/spotify-purge-*`. No Parameter Store and no other services. Boundary `tracks365-distribution-ceiling`. It is in `TABLE_WRITER_ROLES`.
 
 Prior order (once, before the first write):
 
@@ -289,11 +289,14 @@ Procedure (each step is approved in the `editorial-load` environment):
 ```bash
 $W -f action=spotify-purge-dry-run -f run=<run> [-f identifications=true]
 # Review the summary and the report in S3. With identifications, note the hash shown in the summary.
-$W -f action=spotify-purge-write -f run=<run> -f confirm=tracks365-tracks [-f identifications=true -f inputs_sha256=<hash>]
+$W -f action=spotify-purge-backup -f run=<run>
+# Confirm that the backup is available and save the ARN from the summary.
+# Confirm the exact scope and obtain explicit authorization before writing.
+$W -f action=spotify-purge-write -f run=<run> -f backup_arn=<arn> -f confirm=tracks365-tracks [-f identifications=true -f inputs_sha256=<hash>]
 $W -f action=spotify-purge-verify -f run=<run> [-f identifications=true]
 ```
 
-- The write requires `confirm=tracks365-tracks` and, with identifications, the hash of the file reviewed in the dry run (it fails if the file changed). Before writing it creates the on-demand backup `spotify-purge-<run>-<run_id>` and waits until it is available.
+- The backup action creates the on-demand backup `spotify-purge-<run>-<run_id>` and waits until it is available. The write checks that the backup belongs to the same table and `run`, that it is still available, and that `confirm=tracks365-tracks` was supplied. With identifications, it also checks the hash of the file reviewed in the dry run.
 - The summary shows only the exit code and counts (scanned, with data, written, manual review, conflicts, items per partition and identification statuses). Item keys and recordings stay in the S3 report.
 - Exit codes: `write` exits 2 if items were left for manual review or in conflict (repeat the write and review the report); `verify` exits 1 if any Spotify data remains or any identification from the file did not end up as approved.
 
