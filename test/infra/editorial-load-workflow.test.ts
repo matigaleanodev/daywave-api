@@ -40,12 +40,13 @@ describe('workflow editorial-load', () => {
       'tick-disable',
       'alert-resolve',
       'spotify-purge-dry-run',
+      'spotify-purge-backup',
       'spotify-purge-write',
       'spotify-purge-verify',
     ]) {
       expect(workflow).toMatch(new RegExp(`^ {12}${action},$`, 'm'));
     }
-    for (const input of ['alert_key:', 'identifications:', 'confirm:']) {
+    for (const input of ['alert_key:', 'identifications:', 'confirm:', 'backup_arn:']) {
       expect(workflow).toContain(`\n      ${input}\n`);
     }
   });
@@ -114,7 +115,7 @@ describe('workflow editorial-load', () => {
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
   });
 
-  it('limpieza: confirma la tabla, ata las identificaciones al ensayo y hace backup antes de escribir', () => {
+  it('limpieza: confirma la tabla, ata las identificaciones al ensayo y exige un backup disponible de la misma corrida', () => {
     const validate = step(purge, 'Validar entradas');
     expect(validate).toContain('[ "$CONFIRM" = "$TABLE" ]');
     expect(purge).toContain(`TABLE: ${TABLE_NAME}`);
@@ -123,11 +124,22 @@ describe('workflow editorial-load', () => {
     expect(download).toContain('if: inputs.identifications');
     expect(download).toContain('editorial-load/$RUN_ID/identificaciones.json');
     expect(download).toContain('[ "$sha" != "$EXPECTED_SHA256" ]');
-    const backup = step(purge, 'Backup previo');
-    expect(backup).toContain("if: inputs.action == 'spotify-purge-write'");
+    const backup = step(purge, 'Crear backup previo');
+    expect(backup).toContain("if: inputs.action == 'spotify-purge-backup'");
     expect(backup).toContain('aws dynamodb create-backup');
-    expect(index(purge, 'Backup previo')).toBeLessThan(index(purge, 'Ejecutar la limpieza'));
+    expect(backup).toContain('test "$status" = AVAILABLE');
+    const verifyBackup = step(purge, 'Verificar el backup aprobado');
+    expect(verifyBackup).toContain("if: inputs.action == 'spotify-purge-write'");
+    expect(verifyBackup).toContain('aws dynamodb describe-backup --backup-arn "$BACKUP_ARN"');
+    expect(verifyBackup).not.toContain('create-backup');
+    expect(verifyBackup).toContain('.BackupDetails.BackupStatus == "AVAILABLE"');
+    expect(verifyBackup).toContain('.SourceTableDetails.TableArn');
+    expect(verifyBackup).toContain('.BackupDetails.BackupName');
+    expect(index(purge, 'Verificar el backup aprobado')).toBeLessThan(
+      index(purge, 'Ejecutar la limpieza'),
+    );
     const run = step(purge, 'Ejecutar la limpieza');
+    expect(run).toContain("if: inputs.action != 'spotify-purge-backup'");
     expect(run).toContain('spotify-purge-write) args+=(--write --confirm="$CONFIRM")');
     expect(run).toContain('spotify-purge-verify) args+=(--verify)');
     expect(run).toContain('--identifications="$RUNNER_TEMP/in/identificaciones.json"');
