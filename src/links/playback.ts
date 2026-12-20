@@ -59,13 +59,7 @@ export interface PlaybackResolver {
 
 /** Veredicto propio, sin nada de lo que respondió el proveedor. Apto para registrar. */
 export type ResolutionVerdict =
-  | 'available'
-  | 'unavailable'
-  | 'ambiguous'
-  | 'timeout'
-  | 'rate-limited'
-  | 'auth'
-  | 'outage';
+  'available' | 'unavailable' | 'ambiguous' | 'timeout' | 'rate-limited' | 'auth' | 'outage';
 
 export const verdictOf = (resolution: Resolution): ResolutionVerdict =>
   resolution.kind === 'error' ? resolution.error : resolution.kind;

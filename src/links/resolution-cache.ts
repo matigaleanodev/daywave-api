@@ -78,7 +78,10 @@ export function createCachedResolver({
     }
     if (resolution.kind === 'error') {
       if (resolution.error === 'rate-limited') {
-        blockedUntil = Math.max(blockedUntil, now() + (resolution.retryAfterMs ?? DEFAULT_BLOCK_MS));
+        blockedUntil = Math.max(
+          blockedUntil,
+          now() + (resolution.retryAfterMs ?? DEFAULT_BLOCK_MS),
+        );
       }
       return resolution;
     }

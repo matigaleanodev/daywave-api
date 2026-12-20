@@ -10,6 +10,7 @@ export type ApiErrorCode =
   | 'INVALID_EXTRA_ID'
   | 'EXTRA_NOT_FOUND'
   | 'ROUTE_NOT_FOUND'
+  | 'PLAYBACK_UNAVAILABLE'
   | 'INTERNAL_ERROR';
 
 /** Cuerpo de toda respuesta de error. `requestId` permite correlacionar con CloudWatch. */
@@ -21,7 +22,10 @@ export interface ErrorResponse {
   };
 }
 
-/** Campos públicos de una canción. */
+/**
+ * Campos públicos de una canción: solo datos editoriales propios. Nada de Spotify (ni ID, ni URL,
+ * ni portada), aunque un ítem heredado todavía los tenga en la tabla.
+ */
 export type PublicTrack = Pick<
   DailyTrack,
   | 'date'
@@ -29,15 +33,13 @@ export type PublicTrack = Pick<
   | 'artist'
   | 'album'
   | 'releaseYear'
-  | 'spotifyTrackId'
-  | 'spotifyUrl'
   | 'selectionCriterion'
   | 'createdAt'
-  | 'coverUrl'
   | 'description'
   | 'descriptionEn'
 >;
 
+/** Lista blanca: cualquier otro campo del ítem (heredado o interno) se descarta. */
 export function toPublicTrack(track: DailyTrack): PublicTrack {
   return {
     date: track.date,
@@ -45,11 +47,8 @@ export function toPublicTrack(track: DailyTrack): PublicTrack {
     artist: track.artist,
     album: track.album,
     releaseYear: track.releaseYear,
-    spotifyTrackId: track.spotifyTrackId,
-    spotifyUrl: track.spotifyUrl,
     selectionCriterion: track.selectionCriterion,
     createdAt: track.createdAt,
-    coverUrl: track.coverUrl,
     description: track.description,
     ...(track.descriptionEn !== undefined && { descriptionEn: track.descriptionEn }),
   };
@@ -85,5 +84,16 @@ export interface ExtraListResponse {
     limit: number;
     /** Valor opaco para pedir la página siguiente; null si no hay más. */
     nextCursor: string | null;
+  };
+}
+
+/**
+ * GET /api/tracks/:date/spotify y GET /api/extras/:date/:id/spotify. Se resuelve en el momento y
+ * nunca se guarda; la respuesta lleva `Cache-Control: no-store`.
+ */
+export interface PlaybackResponse {
+  data: {
+    spotifyTrackId: string;
+    spotifyUrl: string;
   };
 }

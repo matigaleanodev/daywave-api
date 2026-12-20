@@ -30,8 +30,6 @@ function extra(overrides: Partial<ExtraProjection> = {}): ExtraProjection {
     artist: 'Artista',
     album: 'Álbum',
     releaseYear: 1991,
-    spotifyTrackId: '3d9DChrdc6BOeFsbrZ3Is0',
-    spotifyUrl: 'https://open.spotify.com/track/3d9DChrdc6BOeFsbrZ3Is0',
     description: DESCRIPTION,
     descriptionEn: NOTE_EN,
     ...overrides,
@@ -99,8 +97,6 @@ const PUBLIC_KEYS = [
   'artist',
   'album',
   'releaseYear',
-  'spotifyTrackId',
-  'spotifyUrl',
   'description',
   'descriptionEn',
 ];
@@ -110,9 +106,11 @@ describe('rutas públicas', () => {
     expect([...PUBLIC_ROUTE_KEYS].sort()).toEqual([
       'GET /api/extras',
       'GET /api/extras/{date}/{id}',
+      'GET /api/extras/{date}/{id}/spotify',
       'GET /api/tracks',
       'GET /api/tracks/today',
       'GET /api/tracks/{date}',
+      'GET /api/tracks/{date}/spotify',
     ]);
   });
 });
@@ -162,9 +160,12 @@ describe('GET /api/extras/{date}/{id}', () => {
     }
   });
 
-  it('expone solo los campos públicos, sin motivo ni datos administrativos', async () => {
+  it('expone solo los campos públicos, sin motivo, datos administrativos ni de Spotify', async () => {
     const internal = {
       ...extra(),
+      // Campos heredados que un ítem viejo puede tener en la tabla: nunca salen.
+      spotifyTrackId: `${'x'.repeat(21)}1`,
+      spotifyUrl: `https://open.spotify.com/track/${'x'.repeat(21)}1`,
       coverUrl: 'https://i.scdn.co/image/abc',
       reason: 'Motivo interno de la solicitud',
       principal: 'arn:aws:iam::650387442642:user/editor',
@@ -183,14 +184,16 @@ describe('GET /api/extras/{date}/{id}', () => {
     const data = (response.body as ExtraResponse).data as unknown as Record<string, unknown>;
     expect(Object.keys(data).sort()).toEqual([...PUBLIC_KEYS].sort());
     expect(response.headers['content-type']).toContain('application/json');
-    expect(JSON.stringify(response.body)).not.toMatch(/Motivo interno|arn:aws|wrk_1|eph_1/);
+    expect(JSON.stringify(response.body)).not.toMatch(
+      /Motivo interno|arn:aws|wrk_1|rec_1|eph_1|spotify|scdn|xxxxx/i,
+    );
   });
 
   it('una extraordinaria incompleta o previa al lanzamiento responde el mismo 404', async () => {
     const cases = [
       extra({ descriptionEn: '' }),
       extra({ description: 'corta' }),
-      extra({ spotifyUrl: '' }),
+      extra({ album: ' ' }),
       extra({ date: '2026-12-31', publishAt: '2026-12-31T12:00:00Z' }),
       extra({ publishAt: 'no es un instante' }),
     ];
@@ -337,8 +340,6 @@ describe('las rutas ordinarias no incluyen extraordinarias', () => {
     artist: 'Otro artista',
     album: 'Disco',
     releaseYear: 1980,
-    spotifyTrackId: '4u7EnebtmKWzUH433cf5Qv',
-    spotifyUrl: 'https://open.spotify.com/track/4u7EnebtmKWzUH433cf5Qv',
     selectionCriterion: 'editorial',
     createdAt: '2027-02-01T00:00:00.000Z',
     description: DESCRIPTION,

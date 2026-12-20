@@ -1,5 +1,6 @@
 import type { Route } from '@middy/http-router';
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
+import { spotifyTrackUrl, verdictOf } from '../links/playback.ts';
 import { addDays, getLocalDate, isIsoDate, type IsoDate } from '../shared/dates.ts';
 import { findIncompleteFields } from '../tracks/completeness.ts';
 import { isPublishedDate, PUBLICATION_START_DATE } from '../tracks/publication.ts';
@@ -9,6 +10,7 @@ import {
   toPublicTrack,
   type ExtraListResponse,
   type ExtraResponse,
+  type PlaybackResponse,
   type TrackListResponse,
   type TrackResponse,
 } from './contracts.ts';
@@ -17,6 +19,7 @@ import {
   invalidDate,
   invalidExtraId,
   invalidQueryParameter,
+  playbackUnavailable,
   trackNotFound,
 } from './errors.ts';
 import {
@@ -28,10 +31,12 @@ import {
   isBefore,
   isVisibleExtra,
   toPublicExtra,
+  type ExtraProjection,
   type ExtraSource,
 } from './extras.ts';
-import { jsonResponse } from './http.ts';
+import { jsonResponse, NO_STORE } from './http.ts';
 import { encodeCursor, parseLimit, parseListQuery } from './pagination.ts';
+import type { PlaybackSource, PlaybackTarget } from './playback.ts';
 import type { PublicRoute } from './route-table.ts';
 import { parseTimeZone } from './timezone.ts';
 
@@ -39,6 +44,8 @@ export interface ApiDependencies {
   repository: TrackRepository;
   /** Extraordinarias aprobadas (partición `EXTRA`); sin fuente, no hay ninguna publicada. */
   extras?: ExtraSource;
+  /** Reproducción bajo demanda; sin fuente (local sin simulación), las rutas `/spotify` dan 503. */
+  playback?: PlaybackSource;
   now: () => Date;
   /** Primera fecha pública; solo se cambia en entornos locales con datos de desarrollo. */
   publicationStartDate?: IsoDate;
@@ -64,13 +71,11 @@ type ApiRoute = Route<APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2>
 export function createRoutes({
   repository,
   extras,
+  playback,
   now,
   publicationStartDate = PUBLICATION_START_DATE,
 }: ApiDependencies): ApiRoute[] {
-  const respondWithTrack = async (
-    date: string,
-    today: IsoDate,
-  ): Promise<APIGatewayProxyStructuredResultV2> => {
+  const visibleTrack = async (date: string, today: IsoDate): Promise<DailyTrack> => {
     // Futuras (en la zona del visitante) o previas al lanzamiento: mismo 404 que una fecha sin
     // canción, sin consultar la tabla.
     if (!isPublishedDate(date, today, publicationStartDate)) {
@@ -81,8 +86,70 @@ export function createRoutes({
     if (!track || !isPublishable(track)) {
       throw trackNotFound(date);
     }
-    const body: TrackResponse = { data: toPublicTrack(track) };
+    return track;
+  };
+
+  const respondWithTrack = async (
+    date: string,
+    today: IsoDate,
+  ): Promise<APIGatewayProxyStructuredResultV2> => {
+    const body: TrackResponse = { data: toPublicTrack(await visibleTrack(date, today)) };
     return jsonResponse(200, body);
+  };
+
+  /** Fecha del detalle, validada, y "hoy" en la zona del visitante. */
+  const trackDateOf = (event: APIGatewayProxyEventV2) => {
+    const date = event.pathParameters?.date;
+    if (date === undefined || !isIsoDate(date)) {
+      throw invalidDate();
+    }
+    const timeZone = parseTimeZone(event.queryStringParameters);
+    return { date, today: getLocalDate(now(), timeZone) };
+  };
+
+  const visibleExtra = async (event: APIGatewayProxyEventV2): Promise<ExtraProjection> => {
+    const date = event.pathParameters?.date;
+    const id = event.pathParameters?.id;
+    if (date === undefined || !isIsoDate(date)) throw invalidDate();
+    if (id === undefined || !EXTRA_ID.test(id)) throw invalidExtraId();
+    const extra = extras ? await extras.get(date, id) : null;
+    // Inexistente, futura, previa al lanzamiento o incompleta: el mismo 404.
+    if (
+      !extra ||
+      extra.date !== date ||
+      extra.id !== id ||
+      !isVisibleExtra(extra, now(), publicationStartDate)
+    ) {
+      throw extraNotFound(date, id);
+    }
+    return extra;
+  };
+
+  /**
+   * Resuelve en el momento con datos propios y responde sin caché compartida. Cualquier resultado
+   * que no sea una coincidencia disponible es el mismo 503 genérico; el veredicto propio se
+   * registra sin fecha, IDs ni datos del proveedor.
+   */
+  const respondWithPlayback = async (
+    target: PlaybackTarget,
+  ): Promise<APIGatewayProxyStructuredResultV2> => {
+    const resolution = playback ? await playback.resolve(target) : null;
+    if (resolution?.kind !== 'available') {
+      console.warn(
+        JSON.stringify({
+          event: 'playback-unavailable',
+          verdict: resolution ? verdictOf(resolution) : 'unresolvable',
+        }),
+      );
+      throw playbackUnavailable();
+    }
+    const body: PlaybackResponse = {
+      data: {
+        spotifyTrackId: resolution.trackId,
+        spotifyUrl: spotifyTrackUrl(resolution.trackId),
+      },
+    };
+    return jsonResponse(200, body, NO_STORE);
   };
 
   return [
@@ -98,12 +165,17 @@ export function createRoutes({
       method: 'GET',
       path: '/api/tracks/{date}',
       handler: (event: APIGatewayProxyEventV2) => {
-        const date = event.pathParameters?.date;
-        if (date === undefined || !isIsoDate(date)) {
-          throw invalidDate();
-        }
-        const timeZone = parseTimeZone(event.queryStringParameters);
-        return respondWithTrack(date, getLocalDate(now(), timeZone));
+        const { date, today } = trackDateOf(event);
+        return respondWithTrack(date, today);
+      },
+    },
+    {
+      method: 'GET',
+      path: '/api/tracks/{date}/spotify',
+      handler: async (event: APIGatewayProxyEventV2) => {
+        const { date, today } = trackDateOf(event);
+        const { workId, recordingId } = await visibleTrack(date, today);
+        return respondWithPlayback({ workId, recordingId });
       },
     },
     {
@@ -192,22 +264,16 @@ export function createRoutes({
       method: 'GET',
       path: '/api/extras/{date}/{id}',
       handler: async (event: APIGatewayProxyEventV2) => {
-        const date = event.pathParameters?.date;
-        const id = event.pathParameters?.id;
-        if (date === undefined || !isIsoDate(date)) throw invalidDate();
-        if (id === undefined || !EXTRA_ID.test(id)) throw invalidExtraId();
-        const extra = extras ? await extras.get(date, id) : null;
-        // Inexistente, futura, previa al lanzamiento o incompleta: el mismo 404.
-        if (
-          !extra ||
-          extra.date !== date ||
-          extra.id !== id ||
-          !isVisibleExtra(extra, now(), publicationStartDate)
-        ) {
-          throw extraNotFound(date, id);
-        }
-        const body: ExtraResponse = { data: toPublicExtra(extra) };
+        const body: ExtraResponse = { data: toPublicExtra(await visibleExtra(event)) };
         return jsonResponse(200, body);
+      },
+    },
+    {
+      method: 'GET',
+      path: '/api/extras/{date}/{id}/spotify',
+      handler: async (event: APIGatewayProxyEventV2) => {
+        const { workId, recordingId } = await visibleExtra(event);
+        return respondWithPlayback({ workId, recordingId });
       },
     },
   ];
