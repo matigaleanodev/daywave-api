@@ -1,12 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { getDiversityTargets } from '../../src/music-selection/diversity.ts';
-import {
-  CRITERION_BRIEF,
-  DEFAULT_CRITERIA_WEIGHTS,
-  EDITORIAL_CRITERIA,
-  parseCriteriaWeights,
-  rankCriteria,
-} from '../../src/music-selection/criteria.ts';
 import { buildHistory, findViolation } from '../../src/music-selection/rules.ts';
 import { preparedTrack, spotifyId, spotifyTrack } from '../support/music.ts';
 
@@ -63,92 +55,5 @@ describe('findViolation', () => {
   it('acepta un artista distinto', () => {
     const other = candidate(8, { artist: 'Björk', artistId: 'bjork000000000000000AA' });
     expect(findViolation(other, '2027-03-02', history)).toBeNull();
-  });
-});
-
-describe('criterios editoriales', () => {
-  it('los pesos por defecto suman 1 y cubren los seis criterios', () => {
-    const total = Object.values(DEFAULT_CRITERIA_WEIGHTS).reduce((a, b) => a + b, 0);
-    expect(total).toBeCloseTo(1);
-    expect(Object.keys(DEFAULT_CRITERIA_WEIGHTS).sort()).toEqual([...EDITORIAL_CRITERIA].sort());
-    expect(Object.keys(CRITERION_BRIEF).sort()).toEqual([...EDITORIAL_CRITERIA].sort());
-  });
-
-  it('rankCriteria converge a la distribución objetivo en 365 días', () => {
-    const history: { selectionCriterion: string }[] = [];
-    for (let day = 0; day < 365; day += 1) {
-      const [next] = rankCriteria(history);
-      history.push({ selectionCriterion: next as string });
-    }
-    for (const criterion of EDITORIAL_CRITERIA) {
-      const share = history.filter((h) => h.selectionCriterion === criterion).length / 365;
-      expect(Math.abs(share - DEFAULT_CRITERIA_WEIGHTS[criterion])).toBeLessThan(0.02);
-    }
-  });
-
-  it('las canciones manuales no desplazan a ningún criterio', () => {
-    const manual = Array.from({ length: 50 }, () => ({ selectionCriterion: 'manual' }));
-    expect(rankCriteria(manual)).toEqual(rankCriteria([]));
-  });
-
-  it('un peso 0 excluye el criterio', () => {
-    const weights = parseCriteriaWeights(
-      JSON.stringify({ ...DEFAULT_CRITERIA_WEIGHTS, 'recent-release': 0 }),
-    );
-    expect(rankCriteria([], weights)).not.toContain('recent-release');
-  });
-
-  it('music-anniversary está deshabilitado y el resto se redistribuye', () => {
-    expect(DEFAULT_CRITERIA_WEIGHTS['music-anniversary']).toBe(0);
-    const history: { selectionCriterion: string }[] = [];
-    for (let day = 0; day < 365; day += 1) {
-      const [next] = rankCriteria(history);
-      history.push({ selectionCriterion: next as string });
-    }
-    expect(history.some((h) => h.selectionCriterion === 'music-anniversary')).toBe(false);
-    expect(() =>
-      parseCriteriaWeights(JSON.stringify({ ...DEFAULT_CRITERIA_WEIGHTS, 'music-anniversary': 1 })),
-    ).toThrow(/disabled/);
-  });
-
-  it('rechaza pesos cuya suma desborda', () => {
-    const huge = { ...DEFAULT_CRITERIA_WEIGHTS, classic: 1e308, 'hidden-gem': 1e308 };
-    expect(() => parseCriteriaWeights(JSON.stringify(huge))).toThrow(/too large/);
-  });
-
-  it('parseCriteriaWeights normaliza y valida', () => {
-    const doubled = Object.fromEntries(
-      Object.entries(DEFAULT_CRITERIA_WEIGHTS).map(([k, v]) => [k, v * 10]),
-    );
-    const parsed = parseCriteriaWeights(JSON.stringify(doubled));
-    expect(parsed.classic).toBeCloseTo(0.25);
-    expect(parseCriteriaWeights(undefined)).toEqual(DEFAULT_CRITERIA_WEIGHTS);
-    expect(() => parseCriteriaWeights('no json')).toThrow(/JSON object/);
-    expect(() => parseCriteriaWeights('[]')).toThrow(/JSON object/);
-    expect(() => parseCriteriaWeights(JSON.stringify({ ...doubled, extra: 1 }))).toThrow(/unknown/);
-    expect(() => parseCriteriaWeights(JSON.stringify({ ...doubled, classic: -1 }))).toThrow(
-      /non-negative/,
-    );
-    expect(() => parseCriteriaWeights(JSON.stringify({ classic: 1 }))).toThrow(/non-negative/);
-    const zeros = Object.fromEntries(EDITORIAL_CRITERIA.map((c) => [c, 0]));
-    expect(() => parseCriteriaWeights(JSON.stringify(zeros))).toThrow(/positive/);
-  });
-});
-
-describe('getDiversityTargets', () => {
-  it('es determinista para una fecha', () => {
-    expect(getDiversityTargets('2027-05-05')).toEqual(getDiversityTargets('2027-05-05'));
-  });
-
-  it('alterna década, región y género entre días consecutivos', () => {
-    const days = Array.from({ length: 14 }, (_, i) =>
-      getDiversityTargets(`2027-05-${String(i + 1).padStart(2, '0')}`),
-    );
-    for (const key of ['decade', 'region', 'genre'] as const) {
-      for (let i = 1; i < days.length; i += 1) {
-        expect(days[i]?.[key]).not.toBe(days[i - 1]?.[key]);
-      }
-      expect(new Set(days.map((d) => d[key])).size).toBeGreaterThanOrEqual(6);
-    }
   });
 });

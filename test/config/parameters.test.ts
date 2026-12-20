@@ -17,37 +17,37 @@ const storeOf = (values: Record<string, string>): ParameterStore => ({
 
 describe('readParameters', () => {
   it('arma los nombres con el prefijo, sin barras repetidas', () => {
-    expect(parameterName('/tracks365/', PARAMETER_KEYS.openaiApiKey)).toBe(
-      '/tracks365/openai/api-key',
+    expect(parameterName('/tracks365/', PARAMETER_KEYS.spotifyClientId)).toBe(
+      '/tracks365/spotify/client-id',
     );
   });
 
   it('exige los obligatorios y permite los opcionales', async () => {
     const reader = await readParameters(
-      storeOf({ '/tracks365/openai/api-key': ' sk-secret ' }),
+      storeOf({ '/tracks365/spotify/client-id': ' synthetic-id ' }),
       '/tracks365',
-      [PARAMETER_KEYS.openaiApiKey, PARAMETER_KEYS.criteriaWeights],
+      [PARAMETER_KEYS.spotifyClientId, PARAMETER_KEYS.metaAppId],
     );
-    expect(reader.require(PARAMETER_KEYS.openaiApiKey)).toBe('sk-secret');
-    expect(reader.optional(PARAMETER_KEYS.criteriaWeights)).toBeUndefined();
+    expect(reader.require(PARAMETER_KEYS.spotifyClientId)).toBe('synthetic-id');
+    expect(reader.optional(PARAMETER_KEYS.metaAppId)).toBeUndefined();
   });
 
   it('un parámetro faltante o vacío falla nombrando la clave, nunca un valor', async () => {
     const reader = await readParameters(
-      storeOf({ '/tracks365/openai/model': '  ' }),
+      storeOf({ '/tracks365/spotify/client-secret': '  ' }),
       '/tracks365',
-      [PARAMETER_KEYS.openaiModel],
+      [PARAMETER_KEYS.spotifyClientSecret],
     );
     const error = (() => {
       try {
-        reader.require(PARAMETER_KEYS.openaiModel);
+        reader.require(PARAMETER_KEYS.spotifyClientSecret);
       } catch (e) {
         return e as Error;
       }
       return undefined;
     })();
     expect(error).toBeInstanceOf(MissingParameterError);
-    expect(error?.message).toContain('/tracks365/openai/model');
+    expect(error?.message).toContain('/tracks365/spotify/client-secret');
   });
 });
 

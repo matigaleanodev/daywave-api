@@ -1,4 +1,4 @@
-import type { SpotifyClient, SpotifyTrack } from '../../src/spotify/index.ts';
+import type { SpotifyTrack } from '../../src/spotify/index.ts';
 import type { DailyTrack } from '../../src/tracks/types.ts';
 
 /** Descripción editorial válida (una frase, sin años, comillas ni URLs). */
@@ -52,12 +52,3 @@ export const ownArtist = (id: string): Partial<SpotifyTrack> => {
   const artistId = `a${id.slice(-21)}`;
   return { artist: `Artist ${id}`, artistId, artists: [{ id: artistId, name: `Artist ${id}` }] };
 };
-
-/** Cliente de Spotify falso: `getTrack` devuelve metadatos válidos; `searchTracks`, nada. */
-export function fakeSpotify(overrides: Partial<SpotifyClient> = {}): SpotifyClient {
-  return {
-    getTrack: (id) => Promise.resolve(spotifyTrack(id)),
-    searchTracks: () => Promise.resolve([]),
-    ...overrides,
-  };
-}

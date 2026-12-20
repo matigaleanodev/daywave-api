@@ -97,7 +97,7 @@ Sync resolves only pending editions at run time and stores, per edition, `{date,
 
 ## Operational limits
 
-- From the first successful date assignment on, `load-track`, `edit-description`, reindex, repair and removal of tracks are disabled for that table, and replenishment fails before calling any provider.
+- From the first successful date assignment on, `load-track`, `edit-description`, reindex, repair and removal of tracks are disabled for that table.
 - The main path loads editions straight into this model. Dates loaded outside it (the fallback load with `load-track`) block assignments in their year, and there is no adoption command yet: that fallback cannot move to this model until `editorial adopt` is built.
 - A veto that reaches more than 8 scheduled dates is saved first and withdraws them one by one; if that is interrupted, run `revalidate`.
 - A work with editorial references cannot be merged away.

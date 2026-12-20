@@ -32,13 +32,6 @@ export class SpotifyRequestBudgetExhaustedError extends Error {
   }
 }
 
-export class SpotifyTrackNotFoundError extends Error {
-  constructor(trackId: string) {
-    super(`Spotify track ${trackId} was not found`);
-    this.name = 'SpotifyTrackNotFoundError';
-  }
-}
-
 /** Spotify respondió, pero sin los metadatos obligatorios para una canción publicable. */
 export class SpotifyMetadataError extends Error {
   constructor(what: string) {

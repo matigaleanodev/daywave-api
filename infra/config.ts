@@ -1,12 +1,9 @@
 export interface StackConfig {
   /** Vacío = sin configuración CORS en API Gateway. Nunca incluye `*`. */
   corsAllowedOrigins: string[];
-  /** Hora UTC de la reposición diaria del catálogo. */
-  publishTime: { hour: number; minute: number };
-  scheduleEnabled: boolean;
   /** Hora UTC de la sincronización de la playlist: nunca antes de las 12:00 (corte D+1). */
   playlistSyncTime: { hour: number; minute: number };
-  /** Independiente de `scheduleEnabled`: cada proceso se habilita por separado. */
+  /** Cada proceso se habilita por separado. */
   playlistScheduleEnabled: boolean;
   xPostScheduleEnabled: boolean;
   /** Tick editorial (06b): solo se habilita con autorización expresa, después de la carga inicial. */
@@ -22,7 +19,7 @@ export type SocialChannel = (typeof SOCIAL_CHANNELS)[number];
 
 type ContextReader = (key: string) => unknown;
 
-const PUBLISH_TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const UTC_TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 /** Prioridad: contexto de CDK (-c clave=valor), luego variable de entorno, luego default. */
 export function resolveStackConfig(
@@ -36,8 +33,6 @@ export function resolveStackConfig(
 
   return {
     corsAllowedOrigins: parseOrigins(read('corsAllowedOrigins', 'CORS_ALLOWED_ORIGINS')),
-    publishTime: parsePublishTime(read('publishTimeUtc', 'PUBLISH_TIME_UTC') ?? '00:00'),
-    scheduleEnabled: parseBoolean(read('scheduleEnabled', 'SCHEDULE_ENABLED') ?? 'false'),
     playlistSyncTime: parsePlaylistSyncTime(
       read('playlistSyncTimeUtc', 'PLAYLIST_SYNC_TIME_UTC') ?? '12:30',
     ),
@@ -91,20 +86,12 @@ function validateOrigin(origin: string): string {
   return origin;
 }
 
-function parsePublishTime(raw: string): StackConfig['publishTime'] {
-  const match = PUBLISH_TIME_PATTERN.exec(raw);
-  if (!match) {
-    throw new Error(`Invalid publish time "${raw}": expected HH:mm in UTC (e.g. 00:05)`);
-  }
-  return { hour: Number(match[1]), minute: Number(match[2]) };
-}
-
 /**
  * La playlist solo puede incorporar la canción de D a partir de las 12:00 UTC de D+1. Programar
  * antes sería inútil (no habría nada elegible) y engañoso, así que se rechaza al sintetizar.
  */
 function parsePlaylistSyncTime(raw: string): StackConfig['playlistSyncTime'] {
-  const match = PUBLISH_TIME_PATTERN.exec(raw);
+  const match = UTC_TIME_PATTERN.exec(raw);
   if (!match) {
     throw new Error(`Invalid playlist sync time "${raw}": expected HH:mm in UTC (e.g. 12:30)`);
   }

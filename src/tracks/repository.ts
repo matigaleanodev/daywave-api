@@ -28,9 +28,4 @@ export interface TrackRepository {
    * ejecución concurrente puede haber ocupado el lugar entre la lectura y la escritura.
    */
   create(track: DailyTrack): Promise<CreateTrackResult>;
-  /**
-   * Lanza si esta tabla ya no admite altas por este camino, para saberlo antes de gastar llamadas
-   * externas. No reemplaza la verificación de `create`.
-   */
-  assertWritable?(): Promise<void>;
 }

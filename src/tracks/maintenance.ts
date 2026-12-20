@@ -116,7 +116,7 @@ export interface ControlAudit {
  * de las canciones qué reservas y artistas deben existir. No escribe.
  *
  * IMPORTANTE: es una instantánea. TODOS los escritores deben estar detenidos mientras corre
- * (schedules de reposición, `load-track`, scripts de catálogo).
+ * (`load-track`, scripts de catálogo).
  */
 export async function auditControlRecords(
   client: DynamoDBDocumentClient,
