@@ -12,6 +12,7 @@
  * - no guarda fallas técnicas (se reintentan), salvo el bloqueo por límite de solicitudes, que
  *   solo recuerda hasta cuándo esperar.
  */
+import { SpotifyRequestBudgetExhaustedError } from '../spotify/errors.ts';
 import type { PlaybackQuery, PlaybackResolver, Resolution, ResolveScope } from './playback.ts';
 
 export const AVAILABLE_TTL_MS = 60 * 60_000;
@@ -54,7 +55,9 @@ export function createCachedResolver({
     for (const [key, entry] of entries) if (entry.expiresAt <= at) entries.delete(key);
   };
 
-  class RequestRateExceeded extends Error {}
+  // Hereda del corte por presupuesto: así atraviesa también el pedido del token sin
+  // convertirse en una falla de credenciales.
+  class RequestRateExceeded extends SpotifyRequestBudgetExhaustedError {}
 
   const scope: ResolveScope = {
     beforeRequest: () => {
