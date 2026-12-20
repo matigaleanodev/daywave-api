@@ -2,9 +2,9 @@
  * Caché temporal en memoria de resoluciones de reproducción, solo para la API pública.
  *
  * Respaldo contractual: los Developer Terms de Spotify (8/12/2026) permiten la caché local de
- * metadatos «solo en la medida estrictamente necesaria para mejorar el rendimiento» (IV.3.2.a) y
+ * metadatos «solo en la medida estrictamente necesaria para mejorar el rendimiento» (IV.3(2)(a)) y
  * el almacenamiento temporal imprescindible para la operación inmediata, borrándolo al terminar
- * (IV.3.1.a). Por eso esta caché:
+ * (IV.3(1)(a)). Por eso esta caché:
  *
  * - vive solo en la memoria de la instancia (se pierde con ella) y nunca se escribe en disco,
  *   DynamoDB, logs, colas ni encabezados de caché compartida;
@@ -15,8 +15,18 @@
 import { SpotifyRequestBudgetExhaustedError } from '../spotify/errors.ts';
 import type { PlaybackQuery, PlaybackResolver, Resolution, ResolveScope } from './playback.ts';
 
-export const AVAILABLE_TTL_MS = 60 * 60_000;
-export const NEGATIVE_TTL_MS = 10 * 60_000;
+/**
+ * Vigencia de una resolución disponible: 10 minutos. Es el mínimo que sigue evitando una búsqueda
+ * en Spotify por cada vista o ráfaga de visitas de la edición del día (IV.3(2)(a): caché solo en la
+ * medida estrictamente necesaria para el rendimiento; IV.3(1)(a): borrado pronto). Subirlo exige
+ * revisar ese respaldo.
+ */
+export const AVAILABLE_TTL_MS = 10 * 60_000;
+/**
+ * Vigencia de un veredicto negativo (sin coincidencia, no reproducible o ambiguo): 2 minutos. Solo
+ * frena reintentos en ráfaga contra Spotify y deja que una pista que vuelve se recupere enseguida.
+ */
+export const NEGATIVE_TTL_MS = 2 * 60_000;
 export const MAX_ENTRIES = 500;
 /** Solicitudes a Spotify por minuto y por instancia como máximo. */
 export const MAX_REQUESTS_PER_MINUTE = 60;
