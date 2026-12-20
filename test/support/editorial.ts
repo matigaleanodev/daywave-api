@@ -16,7 +16,10 @@ export const NOTES = {
   en: 'A made up song used to exercise the editorial model, with no external providers.',
 };
 export const BEFORE_LAUNCH = new Date('2026-12-12T12:00:00Z');
+/** ID sintético con forma de ID de Spotify (22 caracteres): solo para probar que se rechaza. */
 export const spotify = (n: number) => `synth${String(n).padStart(17, '0')}`;
+/** Identificación propia sin objeciones (política de cero persistencia de Spotify). */
+export const VERIFIED = { identification: 'verified' } as const;
 
 const sourced = <T>(value: T): Sourced<T> => ({
   value,
@@ -113,7 +116,7 @@ export function editorial(
   async function approved(n: number, { link = true } = {}) {
     const { data } = await service.propose({ workId: `wrk_${n}`, notes: NOTES });
     await service.approve(data.id);
-    if (link) await service.link(data.recordingId, spotify(n));
+    if (link) await service.link(data.recordingId, VERIFIED);
     return data.id;
   }
 

@@ -5,7 +5,7 @@ import type { Work } from '../../src/catalog/types.ts';
 import { DynamoEditorialStore } from '../../src/editorial/dynamo-store.ts';
 import { createEditorialService } from '../../src/editorial/service.ts';
 import { clock as sourceClock, fakeSources, SONG, type Fault } from '../support/catalog-fakes.ts';
-import { artist, BEFORE_LAUNCH, NOTES, spotify, work } from '../support/editorial.ts';
+import { artist, BEFORE_LAUNCH, NOTES, VERIFIED, work } from '../support/editorial.ts';
 import { fakeDynamo } from '../support/fake-dynamo.ts';
 import { adminClient, USER_ARN } from './support.ts';
 
@@ -77,7 +77,7 @@ function setup({ works = [] as Work[], fault = {} as Fault, active = true } = {}
 async function scheduled(service: ReturnType<typeof setup>['service']) {
   const { data } = await service.propose({ workId: 'wrk_1', notes: NOTES });
   await service.approve(data.id);
-  await service.link(data.recordingId, spotify(1));
+  await service.link(data.recordingId, VERIFIED);
   await service.assign(DATE, data.id, { expectedVersion: 0 });
   return data.id;
 }

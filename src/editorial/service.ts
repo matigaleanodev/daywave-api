@@ -80,6 +80,13 @@ import {
   type ExtraEdition,
 } from './extra.ts';
 import { createExtraReader } from './extra-reader.ts';
+import {
+  identificationOf,
+  parseIdentification,
+  sameIdentification,
+  withoutSpotifyFields,
+  type LinkIdentification,
+} from './identification.ts';
 
 /** Formato de los identificadores de idempotencia de las órdenes (CLI, API y tick). */
 export const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,100}$/;
@@ -227,7 +234,6 @@ const MAX_ATOMIC_DATES = 8;
 /** Pasos de MusicBrainz sin los cuales no se sabe qué obra es; el resto degrada sin rebajar. */
 const IDENTITY_STEPS = new Set(['artist search', 'artist', 'recording search', 'recording']);
 const NEAR_DAYS = ALBUM_WINDOW_DAYS;
-const SPOTIFY_ID = /^[A-Za-z0-9]{22}$/;
 
 const newToken = () => randomBytes(9).toString('base64url');
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -538,8 +544,6 @@ export function createEditorialService({
         artist: song.recording.credit,
         album: candidate.album,
         releaseYear: candidate.year,
-        spotifyTrackId: link.trackId,
-        spotifyUrl: link.url,
         selectionCriterion: 'editorial',
         description: entry.notes.es,
         descriptionEn: entry.notes.en,
@@ -552,14 +556,19 @@ export function createEditorialService({
     if (track) {
       if (!current || canonical(current) !== canonical(track)) {
         await uow.putRaw(track as never);
-        tx.event('published', { date, before: current ?? undefined, after: track });
+        // Una proyección legada puede traer campos de Spotify: el historial nunca los copia.
+        tx.event('published', {
+          date,
+          before: current ? withoutSpotifyFields(current) : undefined,
+          after: track,
+        });
       }
       return { date, published: true, pending };
     }
     // D-8: lo que ya se vio en alguna zona no se borra. Solo se retiran proyecciones propias.
     if (current?.workId && !visible(date)) {
       await uow.delete('TRACK', date);
-      tx.event('withdrawn', { date, before: current, after: { pending } });
+      tx.event('withdrawn', { date, before: withoutSpotifyFields(current), after: { pending } });
       return { date, published: false, pending };
     }
     return { date, published: current !== null, pending };
@@ -1615,7 +1624,6 @@ export function createEditorialService({
 
         const album = candidate.album as string;
         const year = candidate.year as number;
-        const trackLink = link as LinkWithAvailability;
         const id = `ext_${createHash('sha256').update(tx.requestId).digest('base64url').slice(0, 12)}`;
         if (!EXTRA_ID_PATTERN.test(id))
           fail('INVALID', 'Identificador de extraordinaria no válido');
@@ -1639,8 +1647,6 @@ export function createEditorialService({
           artist: song.recording.credit,
           album,
           releaseYear: year,
-          spotifyTrackId: trackLink.trackId,
-          spotifyUrl: trackLink.url,
           description: notes.es,
           descriptionEn: notes.en,
           createdAt: at,
@@ -1993,33 +1999,28 @@ export function createEditorialService({
       return (await store.get('LINK', `spotify#${recordingId}`))?.version ?? 0;
     },
 
-    /** Referencia comprobada por el operador, separada de la identidad canónica. */
+    /**
+     * Identificación propia de una grabación para reproducirla bajo demanda (política de cero
+     * persistencia de Spotify): `verified` o `accepted` con las objeciones que Mati tolera. Nunca
+     * recibe ni guarda IDs, URI ni URL de Spotify. Cambiarla reinicia la disponibilidad guardada.
+     */
     async link(
       recordingId: string,
-      trackId: string,
+      identification: LinkIdentification,
       command: Command = {},
       options: {
-        override?: boolean;
         work?: { id: string; expectedVersion: number; expectedLinkVersion: number };
       } = {},
     ) {
-      const canChangeVisible = options.override && Boolean(command.reason?.trim());
-      let datesToProtect: IsoDate[] = [];
-      const verifyLinkVisibility = () => {
-        const published = datesToProtect.find(visible);
-        if (published)
-          fail(
-            'ALREADY_VISIBLE',
-            `${published} ya es visible: cambiar su enlace exige --override y --reason`,
-          );
-      };
+      const parsed = parseIdentification(identification);
+      if (!parsed.ok) fail('INVALID', parsed.error);
+      const requested = (parsed as Extract<typeof parsed, { ok: true }>).value;
       return execute<Link>(
         'link',
-        { recordingId, trackId, ...options },
+        { recordingId, ...requested, ...(options.work && { work: options.work }) },
         command,
         async (tx) => {
           onlyMati(tx.actor);
-          if (!SPOTIFY_ID.test(trackId)) fail('INVALID', 'El ID de pista tiene 22 caracteres');
           if (options.work) {
             const work = await need<Work>(tx.uow, 'WORK', options.work.id, 'la obra');
             if (work.version !== options.work.expectedVersion) {
@@ -2050,33 +2051,32 @@ export function createEditorialService({
               );
             }
           }
+          // Del ítem anterior solo se lee la identificación (un legado puede traer trackId/url).
           const before = await tx.uow.get<LinkWithAvailability>('LINK', key);
+          const previous = before ? identificationOf(before) : undefined;
+          const keepsAvailability =
+            before?.identification !== undefined && sameIdentification(previous, requested);
           const link: LinkWithAvailability = {
-            trackId,
-            url: `https://open.spotify.com/track/${trackId}`,
+            identification: requested.identification,
+            ...(requested.tolerate && { tolerate: requested.tolerate }),
             linkedAt: stamp(),
-            // Registrar el mismo ID no invalida una comprobación sobre esa pista.
-            ...(before?.trackId === trackId &&
-              before.availability?.trackId === trackId && {
-                availability: before.availability,
-              }),
+            // La misma identificación conserva su comprobación; otra la reinicia.
+            ...(keepsAvailability && before?.availability && { availability: before.availability }),
           };
           await tx.uow.put('LINK', key, link);
-          tx.event('linked', { workId: options.work?.id, before: before?.trackId, after: trackId });
+          tx.event('linked', {
+            workId: options.work?.id,
+            before: previous && {
+              identification: previous.identification,
+              tolerate: previous.tolerate ?? [],
+            },
+            after: { identification: requested.identification, tolerate: requested.tolerate ?? [] },
+          });
           const dates = (await entryList())
             .flatMap((e) => (e.recordingId === recordingId && e.date ? [e.date] : []))
             .sort();
-          datesToProtect = [];
-          if (!canChangeVisible) {
-            for (const date of dates) {
-              const shown = await tx.uow.getRaw('TRACK', date);
-              if (shown && shown.spotifyTrackId !== trackId) datesToProtect.push(date);
-            }
-          }
-          verifyLinkVisibility();
           return { data: link, publication: await syncAll(tx, dates) };
         },
-        verifyLinkVisibility,
       );
     },
 

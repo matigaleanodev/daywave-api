@@ -50,14 +50,7 @@ describe('órdenes editoriales', () => {
   it('recorre propuesta, aprobación, enlace, asignación, fijado, veto e historial', async () => {
     const id = await propose(1);
     expect(await run('approve', id, '--write')).toBe(0);
-    expect(
-      await run(
-        'link',
-        'rec_1',
-        `--spotify=https://open.spotify.com/track/${spotify(1)}`,
-        '--write',
-      ),
-    ).toBe(0);
+    expect(await run('link', 'rec_1', '--identification=verified', '--write')).toBe(0);
     expect(await run('assign', '2027-02-01', id, '--write')).toBe(0);
     expect(output()).toContain('en la proyección pública');
     expect(await run('pin', '2027-02-01', '--write')).toBe(0);
@@ -74,6 +67,26 @@ describe('órdenes editoriales', () => {
     expect(await run('entries')).toBe(0);
     expect(await run('history', '--work=wrk_1')).toBe(0);
     expect(output()).toContain('veto-revoked');
+  });
+
+  it('link rechaza --spotify citando la política y registra tolerancias propias', async () => {
+    for (const reference of [spotify(1), `https://open.spotify.com/track/${spotify(1)}`]) {
+      expect(await run('link', 'rec_1', `--spotify=${reference}`, '--write')).not.toBe(0);
+      expect(output()).toMatch(/cero persistencia/);
+    }
+    expect(await run('link', 'rec_1', '--identification=accepted', '--write')).not.toBe(0);
+    expect(output()).toMatch(/al menos una tolerancia/);
+    expect(
+      await run(
+        'link',
+        'rec_1',
+        '--identification=accepted',
+        '--tolerate=other-version,title-mismatch',
+        '--write',
+      ),
+    ).toBe(0);
+    expect(await saved()).not.toContain(spotify(1));
+    expect(await saved()).toContain('other-version');
   });
 
   it('sin --write no guarda nada', async () => {
@@ -221,7 +234,7 @@ describe('órdenes editoriales', () => {
   it('corregir el catálogo local reproyecta lo programado', async () => {
     const id = await propose(1);
     await run('approve', id, '--write');
-    await run('link', 'rec_1', `--spotify=${spotify(1)}`, '--write');
+    await run('link', 'rec_1', '--identification=verified', '--write');
     await run('assign', '2027-02-01', id, '--write');
     expect(await projected()).toBe(1);
     const log: string[] = [];
@@ -260,7 +273,7 @@ describe('notas de X', () => {
   async function scheduled() {
     const id = await propose(1);
     expect(await run('approve', id, '--write')).toBe(0);
-    expect(await run('link', 'rec_1', `--spotify=${spotify(1)}`, '--write')).toBe(0);
+    expect(await run('link', 'rec_1', '--identification=verified', '--write')).toBe(0);
     expect(await run('assign', '2027-02-01', id, '--write')).toBe(0);
     return id;
   }
