@@ -1,21 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
-import type { MusicSelector } from '../../src/music-selection/index.ts';
-import { generateDailyTrack } from '../../src/tracks/generate-daily-track.ts';
+import { describe, expect, it } from 'vitest';
 import { InMemoryTrackRepository } from '../../src/tracks/in-memory-repository.ts';
 import { importTracks } from '../../src/tracks/manual-import.ts';
 import { loadTrackManually } from '../../src/tracks/manual-load.ts';
 import type { TrackRepository } from '../../src/tracks/repository.ts';
 import type { DailyTrack } from '../../src/tracks/types.ts';
-import {
-  DESCRIPTION,
-  fakeSpotify,
-  ownArtist,
-  preparedTrack,
-  spotifyId,
-  spotifyTrack,
-} from '../support/music.ts';
+import { DESCRIPTION, preparedTrack } from '../support/music.ts';
 import { fakeDynamo } from '../support/fake-dynamo.ts';
-import { expectNoSpotify } from '../support/spotify-free.ts';
 
 const track = (date: string, n: number, overrides: Partial<DailyTrack> = {}) =>
   preparedTrack(date, n, overrides);
@@ -128,64 +118,6 @@ describe('concurrencia sobre DynamoDB (transacciones)', () => {
       repository.create(track('2027-01-01', 2)),
     ]);
     expect([...results].sort()).toEqual(['already-exists', 'created']);
-    expect(tracks()).toHaveLength(1);
-  });
-});
-
-describe('generateDailyTrack ante una ejecución concurrente', () => {
-  const clock = () => new Date('2026-11-21T13:00:00Z');
-
-  it('quien pierde la carrera vuelve a seleccionar y no deja duplicados', async () => {
-    const { repository, tracks } = fakeDynamo();
-    // Ambas ejecuciones eligen primero la canción 1; la perdedora recibe la 2 al reintentar.
-    const queues = new Map<string, number[]>([
-      ['2027-01-01', [1]],
-      ['2027-01-09', [1, 2]],
-    ]);
-    const selector: MusicSelector = {
-      select: vi.fn((date: string) =>
-        Promise.resolve({
-          spotifyTrackId: spotifyId(queues.get(date)!.shift()!),
-          selectionCriterion: 'classic',
-          description: DESCRIPTION,
-        }),
-      ),
-    };
-    const spotify = fakeSpotify({
-      getTrack: (id) => Promise.resolve(spotifyTrack(id, ownArtist(id))),
-    });
-    const deps = { repository, selector, spotify, now: clock };
-
-    const [a, b] = await Promise.all([
-      generateDailyTrack(deps, '2027-01-01'),
-      generateDailyTrack(deps, '2027-01-09'),
-    ]);
-
-    expect([a.status, b.status]).toEqual(['created', 'created']);
-    const titles = tracks().map((item) => item.title);
-    expect(new Set(titles).size).toBe(2);
-    expectNoSpotify(tracks());
-    expect(selector.select).toHaveBeenCalledTimes(3);
-  });
-
-  it('si no logra una canción única en los intentos falla sin guardar nada', async () => {
-    const { repository, tracks } = fakeDynamo();
-    await repository.create(track('2027-01-01', 1));
-    const selector: MusicSelector = {
-      select: vi.fn(() =>
-        Promise.resolve({
-          spotifyTrackId: spotifyId(1),
-          selectionCriterion: 'classic',
-          description: DESCRIPTION,
-        }),
-      ),
-    };
-    const spotify = fakeSpotify({
-      getTrack: (id) => Promise.resolve(spotifyTrack(id, { title: 'Title 1', artist: 'Artist 1' })),
-    });
-    await expect(
-      generateDailyTrack({ repository, selector, spotify, now: clock }, '2027-03-01'),
-    ).rejects.toThrow(/conflicts with a concurrent selection/);
     expect(tracks()).toHaveLength(1);
   });
 });

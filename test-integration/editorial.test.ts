@@ -1,5 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
-import { generateDailyTrack } from '../src/tracks/generate-daily-track.ts';
+import { describe, expect, it } from 'vitest';
 import { DynamoPlaylistState } from '../src/playlist/dynamo-state.ts';
 import { DynamoCatalogRepository } from '../src/catalog/dynamo-repository.ts';
 import type { CatalogRepository } from '../src/catalog/repository.ts';
@@ -148,27 +147,6 @@ describe('modelo editorial sobre DynamoDB Local', () => {
     expect(link?.data).toMatchObject({ identification: 'accepted' });
     expect(await w.projected()).toHaveLength(1);
     expectNoSpotify([link, await w.projected()]);
-  });
-
-  it('el generador antiguo se detiene antes de cualquier llamada externa', async () => {
-    const w = await world([{}]);
-    await w.service.assign('2027-02-01', await w.approved(1));
-    const never = () => Promise.reject(new Error('no debía llamarse'));
-    const select = vi.fn(never);
-    const getTrack = vi.fn(never);
-    await expect(
-      generateDailyTrack(
-        {
-          repository: new DynamoTrackRepository(w.client, w.tableName),
-          selector: { select },
-          spotify: { getTrack } as never,
-          now: () => new Date(),
-        },
-        '2027-05-01' as IsoDate,
-      ),
-    ).rejects.toThrow(LegacyWriteBlockedError);
-    expect(select).not.toHaveBeenCalled();
-    expect(getTrack).not.toHaveBeenCalled();
   });
 
   it('un alta antigua entre el listado y la primera asignación la frena', async () => {

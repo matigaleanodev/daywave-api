@@ -1,28 +1,15 @@
-// ATENCIÓN (resource policy de la tabla, desde la release que la despliega): con un perfil SSO
-// (Architect, HighLord) las escrituras de ítems quedan denegadas explícitamente; solo escriben los
-// roles de TABLE_WRITER_ROLES (infra/delivery.ts). La lectura y --dry-run siguen funcionando. Una
-// reparación de emergencia exige agregar un rol a TABLE_WRITER_ROLES y desplegarlo por GitHub Actions.
-// Consulta, estado y reposición manual del catálogo de ediciones, y catálogo musical canónico
-// (show, add, enrich, correct, import; solo local, ver `node scripts/catalog.ts help`). Uso:
+// Consulta del catálogo de ediciones (solo lectura) y catálogo musical canónico (show, add,
+// enrich, correct, import; solo local, ver `node scripts/catalog.ts help`). Uso:
 //   AWS_PROFILE=<perfil> node scripts/catalog.ts list      (todo el catálogo, solo lee)
 //   AWS_PROFILE=<perfil> node scripts/catalog.ts list --json   (con la nota completa)
 //   node scripts/catalog.ts status --local                 (repositorio en memoria vacío)
 //   AWS_PROFILE=<perfil> node scripts/catalog.ts status    (solo lee la tabla desplegada)
-//   node scripts/catalog.ts replenish --local              (ejercita la orquestación)
-// `replenish` contra la tabla desplegada exige --write además de AWS_PROFILE: sin él no corre.
-// `--live` usa la selección real (OpenAI + Spotify, credenciales de Parameter Store) y escribe
-// canciones futuras en la tabla: exige AWS_PROFILE y --write. Sin --live, reponer ejercita la
-// orquestación con selector y Spotify de mentira (informa el fallo y no escribe).
-//   AWS_PROFILE=<perfil> node scripts/catalog.ts replenish --live --write --max-new=3
 import { parseArgs } from 'node:util';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { REGION, SSM_PREFIX, TABLE_NAME } from '../infra/delivery.ts';
+import { REGION, TABLE_NAME } from '../infra/delivery.ts';
 import { CATALOG_COMMANDS, CATALOG_USAGE, runCatalogCli } from '../src/catalog/cli.ts';
-import { createCatalogDependencies } from '../src/jobs/dependencies.ts';
-import { notImplementedMusicSelector } from '../src/music-selection/index.ts';
-import { notImplementedSpotifyClient } from '../src/spotify/index.ts';
-import { getCatalogStatus, getCatalogWindow, replenishCatalog } from '../src/tracks/catalog.ts';
+import { getCatalogStatus, getCatalogWindow } from '../src/tracks/catalog.ts';
 import { listCatalog } from '../src/tracks/catalog-list.ts';
 import { DynamoTrackRepository } from '../src/tracks/dynamo-repository.ts';
 import { X_POST_MAX_WEIGHT } from '../src/x-posts/post-text.ts';
@@ -48,9 +35,6 @@ const { values, positionals } = parseArgs({
   options: {
     local: { type: 'boolean', default: false },
     json: { type: 'boolean', default: false },
-    write: { type: 'boolean', default: false },
-    live: { type: 'boolean', default: false },
-    'max-new': { type: 'string' },
     now: { type: 'string' },
   },
 });
@@ -61,10 +45,8 @@ function fail(message: string): never {
 }
 
 const [command] = positionals;
-if (command !== 'list' && command !== 'status' && command !== 'replenish') {
-  fail(
-    'Usage: node scripts/catalog.ts <list [--json]|status|replenish> [--local] [--write] [--now=ISO]',
-  );
+if (command !== 'list' && command !== 'status') {
+  fail('Usage: node scripts/catalog.ts <list [--json]|status> [--local] [--now=ISO]');
 }
 const clock = values.now ? new Date(values.now) : undefined;
 if (clock && Number.isNaN(clock.getTime())) {
@@ -78,20 +60,6 @@ if (!values.local && !profile) {
     'Set AWS_PROFILE to an authorized profile, or use --local: ambient credentials are not used.',
   );
 }
-if (values.live && values.local) {
-  fail('--live and --local are mutually exclusive.');
-}
-const maxNew = values['max-new'] === undefined ? undefined : Number(values['max-new']);
-if (maxNew !== undefined && (!Number.isInteger(maxNew) || maxNew < 1)) {
-  fail('--max-new must be a positive integer.');
-}
-if (values.live && command !== 'replenish') {
-  fail('--live only applies to replenish.');
-}
-if (!values.local && command === 'replenish' && !values.write) {
-  fail('replenish against the deployed table writes data: add --write to confirm.');
-}
-
 const repository = values.local
   ? new InMemoryTrackRepository()
   : new DynamoTrackRepository(
@@ -127,7 +95,7 @@ if (command === 'list') {
     );
     console.log(`gaps (sin canción): ${gaps.join(', ') || '(none)'}`);
   }
-} else if (command === 'status') {
+} else {
   const status = await getCatalogStatus(repository, window);
   console.log(`window ${status.from} → ${status.to}`);
   console.log(`prepared ${status.prepared.length}/${window.length}`);
@@ -148,25 +116,4 @@ if (command === 'list') {
                 : 'faltan datos del catálogo para el post';
     console.log(`${issue.date} · X · ${message}`);
   }
-} else {
-  const dependencies = values.live
-    ? await createCatalogDependencies({
-        ...process.env,
-        TRACKS_TABLE_NAME: TABLE_NAME,
-        SSM_PARAMETER_PREFIX: SSM_PREFIX,
-        AWS_REGION: REGION,
-      })
-    : {
-        repository,
-        selector: notImplementedMusicSelector,
-        spotify: notImplementedSpotifyClient,
-        now,
-      };
-  const report = await replenishCatalog(
-    dependencies,
-    window,
-    maxNew === undefined ? {} : { maxNew },
-  );
-  console.log(JSON.stringify(report, null, 2));
-  process.exit(report.outcomes.some((o) => o.status === 'failed') ? 1 : 0);
 }

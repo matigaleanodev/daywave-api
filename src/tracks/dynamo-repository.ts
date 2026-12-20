@@ -10,12 +10,7 @@ import { DEFAULT_ARTIST_COOLDOWN_DAYS } from '../music-selection/rules.ts';
 import { recordingKeyOf } from '../music-selection/recording-key.ts';
 import type { IsoDate } from '../shared/dates.ts';
 import { artistControlKeys } from './artist-key.ts';
-import {
-  assertLegacyWritesAllowed,
-  LegacyWriteBlockedError,
-  legacyWriteCheck,
-  legacyWriteStamp,
-} from './legacy-guard.ts';
+import { LegacyWriteBlockedError, legacyWriteCheck, legacyWriteStamp } from './legacy-guard.ts';
 import type {
   CreateTrackResult,
   ListTracksOptions,
@@ -139,10 +134,6 @@ export class DynamoTrackRepository implements TrackRepository {
     return Item
       ? { exists: true, dates: Item.dates as IsoDate[], version: Item.version as number }
       : null;
-  }
-
-  assertWritable(): Promise<void> {
-    return assertLegacyWritesAllowed(this.#client, this.#tableName);
   }
 
   async create(track: DailyTrack): Promise<CreateTrackResult> {

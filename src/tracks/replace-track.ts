@@ -49,7 +49,7 @@ export type DateOccupant = 'new' | 'previous' | 'empty' | 'other' | 'unknown';
  * Reemplaza la canción de una fecha que todavía no empezó en ninguna zona. Reutiliza la baja
  * transaccional (`removeTrack`) y el alta condicional del repositorio, con las mismas reglas de
  * repetición que la carga manual. Si la nueva no se puede guardar, intenta devolver la anterior a
- * su fecha. Correr con los escritores detenidos: la reposición podría ocupar la fecha libre.
+ * su fecha. Correr con los escritores detenidos: otra escritura podría ocupar la fecha libre.
  */
 export async function replaceTrack({
   client,
