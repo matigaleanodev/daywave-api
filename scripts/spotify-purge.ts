@@ -3,6 +3,9 @@
 //   node scripts/spotify-purge.ts --profile=<perfil> --write --confirm=tracks365-tracks
 //   node scripts/spotify-purge.ts --profile=<perfil> --verify              (código 1 si queda algo)
 //   node scripts/spotify-purge.ts --check-file=<archivo.json>              (archivos locales)
+// Con --identifications=<archivo.json> (identificaciones aprobadas por Mati, ver
+// src/privacy/identifications.ts) los LINK legados listados quedan con esa identificación y sus
+// tolerancias, y el resto `verified`; el ensayo informa qué identificación quedaría por grabación.
 // Correr después de desplegar el código que ya no guarda datos de Spotify. Nunca imprime valores:
 // solo particiones, claves saneadas y rutas. Las escrituras de ítems exigen un rol de
 // TABLE_WRITER_ROLES (infra/delivery.ts): con un perfil SSO solo funcionan el ensayo y --verify.
