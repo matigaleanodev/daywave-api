@@ -34,10 +34,15 @@ describe('verify-playback: preparación de la reproducción sin IDs', () => {
       days: 3,
     });
     expect(rows).toEqual([
-      { key: '2027-01-01', verdict: 'available' },
-      { key: '2027-01-02', verdict: 'ambiguous' },
+      { key: '2027-01-01', verdict: 'available', recordingId: 'rec_1' },
+      {
+        key: '2027-01-02',
+        verdict: 'ambiguous',
+        recordingId: 'rec_2',
+        reasons: ['title-mismatch'],
+      },
       { key: '2027-01-03', verdict: 'sin-edicion' },
-      { key: 'respaldo 1', verdict: 'unavailable' },
+      { key: 'respaldo 1', verdict: 'unavailable', recordingId: 'rec_3' },
     ]);
     expectNoSpotify(rows);
   });
