@@ -147,7 +147,7 @@ describe('orígenes CORS', () => {
       expect(workflow).toContain("github.ref == 'refs/heads/main'");
     });
 
-    it('la configuración versionada es válida y deja apagadas las automatizaciones editoriales', () => {
+    it('la configuración versionada prepara el Scheduler editorial y deja apagadas las publicaciones', () => {
       const resolved = resolveStackConfig(
         (key) =>
           ({
@@ -166,8 +166,9 @@ describe('orígenes CORS', () => {
       expect(config).not.toHaveProperty('scheduleEnabled');
       expect(config.playlistScheduleEnabled).toBe(false);
       expect(config.xPostScheduleEnabled).toBe(false);
-      expect(config.editorialScheduleEnabled).toBe(false);
-      expect(resolved.editorialScheduleEnabled).toBe(false);
+      // El Scheduler solo invoca la Lambda. El interruptor del tick controla el trabajo editorial.
+      expect(config.editorialScheduleEnabled).toBe(true);
+      expect(resolved.editorialScheduleEnabled).toBe(true);
       // Distribución en Meta (sesión 10): apagada hasta la autorización de Mati.
       expect(config.socialScheduleEnabled).toBe(false);
       expect(config.socialChannels).toEqual([]);
