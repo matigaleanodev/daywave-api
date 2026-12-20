@@ -5,7 +5,9 @@ import { Template } from 'aws-cdk-lib/assertions';
 import { describe, expect, it } from 'vitest';
 import { adminDocuments } from '../../infra/admin-documents.ts';
 import {
+  ACCOUNT,
   BUCKET,
+  REGION,
   LOAD_PREFIX,
   TABLE_NAME,
   TABLE_WRITER_ROLES,
@@ -27,6 +29,7 @@ import {
   roleBoundary,
   roleTrust,
   roleArn,
+  SSM_PARAMETERS,
 } from '../../infra/delivery.ts';
 import { FoundationStack } from '../../infra/foundation-stack.ts';
 
@@ -335,17 +338,35 @@ describe('modelo de entrega', () => {
     ]);
   });
 
-  it('la API pública solo lee las proyecciones TRACK y EXTRA y nadie escribe particiones editoriales', () => {
+  it('la API pública solo lee proyecciones y lo propio para reproducir, y nadie escribe particiones editoriales', () => {
     const roles = rolePolicies() as Record<string, (Statement & { Condition?: unknown })[]>;
     const dynamo = (name: string) =>
       (roles[name] ?? []).filter((s) => s.Action.some((a) => a.startsWith('dynamodb:')));
-    expect(dynamo('http').flatMap((s) => s.Action)).toEqual(['dynamodb:GetItem', 'dynamodb:Query']);
-    expect(dynamo('http').map((s) => s.Condition)).toEqual([
-      {
-        'ForAllValues:StringEquals': { 'dynamodb:LeadingKeys': ['TRACK', 'EXTRA'] },
-        Null: { 'dynamodb:LeadingKeys': 'false' },
-      },
+    expect(dynamo('http').map((s) => [s.Action, s.Condition])).toEqual([
+      [
+        ['dynamodb:GetItem', 'dynamodb:Query'],
+        {
+          'ForAllValues:StringEquals': { 'dynamodb:LeadingKeys': ['TRACK', 'EXTRA'] },
+          Null: { 'dynamodb:LeadingKeys': 'false' },
+        },
+      ],
+      // Reproducción bajo demanda: obra, artista y enlace propio, de a un ítem (sin Query).
+      [
+        ['dynamodb:GetItem'],
+        {
+          'ForAllValues:StringEquals': { 'dynamodb:LeadingKeys': ['WORK', 'CATART', 'LINK'] },
+          Null: { 'dynamodb:LeadingKeys': 'false' },
+        },
+      ],
     ]);
+    // Solo las credenciales de la app (Client Credentials): ni el refresh token ni OpenAI.
+    const ssm = (roles.http ?? []).filter((s) => s.Action.some((a) => a.startsWith('ssm:')));
+    expect(ssm.map((s) => s.Action)).toEqual([['ssm:GetParameters']]);
+    expect(ssm.flatMap((s) => s.Resource)).toEqual(
+      [SSM_PARAMETERS.spotifyClientId, SSM_PARAMETERS.spotifyClientSecret].map(
+        (name) => `arn:aws:ssm:${REGION}:${ACCOUNT}:parameter${name}`,
+      ),
+    );
     expect(dynamo('generate').flatMap((s) => s.Action)).toContain('dynamodb:ConditionCheckItem');
     // La vía antigua ya no escribe: ni la reposición heredada ni cualquier otra acción de escritura.
     expect(dynamo('generate').flatMap((s) => s.Action)).not.toContain('dynamodb:PutItem');

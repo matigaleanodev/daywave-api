@@ -112,15 +112,17 @@ describe('Tracks365ApiStack', () => {
     });
   });
 
-  it('expone en la API pública solo sus rutas GET (ordinarias y extraordinarias), sin comodines', () => {
+  it('expone en la API pública solo sus rutas GET (ordinarias, extraordinarias y reproducción), sin comodines', () => {
     const routes = routesOf(synth(), 'HttpApi');
     const keys = routes.map((route) => route.RouteKey).sort();
     expect(keys).toEqual([
       'GET /api/extras',
       'GET /api/extras/{date}/{id}',
+      'GET /api/extras/{date}/{id}/spotify',
       'GET /api/tracks',
       'GET /api/tracks/today',
       'GET /api/tracks/{date}',
+      'GET /api/tracks/{date}/spotify',
     ]);
     for (const route of routes) {
       expect(route.AuthorizationType).toBe('NONE');
@@ -365,6 +367,17 @@ describe('Tracks365ApiStack', () => {
       FunctionName: 'tracks365-api-xpost',
       Role: roleArn('xpost'),
       Timeout: 30,
+      Environment: Match.objectLike({
+        Variables: Match.objectLike({ SSM_PARAMETER_PREFIX: SSM_PREFIX }),
+      }),
+    });
+  });
+
+  it('la Lambda pública lee las credenciales de la app de Spotify desde el prefijo del despliegue', () => {
+    synth().hasResourceProperties('AWS::Lambda::Function', {
+      FunctionName: FUNCTIONS.http,
+      Role: roleArn('http'),
+      Timeout: 10,
       Environment: Match.objectLike({
         Variables: Match.objectLike({ SSM_PARAMETER_PREFIX: SSM_PREFIX }),
       }),

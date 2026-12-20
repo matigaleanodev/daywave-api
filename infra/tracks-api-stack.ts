@@ -107,6 +107,8 @@ export class Tracks365ApiStack extends Stack {
       functionName: FUNCTIONS.http,
       code: code.api,
       timeout: Duration.seconds(10),
+      // Credenciales de la app de Spotify para la reproducción bajo demanda (al primer pedido).
+      environment: { ...commonFunctionProps.environment, SSM_PARAMETER_PREFIX: SSM_PREFIX },
       role: this.importRole('ApiRole', 'http'),
       logGroup: this.logGroup('ApiLogs', FUNCTIONS.http),
     });

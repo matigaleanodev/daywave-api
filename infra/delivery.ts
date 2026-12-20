@@ -338,10 +338,17 @@ const adminData = () => [
 export function rolePolicies(): Record<RoleName, Json[]> {
   return {
     // La API pública solo lee las proyecciones (ordinaria y extraordinaria): propuestas, vetos,
-    // motivos e historial quedan fuera de su alcance.
+    // motivos e historial quedan fuera de su alcance. Para la reproducción bajo demanda lee, de a
+    // un ítem, la obra, el artista y el enlace propio (objeciones aceptadas), y las credenciales
+    // de la app de Spotify (Client Credentials): nunca el refresh token ni OpenAI.
     http: [
       lambdaLogs(FUNCTIONS.http),
       allow(['dynamodb:GetItem', 'dynamodb:Query'], [tableArn], leadingKeys('TRACK', 'EXTRA')),
+      allow(['dynamodb:GetItem'], [tableArn], leadingKeys('WORK', 'CATART', 'LINK')),
+      allow(
+        ['ssm:GetParameters'],
+        [SSM_PARAMETERS.spotifyClientId, SSM_PARAMETERS.spotifyClientSecret].map(parameterArn),
+      ),
     ],
     // Reposición del catálogo: lee todo el catálogo (Query) para no repetir canciones ni artistas,
     // escribe una fecha por vez (PutItem condicional) y lee las credenciales de OpenAI y Spotify.

@@ -100,6 +100,8 @@ aws $P cloudformation wait stack-update-complete --stack-name $S
 
 Once the release is on `main`, the **foundation** workflow would find nothing to change; it is only needed for the next role change made through `main`.
 
+The public API playback routes (`/spotify`) require the `tracks365-http` role to have `ssm:GetParameters` on the Spotify app credentials and `dynamodb:GetItem` on `WORK`, `CATART` and `LINK`, and the `runtime` boundary to allow them. If the deployed foundation lacks them, publish the regenerated `runtime` boundary and apply the foundation with this procedure **before** deploying the API. Without those permissions, those routes fail and the rest of the API is unaffected.
+
 When a later release changes the boundaries or the foundation CloudFormation policy and the API deploy is paused, merge the release first, then run **foundation** from `main` in this order: `update-iam` (a new version of each boundary whose document changed, plus the steady-state policy; it stops if a boundary has no free version slot), `plan`, review the change set and `apply`. Resume the API deployment only after that.
 
 ### Migrating from one boundary
@@ -158,26 +160,26 @@ All five schedules are **disabled** in the file and no social channel is enabled
 
 Parameter Store is the operational source the backend reads: `SecureString` parameters under `/tracks365`, encrypted with the default `aws/ssm` key (no extra KMS permissions are needed). They are never committed and never reach the frontend. Each Lambda role can read only what it needs:
 
-| Parameter                                      | Content                                              | Read by            | Written by               |
-| ---------------------------------------------- | ---------------------------------------------------- | ------------------ | ------------------------ |
-| `/tracks365/spotify/client-id`                 | Spotify app client id                                | generate, playlist | `sync-secrets`           |
-| `/tracks365/spotify/client-secret`             | Spotify app client secret                            | generate, playlist | `sync-secrets`           |
-| `/tracks365/spotify/refresh-token`             | Owner refresh token                                  | playlist           | `sync-secrets`, playlist |
-| `/tracks365/spotify/refresh-token-seed-sha256` | SHA-256 of the last refresh token seeded from GitHub | -                  | `sync-secrets`           |
-| `/tracks365/openai/api-key`                    | OpenAI API key                                       | generate           | administrator (manual)   |
-| `/tracks365/openai/model`                      | OpenAI model name to use (required)                  | generate           | administrator (manual)   |
-| `/tracks365/selection/criteria-weights`        | Optional JSON with the six criteria weights          | generate           | administrator (manual)   |
-| `/tracks365/x/consumer-key`                    | X Consumer Key                                       | xpost              | `sync-secrets`           |
-| `/tracks365/x/consumer-secret`                 | X Consumer Secret                                    | xpost              | `sync-secrets`           |
-| `/tracks365/x/access-token`                    | @daywave365 Access Token                             | xpost              | `sync-secrets`           |
-| `/tracks365/x/access-token-secret`             | @daywave365 Access Token Secret                      | xpost              | `sync-secrets`           |
-| `/tracks365/meta/app-secret`                   | Meta app secret                                      | social             | `sync-secrets`           |
-| `/tracks365/meta/page-id`                      | Facebook Page id                                     | social             | `sync-secrets`           |
-| `/tracks365/meta/page-access-token`            | Page token (Facebook and Instagram)                  | social             | `sync-secrets`           |
-| `/tracks365/meta/instagram-user-id`            | Instagram professional account id                    | social             | `sync-secrets`           |
-| `/tracks365/threads/user-id`                   | Threads user id                                      | social             | `sync-secrets`           |
-| `/tracks365/threads/access-token`              | Threads long-lived token                             | social             | `sync-secrets`, social   |
-| `/tracks365/threads/access-token-seed-sha256`  | SHA-256 of the last seeded Threads token             | -                  | `sync-secrets`           |
+| Parameter                                      | Content                                              | Read by                  | Written by               |
+| ---------------------------------------------- | ---------------------------------------------------- | ------------------------ | ------------------------ |
+| `/tracks365/spotify/client-id`                 | Spotify app client id                                | generate, playlist, http | `sync-secrets`           |
+| `/tracks365/spotify/client-secret`             | Spotify app client secret                            | generate, playlist, http | `sync-secrets`           |
+| `/tracks365/spotify/refresh-token`             | Owner refresh token                                  | playlist                 | `sync-secrets`, playlist |
+| `/tracks365/spotify/refresh-token-seed-sha256` | SHA-256 of the last refresh token seeded from GitHub | -                        | `sync-secrets`           |
+| `/tracks365/openai/api-key`                    | OpenAI API key                                       | generate                 | administrator (manual)   |
+| `/tracks365/openai/model`                      | OpenAI model name to use (required)                  | generate                 | administrator (manual)   |
+| `/tracks365/selection/criteria-weights`        | Optional JSON with the six criteria weights          | generate                 | administrator (manual)   |
+| `/tracks365/x/consumer-key`                    | X Consumer Key                                       | xpost                    | `sync-secrets`           |
+| `/tracks365/x/consumer-secret`                 | X Consumer Secret                                    | xpost                    | `sync-secrets`           |
+| `/tracks365/x/access-token`                    | @daywave365 Access Token                             | xpost                    | `sync-secrets`           |
+| `/tracks365/x/access-token-secret`             | @daywave365 Access Token Secret                      | xpost                    | `sync-secrets`           |
+| `/tracks365/meta/app-secret`                   | Meta app secret                                      | social                   | `sync-secrets`           |
+| `/tracks365/meta/page-id`                      | Facebook Page id                                     | social                   | `sync-secrets`           |
+| `/tracks365/meta/page-access-token`            | Page token (Facebook and Instagram)                  | social                   | `sync-secrets`           |
+| `/tracks365/meta/instagram-user-id`            | Instagram professional account id                    | social                   | `sync-secrets`           |
+| `/tracks365/threads/user-id`                   | Threads user id                                      | social                   | `sync-secrets`           |
+| `/tracks365/threads/access-token`              | Threads long-lived token                             | social                   | `sync-secrets`, social   |
+| `/tracks365/threads/access-token-seed-sha256`  | SHA-256 of the last seeded Threads token             | -                        | `sync-secrets`           |
 
 #### Spotify credentials: GitHub Secrets → Parameter Store
 
