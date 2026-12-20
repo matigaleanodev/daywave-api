@@ -28,7 +28,7 @@ describe('artistNameKey', () => {
   });
 
   it.each(Object.entries(longInputs))('acota por bytes UTF-8 un nombre de 1000 (%s)', (_, name) => {
-    const [nameKey] = artistControlKeys({ artist: name, spotifyArtistId: '0'.repeat(22) });
+    const [nameKey] = artistControlKeys({ artist: name });
     expect(bytes(nameKey!)).toBeLessThanOrEqual(1024);
     // Los emoji no sobreviven a la normalización: ese nombre usa la variante `raw:`.
     expect(nameKey).toMatch(/^namehash#(raw:)?[0-9a-f]{64}$/);
@@ -61,12 +61,9 @@ describe('artistNameKey', () => {
     expect(artistNameKey('!!!')).toBe(artistNameKey(' !!! '));
   });
 
-  it('la clave por ID de Spotify no cambia y se reexporta desde el repositorio', () => {
-    const id = 'A1b2C3d4E5f6G7h8I9j0K1';
-    expect(artistControlKeys({ artist: 'Band', spotifyArtistId: id })).toEqual([
-      'name#band',
-      `id#${id}`,
-    ]);
+  it('solo hay clave por nombre (sin IDs de Spotify) y se reexporta desde el repositorio', () => {
+    const legacy = { artist: 'Band', spotifyArtistId: 'x'.repeat(22) };
+    expect(artistControlKeys(legacy)).toEqual(['name#band']);
     expect(reexported).toBe(artistControlKeys);
   });
 });

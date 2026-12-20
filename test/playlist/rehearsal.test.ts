@@ -1,16 +1,35 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { PlaybackQuery, PlaybackResolver } from '../../src/links/playback.ts';
 import {
   BUILT_IN_SAMPLE_DATES,
+  builtInSample,
   DEFAULT_REHEARSAL_NOW,
   RehearsalRefusedError,
   rehearsePlaylistSync,
   resolveTestPlaylist,
   sampleTrack,
+  type RehearsalSample,
 } from '../../src/playlist/rehearsal.ts';
 import { isEligibleForPlaylist } from '../../src/playlist/eligibility.ts';
-import { parseTrackInput } from '../../src/tracks/track-input.ts';
+import { findDescriptionIssues } from '../../src/tracks/description.ts';
 import type { SpotifyPlaylistClient } from '../../src/spotify/playlist-client.ts';
-import { preparedTrack, spotifyId } from '../support/music.ts';
+import { SPOTIFY_TRACE, trackId as spotifyId } from './support.ts';
+
+/** Resolvedor simulado: `Title <n>` resuelve a la pista sintética `n`. */
+const playback = () => {
+  const resolve = vi.fn((query: PlaybackQuery) =>
+    Promise.resolve({
+      kind: 'available' as const,
+      trackId: spotifyId(Number(query.title.split(' ')[1])),
+    }),
+  );
+  return { resolve } as PlaybackResolver & { resolve: typeof resolve };
+};
+const song = (date: string, n: number): RehearsalSample => ({
+  date,
+  title: `Title ${n}`,
+  artist: `Artist ${n}`,
+});
 
 const TEST_ID = 'testplaylist0000000001';
 
@@ -38,11 +57,7 @@ function fakeAccount(owner = 'owner-1', initial: string[] = []) {
   return { client: client as unknown as SpotifyPlaylistClient, items, spies: client };
 }
 
-const sample = [
-  preparedTrack('2027-01-01', 1),
-  preparedTrack('2027-01-02', 2),
-  preparedTrack('2027-01-03', 3),
-];
+const sample = [song('2027-01-01', 1), song('2027-01-02', 2), song('2027-01-03', 3)];
 // Última elegible: 2027-01-02. La del 3 es "la del día" para alguna zona y no entra.
 const NOW = new Date('2027-01-03T12:00:00Z');
 
@@ -51,10 +66,11 @@ describe('ensayo de la sincronización', () => {
     const account = fakeAccount('owner-1', ['external000000000000001']);
     const report = await rehearsePlaylistSync({
       playlists: account.client,
+      resolver: playback(),
       playlistId: TEST_ID,
       protectedPlaylistIds: ['annual0000000000000001'],
       sample,
-      reservedTrackIds: [],
+      reserved: [],
       now: NOW,
       dryRun: false,
     });
@@ -70,10 +86,11 @@ describe('ensayo de la sincronización', () => {
     const account = fakeAccount('owner-1', [spotifyId(1)]);
     const report = await rehearsePlaylistSync({
       playlists: account.client,
+      resolver: playback(),
       playlistId: TEST_ID,
       protectedPlaylistIds: [],
       sample,
-      reservedTrackIds: [],
+      reserved: [],
       now: NOW,
       dryRun: false,
     });
@@ -85,10 +102,11 @@ describe('ensayo de la sincronización', () => {
     const account = fakeAccount();
     const report = await rehearsePlaylistSync({
       playlists: account.client,
+      resolver: playback(),
       playlistId: TEST_ID,
       protectedPlaylistIds: [],
       sample,
-      reservedTrackIds: [],
+      reserved: [],
       now: NOW,
       dryRun: true,
     });
@@ -102,10 +120,11 @@ describe('ensayo de la sincronización', () => {
     const run = (playlistId: string) =>
       rehearsePlaylistSync({
         playlists: account.client,
+        resolver: playback(),
         playlistId,
         protectedPlaylistIds: ['annual0000000000000001'],
         sample,
-        reservedTrackIds: [],
+        reserved: [],
         now: NOW,
         dryRun: false,
       });
@@ -119,10 +138,11 @@ describe('ensayo de la sincronización', () => {
     await expect(
       rehearsePlaylistSync({
         playlists: account.client,
+        resolver: playback(),
         playlistId: TEST_ID,
         protectedPlaylistIds: [],
         sample,
-        reservedTrackIds: [spotifyId(2)],
+        reserved: [{ title: 'TITLE 2', artist: 'artist 2' }],
         now: NOW,
         dryRun: false,
       }),
@@ -166,9 +186,10 @@ describe('playlist de ensayo y muestra integrada', () => {
     await expect(
       rehearsePlaylistSync({
         playlists: account.client,
+        resolver: playback(),
         playlistId: TEST_ID,
         protectedPlaylistIds: [],
-        reservedTrackIds: [],
+        reserved: [],
         sample,
         now: NOW,
         dryRun: false,
@@ -182,10 +203,11 @@ describe('playlist de ensayo y muestra integrada', () => {
     await expect(
       rehearsePlaylistSync({
         playlists: account.client,
+        resolver: playback(),
         playlistId: TEST_ID,
         protectedPlaylistIds: [],
-        reservedTrackIds: [],
-        sample: [preparedTrack('2027-12-31', 1), preparedTrack('2028-01-01', 2)],
+        reserved: [],
+        sample: [song('2027-12-31', 1), song('2028-01-01', 2)],
         now: new Date('2028-01-03T12:30:00Z'),
         dryRun: true,
       }),
@@ -197,10 +219,11 @@ describe('playlist de ensayo y muestra integrada', () => {
     await expect(
       rehearsePlaylistSync({
         playlists: account.client,
+        resolver: playback(),
         playlistId: TEST_ID,
         protectedPlaylistIds: [],
-        reservedTrackIds: [],
-        sample: [preparedTrack('2027-01-01', 1), preparedTrack('2027-01-01', 2)],
+        reserved: [],
+        sample: [song('2027-01-01', 1), song('2027-01-01', 2)],
         now: new Date('2027-01-03T12:30:00Z'),
         dryRun: true,
       }),
@@ -217,29 +240,48 @@ describe('playlist de ensayo y muestra integrada', () => {
 
   it('la muestra integrada es válida y el reloj por defecto deja fuera la última fecha', () => {
     const now = new Date('2026-11-28T00:00:00Z');
-    const track = sampleTrack(
-      {
-        id: spotifyId(9),
-        title: 'Song',
-        artist: 'Band',
-        artistId: spotifyId(8),
-        artists: [],
-        album: 'Album',
-        releaseYear: 1991,
-        releaseDate: '1991',
-        releaseDatePrecision: 'year',
-        url: `https://open.spotify.com/track/${spotifyId(9)}`,
-      },
-      '2027-01-01',
-      now,
-    );
-    const input = Object.fromEntries(Object.entries(track).filter(([key]) => key !== 'createdAt'));
-    expect(parseTrackInput(input, now)).toEqual({ ok: true, track });
+    const samples = builtInSample();
+    expect(samples.map((item) => item.date)).toEqual([...BUILT_IN_SAMPLE_DATES]);
+    const track = sampleTrack(samples[0]!, 'sample-1', now);
+    expect(findDescriptionIssues(track.description)).toEqual([]);
+    expect(track).toMatchObject({ workId: 'sample-1', recordingId: 'sample-1' });
+    expect(JSON.stringify(track)).not.toMatch(SPOTIFY_TRACE);
     const clock = new Date(DEFAULT_REHEARSAL_NOW);
     expect(BUILT_IN_SAMPLE_DATES.map((date) => isEligibleForPlaylist(date, clock))).toEqual([
       true,
       true,
       false,
     ]);
+  });
+
+  it('resuelve la muestra en el momento con datos propios y el reporte no lleva IDs de pistas', async () => {
+    const account = fakeAccount();
+    const resolver = playback();
+    const report = await rehearsePlaylistSync({
+      playlists: account.client,
+      resolver,
+      playlistId: TEST_ID,
+      protectedPlaylistIds: [],
+      sample,
+      reserved: [],
+      now: NOW,
+      dryRun: false,
+    });
+
+    const queries = resolver.resolve.mock.calls.map(([query]) => query);
+    expect(queries.slice(0, 2)).toEqual([
+      { title: 'Title 1', artist: 'Artist 1', isrcs: [] },
+      { title: 'Title 2', artist: 'Artist 2', isrcs: [] },
+    ]);
+    // La segunda pasada no agrega: solo vuelve a comprobar lo registrado (muestra de deriva).
+    expect(
+      queries
+        .slice(2)
+        .map((query) => query.title)
+        .sort(),
+    ).toEqual(['Title 1', 'Title 2']);
+    expect(JSON.stringify({ first: report.first, second: report.second })).not.toMatch(
+      SPOTIFY_TRACE,
+    );
   });
 });

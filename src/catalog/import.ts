@@ -21,9 +21,39 @@ export interface ImportRow {
   failures: SourceFailure[];
 }
 
-export type StoredLink = LinkResult & { recordingId: string };
+/**
+ * Resultado propio guardado en `spotify-links.json`: veredicto, método, motivos y fecha. Nunca el ID
+ * ni la URL de la pista (política de cero persistencia de Spotify).
+ */
+export type StoredLink = Pick<LinkResult, 'verdict' | 'method' | 'reasons' | 'checkedAt'> & {
+  recordingId: string;
+};
 /** Por `recordingId`. */
 export type LinkFile = Record<string, StoredLink>;
+
+/** Solo los campos propios de un resultado: descarta `trackId`, `url` y cualquier otro. */
+export function storedLinkOf(recordingId: string, result: Partial<LinkResult>): StoredLink {
+  return {
+    recordingId,
+    verdict: result.verdict ?? 'error',
+    ...(result.method && { method: result.method }),
+    reasons: [...(result.reasons ?? [])],
+    checkedAt: result.checkedAt ?? '',
+  };
+}
+
+/**
+ * Lee un archivo de enlaces, también uno anterior a la política: los `trackId`/`url` que traiga se
+ * ignoran y, si se vuelve a escribir, sale sin ellos.
+ */
+export function parseLinkFile(raw: unknown): LinkFile {
+  const file: LinkFile = {};
+  for (const [key, value] of Object.entries(record(raw))) {
+    const item = record(value) as Partial<LinkResult> & { recordingId?: unknown };
+    file[key] = storedLinkOf(typeof item.recordingId === 'string' ? item.recordingId : key, item);
+  }
+  return file;
+}
 
 const record = (value: unknown): Record<string, unknown> =>
   typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
@@ -117,7 +147,7 @@ export async function importSongs(
       // Un fallo del proveedor no reemplaza el candidato que ya había para revisar.
       const previous = links.file[recording.id];
       if (result.verdict !== 'error' || !previous || previous.verdict === 'error') {
-        links.file[recording.id] = { recordingId: recording.id, ...result };
+        links.file[recording.id] = storedLinkOf(recording.id, result);
       }
     }
     rows.push(row);

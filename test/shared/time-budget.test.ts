@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  createTimeBudget,
-  SELECTION_SAFETY_MARGIN_MS,
-  TimeBudgetExhaustedError,
-} from '../../src/shared/time-budget.ts';
+import { createTimeBudget, TimeBudgetExhaustedError } from '../../src/shared/time-budget.ts';
 
 function setup(deadlineMs = 100_000, reserveMs = 20_000) {
   let clock = 0;
@@ -59,9 +55,5 @@ describe('createTimeBudget', () => {
     expect((caught as Error).message).toBe(
       'Time budget exhausted before OpenAI proposal: needs 5000 ms, 1000 ms available',
     );
-  });
-
-  it('el margen de seguridad es de 20 s', () => {
-    expect(SELECTION_SAFETY_MARGIN_MS).toBe(20_000);
   });
 });

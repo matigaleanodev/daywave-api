@@ -10,7 +10,9 @@ import {
 import { createExtraReader } from '../../src/editorial/extra-reader.ts';
 import { EditorialError, type Command } from '../../src/editorial/service.ts';
 import type { EditorialStore } from '../../src/editorial/store.ts';
-import { NOTES, spotify, work, world } from '../support/editorial.ts';
+import { NOTES, VERIFIED, work, world } from '../support/editorial.ts';
+import { expectNoSpotify } from '../support/spotify-free.ts';
+import { setAvailability } from './support/playback.ts';
 
 const code = (expected: string) => expect.objectContaining({ code: expected }) as unknown as Error;
 const rules = async (promise: Promise<unknown>) => {
@@ -33,7 +35,7 @@ async function setup(works = [work(1), work(2), work(3)]) {
   const w = world([...works, work(99)]);
   await w.service.assign('2027-12-30', await w.approved(99));
   const linked = async (n: number) => {
-    await w.service.link(`rec_${n}`, spotify(n));
+    await w.service.link(`rec_${n}`, VERIFIED);
   };
   const extra = (
     input: Partial<Parameters<typeof w.service.requestExtra>[0]> = {},
@@ -72,8 +74,6 @@ describe('extraordinarias: creación', () => {
       artist: 'Artista art_1',
       album: 'Disco 1',
       releaseYear: 1990,
-      spotifyTrackId: spotify(1),
-      spotifyUrl: `https://open.spotify.com/track/${spotify(1)}`,
       description: NOTES.es,
       descriptionEn: NOTES.en,
       workId: 'wrk_1',
@@ -93,6 +93,13 @@ describe('extraordinarias: creación', () => {
     });
     expect(parseExtraKey(extra.date)).toEqual({ editionDate: DATE, id: extra.id });
     expect(await w.store.get('EXTRA', extra.date)).toEqual(extra);
+    // Sin datos de Spotify, ni en el ítem ni en el evento de creación.
+    expectNoSpotify(extra);
+    const events = [...(await w.store.list('EVENT#2026')), ...(await w.store.list('EVENT#2027'))];
+    expect(events.some((e) => (e.data as { action: string }).action === 'extra-created')).toBe(
+      true,
+    );
+    expectNoSpotify(events);
     expect((await w.store.get('CLAIM', 'work#2027#wrk_1'))?.data).toEqual({
       date: DATE,
       extraId: extra.id,
@@ -119,10 +126,11 @@ describe('extraordinarias: creación', () => {
 
   it('usa la grabación preferida si no se indica otra', async () => {
     const w = await setup();
-    await w.service.link('rec_1b', spotify(11));
+    await w.service.link('rec_1b', VERIFIED);
     await expect(w.extra()).rejects.toEqual(code('RULE_VIOLATION'));
     const other = await w.extra({ recordingId: 'rec_1b' });
-    expect(other.data).toMatchObject({ recordingId: 'rec_1b', spotifyTrackId: spotify(11) });
+    expect(other.data).toMatchObject({ recordingId: 'rec_1b' });
+    expectNoSpotify(other.data);
   });
 
   it('exige motivo, actor Mati y modelo activo (D-12)', async () => {
@@ -134,7 +142,7 @@ describe('extraordinarias: creación', () => {
     expect(await w.store.list('EXTRA')).toEqual([]);
 
     const fresh = world([work(1)]);
-    await fresh.service.link('rec_1', spotify(1));
+    await fresh.service.link('rec_1', VERIFIED);
     const request = () =>
       fresh.service.requestExtra(
         { date: DATE, publishAt: PUBLISH_AT, workId: 'wrk_1', notes: NOTES },
@@ -238,7 +246,7 @@ describe('extraordinarias: reglas editoriales', () => {
     // Otra extraordinaria con la misma obra, aun con otra grabación.
     const w3 = await setup();
     await w3.linked(1);
-    await w3.service.link('rec_1b', spotify(11));
+    await w3.service.link('rec_1b', VERIFIED);
     await w3.extra();
     expect(
       await rules(
@@ -388,21 +396,7 @@ describe('extraordinarias: reglas editoriales', () => {
     const w = await setup();
     expect(await rules(w.extra())).toEqual(['link']);
     await w.linked(1);
-    const link = (await w.store.get('LINK', 'spotify#rec_1'))!;
-    await w.store.transact([
-      {
-        type: 'put',
-        item: {
-          ...link,
-          version: (link.version ?? 0) + 1,
-          data: {
-            ...(link.data as object),
-            availability: { trackId: spotify(1), status: 'unavailable' },
-          },
-        },
-        expect: link.version ?? 'absent',
-      },
-    ]);
+    await setAvailability(w.store, 'rec_1', 'unavailable');
     expect(await rules(w.extra())).toEqual(['link-unavailable']);
   });
 
@@ -503,8 +497,6 @@ describe('extraordinarias: visibilidad y lectura', () => {
         'artist',
         'album',
         'releaseYear',
-        'spotifyTrackId',
-        'spotifyUrl',
         'description',
         'descriptionEn',
       ].sort(),

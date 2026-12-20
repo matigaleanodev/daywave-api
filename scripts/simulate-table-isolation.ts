@@ -93,6 +93,7 @@ const probe: Record<string, [string, string]> = {
   xpost: ['dynamodb:UpdateItem', 'xpost'],
   social: ['dynamodb:UpdateItem', 'DIST'],
   'social-operator': ['dynamodb:UpdateItem', 'DISTPRE'],
+  'spotify-purge': ['dynamodb:UpdateItem', 'TRACK'],
 };
 for (const role of ROLE_NAMES) {
   const [action, key] = probe[role] ?? ['dynamodb:PutItem', 'ENTRY'];

@@ -6,6 +6,7 @@ import {
   DynamoDBClient,
 } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, ScanCommand } from '@aws-sdk/lib-dynamodb';
+import { findSpotifyData } from '../../src/privacy/spotify-data.ts';
 import {
   assertSanitizedEnv,
   DUMMY_ACCESS_KEY_ID,
@@ -59,11 +60,31 @@ export async function createTestTable(client: DynamoDBDocumentClient): Promise<s
   throw new Error(`Table ${tableName} did not become ACTIVE`);
 }
 
+/** Tablas que una prueba siembra a propósito con datos legados (anteriores a la política). */
+const legacyTables = new Set<string>();
+
+/** Marca la tabla: el control de cero persistencia no la revisa al borrarla. */
+export function allowLegacySpotifyData(tableName: string): void {
+  legacyTables.add(tableName);
+}
+
+/**
+ * Política de cero persistencia de Spotify: antes de borrar cada tabla de prueba se recorre entera
+ * y ningún ítem puede contener datos de Spotify. Informa claves y rutas, nunca valores.
+ */
 export async function deleteTestTable(
   client: DynamoDBDocumentClient,
   tableName: string,
 ): Promise<void> {
+  const leaks = legacyTables.has(tableName)
+    ? []
+    : (await snapshotTable(client, tableName)).flatMap((item) =>
+        findSpotifyData(item).map((path) => `${String(item.pk)}|${String(item.date)}${path}`),
+      );
   await client.send(new DeleteTableCommand({ TableName: tableName }));
+  if (leaks.length > 0) {
+    throw new Error(`Spotify data persisted in ${tableName}: ${leaks.slice(0, 20).join(', ')}`);
+  }
 }
 
 /** Contenido completo de la tabla, ordenado por clave, para comparar antes y después. */

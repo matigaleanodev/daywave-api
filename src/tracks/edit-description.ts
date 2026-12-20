@@ -56,16 +56,20 @@ export async function editTrackDescription(
 
   const names: Record<string, string> = {
     '#description': field,
-    '#spotifyTrackId': 'spotifyTrackId',
+    '#title': 'title',
+    '#artist': 'artist',
     '#createdAt': 'createdAt',
   };
+  // La canción se identifica por datos propios (título y artista), nunca por IDs de Spotify.
   const values: Record<string, unknown> = {
     ':new': next,
-    ':id': Item.spotifyTrackId,
+    ':title': Item.title,
+    ':artist': Item.artist,
   };
   const conditions = [
     'attribute_exists(pk)',
-    '#spotifyTrackId = :id',
+    '#title = :title',
+    '#artist = :artist',
     // lib-dynamodb rechaza undefined: si falta createdAt, exige que siga ausente.
     typeof Item.createdAt === 'string'
       ? '#createdAt = :createdAt'

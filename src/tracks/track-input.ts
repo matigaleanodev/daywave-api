@@ -3,6 +3,7 @@ import { DISABLED_CRITERIA } from '../music-selection/criteria.ts';
 import { findDescriptionIssues } from './description.ts';
 import { PUBLICATION_START_DATE } from './publication.ts';
 import type { DailyTrack } from './types.ts';
+import { SPOTIFY_POLICY_EN, spotifyFieldsIn } from '../editorial/identification.ts';
 
 export type TrackInputResult = { ok: true; track: DailyTrack } | { ok: false; errors: string[] };
 
@@ -10,22 +11,17 @@ const REQUIRED_TEXT = ['title', 'artist', 'album', 'selectionCriterion'] as cons
 const ALLOWED_FIELDS: ReadonlySet<string> = new Set([
   'date',
   'releaseYear',
-  'spotifyTrackId',
-  'spotifyUrl',
-  'spotifyArtistId',
-  'coverUrl',
   'description',
   'descriptionEn',
   ...REQUIRED_TEXT,
 ]);
 const MAX_TEXT_LENGTH = 1000;
 const MIN_RELEASE_YEAR = 1900;
-/** Los IDs de Spotify son 22 caracteres base62. */
-const SPOTIFY_ID_PATTERN = /^[A-Za-z0-9]{22}$/;
 
 /**
  * Valida los datos de una carga manual y arma la entidad. `createdAt` lo fija el sistema.
  * No toca red ni persistencia: sirve tanto para `--dry-run` como para la escritura real.
+ * Rechaza cualquier campo de Spotify (política de cero persistencia).
  */
 export function parseTrackInput(raw: unknown, now: Date): TrackInputResult {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
@@ -34,8 +30,10 @@ export function parseTrackInput(raw: unknown, now: Date): TrackInputResult {
   const input = raw as Record<string, unknown>;
   const errors: string[] = [];
 
+  const spotify = new Set(spotifyFieldsIn(input));
+  for (const field of spotify) errors.push(`${field}: ${SPOTIFY_POLICY_EN}`);
   for (const field of Object.keys(input)) {
-    if (!ALLOWED_FIELDS.has(field)) {
+    if (!ALLOWED_FIELDS.has(field) && !spotify.has(field)) {
       errors.push(`${field}: unknown field`);
     }
   }
@@ -100,28 +98,6 @@ export function parseTrackInput(raw: unknown, now: Date): TrackInputResult {
     errors.push(`releaseYear: must be an integer between ${MIN_RELEASE_YEAR} and ${maxYear}`);
   }
 
-  const spotifyTrackId = text('spotifyTrackId', true);
-  if (spotifyTrackId !== undefined && !SPOTIFY_ID_PATTERN.test(spotifyTrackId)) {
-    errors.push('spotifyTrackId: must be a 22-character Spotify id');
-  }
-
-  const spotifyUrl = text('spotifyUrl', true);
-  if (spotifyUrl !== undefined && spotifyTrackId !== undefined) {
-    if (spotifyUrl !== `https://open.spotify.com/track/${spotifyTrackId}`) {
-      errors.push('spotifyUrl: must be https://open.spotify.com/track/<spotifyTrackId>');
-    }
-  }
-
-  const spotifyArtistId = text('spotifyArtistId', false);
-  if (spotifyArtistId !== undefined && !SPOTIFY_ID_PATTERN.test(spotifyArtistId)) {
-    errors.push('spotifyArtistId: must be a 22-character Spotify id');
-  }
-
-  const coverUrl = text('coverUrl', false);
-  if (coverUrl !== undefined && !isHttpsUrl(coverUrl)) {
-    errors.push('coverUrl: must be an https URL');
-  }
-
   if (
     errors.length > 0 ||
     date === undefined ||
@@ -130,8 +106,6 @@ export function parseTrackInput(raw: unknown, now: Date): TrackInputResult {
     album === undefined ||
     selectionCriterion === undefined ||
     description === undefined ||
-    spotifyTrackId === undefined ||
-    spotifyUrl === undefined ||
     typeof releaseYear !== 'number'
   ) {
     return { ok: false, errors };
@@ -143,22 +117,10 @@ export function parseTrackInput(raw: unknown, now: Date): TrackInputResult {
     artist,
     album,
     releaseYear,
-    spotifyTrackId,
-    spotifyUrl,
     selectionCriterion,
     description,
     createdAt: now.toISOString(),
   };
   if (descriptionEn !== undefined) track.descriptionEn = descriptionEn;
-  if (coverUrl !== undefined) track.coverUrl = coverUrl;
-  if (spotifyArtistId !== undefined) track.spotifyArtistId = spotifyArtistId;
   return { ok: true, track };
-}
-
-function isHttpsUrl(value: string): boolean {
-  try {
-    return new URL(value).protocol === 'https:';
-  } catch {
-    return false;
-  }
 }

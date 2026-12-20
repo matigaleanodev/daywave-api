@@ -8,6 +8,7 @@ import { replaceTrack } from '../../src/tracks/replace-track.ts';
 import type { DailyTrack } from '../../src/tracks/types.ts';
 import { fakeDynamo } from '../support/fake-dynamo.ts';
 import { preparedTrack } from '../support/music.ts';
+import { expectNoSpotify, fakeSpotifyId, fakeSpotifyUrl } from '../support/spotify-free.ts';
 
 /** Entrada de carga manual (sin createdAt, que fija el sistema). */
 function input(track: DailyTrack): Record<string, unknown> {
@@ -54,9 +55,9 @@ describe('listado del catálogo', () => {
     expect(entries[0]).toMatchObject({
       title: 'Title 1',
       artist: 'Artist 1',
-      spotifyTrackId: preparedTrack('2027-01-01', 1).spotifyTrackId,
       missingFields: [],
     });
+    expectNoSpotify(entries);
     expect(entries[0]?.description).toBeTypeOf('string');
     expect(entries[2]?.missingFields).toEqual(['description']);
     expect(gaps).toEqual(['2027-01-02']);
@@ -219,7 +220,7 @@ describe('reemplazo de una canción', () => {
     expect(result).toMatchObject({ status: 'error', error: 'throttled', now: 'empty' });
   });
 
-  it('con el mismo ID de Spotify, una restauración no se informa como reemplazo', async () => {
+  it('con la misma canción (título y artista), una restauración no se informa como reemplazo', async () => {
     const dynamo = fakeDynamo();
     const old = preparedTrack('2027-03-01', 1);
     await dynamo.repository.create(old);
@@ -296,5 +297,30 @@ describe('reemplazo de una canción', () => {
     );
     expect(result).toMatchObject({ status: 'invalid' });
     expect(dynamo.transactions.mock.calls.length).toBe(writes);
+  });
+});
+
+describe('reemplazo de una fila legada', () => {
+  it('no informa ni vuelve a escribir los campos de Spotify de la anterior', async () => {
+    const dynamo = fakeDynamo();
+    const old = preparedTrack('2027-03-01', 1);
+    dynamo.items.set('TRACK|2027-03-01', {
+      pk: 'TRACK',
+      ...old,
+      spotifyTrackId: fakeSpotifyId(1),
+      spotifyUrl: fakeSpotifyUrl(1),
+    });
+    const result = await replaceTrack({
+      client: dynamo.client,
+      tableName: dynamo.table,
+      repository: dynamo.repository,
+      date: '2027-03-01',
+      raw: input(preparedTrack('2027-03-01', 2)),
+      now: BEFORE_KIRITIMATI,
+      clock: () => BEFORE_KIRITIMATI,
+      write: false,
+    });
+    expect(result.status).toBe('valid');
+    expectNoSpotify(result, fakeSpotifyId(1));
   });
 });

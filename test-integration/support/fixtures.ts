@@ -6,7 +6,6 @@ import type { IsoDate } from '../../src/shared/dates.ts';
 import {
   CLAIMS_PARTITION,
   TRACKS_PARTITION,
-  idClaimKey,
   recordingClaimKey,
 } from '../../src/tracks/dynamo-repository.ts';
 import type { DailyTrack } from '../../src/tracks/types.ts';
@@ -23,20 +22,17 @@ export const addDays = (date: string, days: number): IsoDate =>
 export const DESCRIPTION =
   'Una canción de guitarras luminosas y base rítmica directa, pensada para arrancar el día.';
 
-/** ID de Spotify con formato válido (22 caracteres). */
+/** ID sintético con forma de ID de Spotify (22 caracteres): solo para lo que se resuelve en memoria. */
 export const spotifyId = (n: number) => `track${String(n).padStart(17, '0')}`;
 
-/** Canción válida; por defecto cada `n` tiene su propio título, artista e ID. */
+/** Canción válida sin datos de Spotify; por defecto cada `n` tiene su propio título y artista. */
 export function track(date: string, n: number, overrides: Partial<DailyTrack> = {}): DailyTrack {
-  const id = spotifyId(n);
   return {
     date: date as IsoDate,
     title: `Title ${n}`,
     artist: `Artist ${n}`,
     album: 'Album',
     releaseYear: 1990,
-    spotifyTrackId: id,
-    spotifyUrl: `https://open.spotify.com/track/${id}`,
     selectionCriterion: 'manual',
     description: DESCRIPTION,
     createdAt: '2026-11-21T13:00:00.000Z',
@@ -93,7 +89,7 @@ export async function putClaim(
   );
 }
 
+/** Reservas que deriva una canción: solo la de grabación (título y artista normalizados). */
 export const claimKeysOf = (value: DailyTrack) => ({
-  id: idClaimKey(value.spotifyTrackId),
   recording: recordingClaimKey(value.title, value.artist),
 });

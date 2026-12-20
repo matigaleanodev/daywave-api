@@ -310,7 +310,6 @@ describe('última revisión: enlaces', () => {
         links: {
           file,
           provider: {
-            isrcSupport: () => ({ seen: 0, withIsrc: 0 }),
             resolve: async () => ({
               verdict,
               reasons: ['provider-error'],
@@ -323,6 +322,8 @@ describe('última revisión: enlaces', () => {
     await run();
     verdict = 'error';
     await run();
-    expect(Object.values(file)).toMatchObject([{ verdict: 'review', trackId: 'sim' }]);
+    expect(Object.values(file)).toMatchObject([{ verdict: 'review' }]);
+    // Cero persistencia: el archivo guarda solo el veredicto propio, nunca ID ni URL.
+    expect(JSON.stringify(file)).not.toMatch(/"trackId"|"url"|example\.test/);
   });
 });

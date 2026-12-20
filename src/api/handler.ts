@@ -1,11 +1,15 @@
 import { createTrackRepository } from '../tracks/create-repository.ts';
 import { createApiHandler } from './app.ts';
 import { createExtraSource } from './extra-source.ts';
+import { createPlaybackSourceFromEnv } from './playback-source.ts';
 
 const extras = createExtraSource(process.env);
+// Las credenciales de Spotify se leen en el primer pedido de reproducción, no al arrancar.
+const playback = createPlaybackSourceFromEnv(process.env);
 
 export const handler = createApiHandler({
   repository: createTrackRepository(process.env, new Date()),
   ...(extras && { extras }),
+  ...(playback && { playback }),
   now: () => new Date(),
 });

@@ -6,33 +6,19 @@ import {
   type DynamoDBDocumentClient,
 } from '@aws-sdk/lib-dynamodb';
 import {
+  cleanEntry,
   syncedKey,
   type PlaylistRecord,
   type PlaylistStateRepository,
   type SyncedEntry,
-  type SyncedLeftover,
-  type SyncedOrigin,
 } from './state.ts';
 
-const isOrigin = (value: unknown): value is SyncedOrigin =>
-  value === 'added' || value === 'adopted';
-
-/** Un registro ilegible no se adivina: sin origen confiable, nunca se quita solo. */
-function readLeftovers(items: unknown[]): SyncedLeftover[] {
-  return items.map((item) => {
-    const record = (typeof item === 'object' && item !== null ? item : {}) as Record<
-      string,
-      unknown
-    >;
-    if (typeof record.spotifyTrackId !== 'string') {
-      throw new Error('Malformed playlist leftover record');
-    }
-    return {
-      spotifyTrackId: record.spotifyTrackId,
-      ...(isOrigin(record.origin) && { origin: record.origin }),
-    };
-  });
-}
+/**
+ * Registro legado sin origen (o con uno desconocido): se lee como `adopted`, que es lo prudente.
+ * Los campos legados `spotifyTrackId` y `leftovers` se ignoran (política de cero persistencia).
+ */
+const readOrigin = (value: unknown): SyncedEntry['origin'] =>
+  value === 'added' ? 'added' : 'adopted';
 
 /** Una extraordinaria sin `fecha#<extraId>` consistente es un registro corrupto: no se adivina. */
 function readKey(item: Record<string, unknown>): Pick<SyncedEntry, 'date' | 'extraId'> {
@@ -112,11 +98,8 @@ export class DynamoPlaylistState implements PlaylistStateRepository {
     );
     return Items.map((item) => ({
       ...readKey(item),
-      spotifyTrackId: item.spotifyTrackId as string,
       syncedAt: item.syncedAt as string,
-      ...(isOrigin(item.origin) && { origin: item.origin }),
-      ...(Array.isArray(item.leftovers) &&
-        item.leftovers.length > 0 && { leftovers: readLeftovers(item.leftovers) }),
+      origin: readOrigin(item.origin),
     }));
   }
 
@@ -126,7 +109,8 @@ export class DynamoPlaylistState implements PlaylistStateRepository {
         this.#client.send(
           new PutCommand({
             TableName: this.#tableName,
-            Item: { pk: syncedPartition(year), ...entry, date: syncedKey(entry) },
+            // Put reemplaza el ítem entero: un registro legado reescrito queda sin datos de Spotify.
+            Item: { pk: syncedPartition(year), ...cleanEntry(entry), date: syncedKey(entry) },
           }),
         ),
       ),

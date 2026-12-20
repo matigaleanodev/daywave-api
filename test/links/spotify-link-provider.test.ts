@@ -51,7 +51,6 @@ describe('enlaces de Spotify', () => {
       checkedAt: '2027-01-01T00:00:00.000Z',
     });
     expect(queries).toEqual(['isrc:XX0000000001']);
-    expect(links.isrcSupport()).toEqual({ seen: 1, withIsrc: 1 });
   });
 
   it('prefiere el álbum original a un recopilatorio y acepta remasters', async () => {

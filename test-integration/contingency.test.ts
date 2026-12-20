@@ -8,13 +8,23 @@ import type { EditorialStore } from '../src/editorial/store.ts';
 import { protectionStatus, recordClose, setCloseConfig } from '../src/editorial/weekly-close.ts';
 import { lastScheduledClose, DEFAULT_CLOSE_CONFIG } from '../src/editorial/weekly-close.ts';
 import { editorial, work } from '../test/support/editorial.ts';
+import {
+  ambiguous,
+  expectNoSpotify,
+  fakeResolver,
+  notFound,
+  putLink,
+  recordWrites,
+  setAvailability,
+  type FakeResolver,
+} from '../test/editorial/support/playback.ts';
 import { useTables } from './support/fixtures.ts';
 
 const newTable = useTables();
 const AFTER_CLOSE = new Date('2027-02-06T23:30:00Z');
 const FIRM = '2027-02-10';
 
-async function world(n: number) {
+async function world(n: number, resolver: FakeResolver = fakeResolver()) {
   const { client, tableName } = await newTable();
   const catalog = new DynamoCatalogRepository(client, tableName);
   for (let i = 1; i <= n; i += 1) await catalog.commit({ works: [work(i)] });
@@ -22,10 +32,13 @@ async function world(n: number) {
   const clock = { now: new Date('2026-12-12T12:00:00Z') };
   const w = editorial(store, catalog as CatalogRepository, clock);
   const ids: string[] = [];
-  for (let i = 1; i <= n; i += 1) ids.push(await w.approved(i));
+  for (let i = 1; i <= n; i += 1) {
+    ids.push(await w.approved(i, { link: false }));
+    await putLink(store, `rec_${i}`);
+  }
   const contingency = () =>
-    createContingency({ store, service: w.service, catalog, now: () => clock.now });
-  return { ...w, store, clock, ids, contingency };
+    createContingency({ store, service: w.service, catalog, resolver, now: () => clock.now });
+  return { ...w, store, clock, ids, contingency, resolver };
 }
 
 async function setBank(store: EditorialStore, entryIds: string[]) {
@@ -148,5 +161,22 @@ describe('cierre semanal y contingencia sobre DynamoDB Local', () => {
     expect(bank).not.toContain(day.entryId);
     expect(bank.length + 1).toBe(2);
     expect(await w.store.list('CLAIM')).toHaveLength(1);
+  });
+
+  it('resuelve los respaldos en orden y sustituye por el tercero sin guardar datos de Spotify', async () => {
+    const resolver = fakeResolver({ byTitle: { 'Tema 2': notFound, 'Tema 3': ambiguous } });
+    const w = await world(5, resolver);
+    await w.service.assign(FIRM, w.ids[0]!);
+    await setBank(w.store, [w.ids[1]!, w.ids[2]!, w.ids[3]!, w.ids[4]!]);
+    w.clock.now = AFTER_CLOSE;
+    await setAvailability(w.store, 'rec_1', 'unavailable');
+    const written = recordWrites(w.store);
+    const outcome = await w.contingency().resolve(FIRM);
+    expect(outcome).toMatchObject({ action: 'replaced', step: 2, position: 3, to: w.ids[3] });
+    expect(resolver.calls.map((q) => q.title)).toEqual(['Tema 2', 'Tema 3', 'Tema 4']);
+    expect((await w.store.get('BANK', 'current'))?.data).toEqual({
+      entryIds: [w.ids[1], w.ids[2], w.ids[4]],
+    });
+    expectNoSpotify(written);
   });
 });

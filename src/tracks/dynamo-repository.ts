@@ -10,12 +10,7 @@ import { DEFAULT_ARTIST_COOLDOWN_DAYS } from '../music-selection/rules.ts';
 import { recordingKeyOf } from '../music-selection/recording-key.ts';
 import type { IsoDate } from '../shared/dates.ts';
 import { artistControlKeys } from './artist-key.ts';
-import {
-  assertLegacyWritesAllowed,
-  LegacyWriteBlockedError,
-  legacyWriteCheck,
-  legacyWriteStamp,
-} from './legacy-guard.ts';
+import { LegacyWriteBlockedError, legacyWriteCheck, legacyWriteStamp } from './legacy-guard.ts';
 import type {
   CreateTrackResult,
   ListTracksOptions,
@@ -23,6 +18,7 @@ import type {
   TrackRepository,
 } from './repository.ts';
 import type { DailyTrack } from './types.ts';
+import { withoutSpotifyFields } from '../editorial/identification.ts';
 
 /** Partición única: ~365 ítems por año caben de sobra y permiten un Query ordenado por fecha. */
 export const TRACKS_PARTITION = 'TRACK';
@@ -30,11 +26,12 @@ export const TRACKS_PARTITION = 'TRACK';
 /**
  * Registros de control en la misma tabla, solo accesibles con las operaciones que ya tiene el rol
  * (GetItem, PutItem y TransactWriteItems sobre esos mismos Put). La API consulta solo `TRACK`.
- * - `CLAIM`: una reserva por ID de Spotify y otra por grabación (título base + artista). Su
+ * - `CLAIM`: una reserva por grabación (`rec#` + hash de título base y artista normalizados). Su
  *   condición `attribute_not_exists` impide dos fechas con la misma canción, aunque ocurran a la vez.
- * - `ARTIST`: por artista (nombre normalizado y, si existe, ID de Spotify) la lista de fechas y una
- *   versión. Cada escritura incrementa la versión con condición: de dos escrituras concurrentes
+ * - `ARTIST`: por artista (nombre normalizado) la lista de fechas y una versión. Cada escritura incrementa la versión con condición: de dos escrituras concurrentes
  *   sobre el mismo artista solo una prospera y la otra vuelve a evaluar el intervalo de 60 días.
+ * Ninguna clave lleva datos de Spotify (política de cero persistencia). Las claves legadas
+ * `CLAIM id#<ID de pista>` y `ARTIST id#<ID de artista>` ya no se escriben ni se leen.
  */
 export const CLAIMS_PARTITION = 'CLAIM';
 export const ARTISTS_PARTITION = 'ARTIST';
@@ -49,8 +46,7 @@ const TRANSIENT_CODES = new Set([
   'RequestLimitExceeded',
 ]);
 
-/** Claves de control. La de grabación se resume con un hash: título y artista no acotan la clave. */
-export const idClaimKey = (spotifyTrackId: string) => `id#${spotifyTrackId}`;
+/** Clave de control de grabación: se resume con un hash, título y artista no acotan la clave. */
 export const recordingClaimKey = (title: string, artist: string) =>
   `rec#${createHash('sha256').update(recordingKeyOf(title, artist)).digest('hex')}`;
 /** Se reexporta desde artist-key.ts para no romper a quienes ya la importan de aquí. */
@@ -140,10 +136,6 @@ export class DynamoTrackRepository implements TrackRepository {
       : null;
   }
 
-  assertWritable(): Promise<void> {
-    return assertLegacyWritesAllowed(this.#client, this.#tableName);
-  }
-
   async create(track: DailyTrack): Promise<CreateTrackResult> {
     const artistKeys = [...artistControlKeys(track)];
 
@@ -176,12 +168,12 @@ export class DynamoTrackRepository implements TrackRepository {
               {
                 Put: {
                   TableName: this.#tableName,
-                  Item: { pk: TRACKS_PARTITION, ...track },
+                  // Solo datos propios, aunque llegue un objeto con campos legados de Spotify.
+                  Item: { pk: TRACKS_PARTITION, ...withoutSpotifyFields(track) },
                   // La condición se evalúa sobre el ítem con la misma clave (pk + date).
                   ConditionExpression: 'attribute_not_exists(pk)',
                 },
               },
-              claim(idClaimKey(track.spotifyTrackId)),
               claim(recordingClaimKey(track.title, track.artist)),
               ...artistKeys.map((key, index) => {
                 const current = artists[index];
@@ -214,10 +206,9 @@ export class DynamoTrackRepository implements TrackRepository {
         if (!(error instanceof TransactionCanceledException)) throw error;
         const codes = (error.CancellationReasons ?? []).map((reason) => reason.Code ?? 'None');
         const failed = (index: number) => codes[index] === 'ConditionalCheckFailed';
-        if (failed(3 + artistKeys.length)) throw new LegacyWriteBlockedError();
+        if (failed(2 + artistKeys.length)) throw new LegacyWriteBlockedError();
         if (failed(0)) return 'already-exists';
-        if (failed(1)) return 'duplicate-track';
-        if (failed(2)) return 'duplicate-recording';
+        if (failed(1)) return 'duplicate-recording';
         // Lo que queda: otra escritura tocó al mismo artista (se relee y se reevalúa), contención
         // o throttling (se reintenta con pausa) o un error permanente (se propaga con su causa).
         const permanent = codes.find(

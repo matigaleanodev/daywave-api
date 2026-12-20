@@ -1,3 +1,4 @@
+import type { ToleratedReason } from '../links/playback.ts';
 /** Modelo editorial. No duplica el catálogo: referencia obras y grabaciones por identificador. */
 import type { EphemerisEventAction } from '../ephemeris/model.ts';
 import type { IsoDate } from '../shared/dates.ts';
@@ -128,10 +129,16 @@ export interface Veto {
   revokedAt?: string;
 }
 
-/** Referencia externa de reproducción, separada de la identidad canónica. */
+/**
+ * Identificación propia de una grabación para reproducirla (política de cero persistencia de
+ * Spotify): dice que la grabación se puede resolver bajo demanda y con qué objeciones aceptadas.
+ * Nunca guarda IDs, URI, URL, portadas, disponibilidad ni respuestas de Spotify.
+ */
 export interface Link {
-  trackId: string;
-  url: string;
+  /** `verified`: el resolvedor la encontró sin objeciones; `accepted`: Mati aceptó objeciones. */
+  identification: 'verified' | 'accepted';
+  /** Objeciones aceptadas por Mati (dato propio); el resolvedor las tolera para esta grabación. */
+  tolerate?: ToleratedReason[];
   linkedAt: string;
 }
 

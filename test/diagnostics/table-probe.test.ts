@@ -237,11 +237,10 @@ describe('envoltorio de las Lambdas', () => {
     expect(() => wrapped({ daywaveProbe: PROBE_EVENT })).toThrow('TRACKS_TABLE_NAME');
   });
 
-  it('las seis Lambdas con escritura exportan el handler envuelto', () => {
+  it('las Lambdas de jobs exportan el handler envuelto', () => {
     for (const file of [
       'admin-handler',
       'editorial-handler',
-      'generate-daily-track-handler',
       'social-handler',
       'sync-playlist-handler',
       'x-post-handler',

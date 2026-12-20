@@ -20,7 +20,6 @@ TypeScript (estricto, ESM), Node.js 24, AWS CDK v2, Lambda (ARM64), API Gateway 
 
 ```
 Client ──► API Gateway (HTTP API) ──► api Lambda ──► DynamoDB
-EventBridge Scheduler ──► generate-daily-track Lambda ──► DynamoDB
 EventBridge Scheduler ──► sync-playlist Lambda ──► Spotify playlist
 Operator (SigV4) ──► admin HTTP API (IAM) ──► admin Lambda ──► DynamoDB
 EventBridge Scheduler ──► editorial Lambda (hourly tick) ──► DynamoDB, SNS alerts

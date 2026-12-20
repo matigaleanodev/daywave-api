@@ -11,7 +11,6 @@ import { artistControlKeys } from './artist-key.ts';
 import {
   ARTISTS_PARTITION,
   CLAIMS_PARTITION,
-  idClaimKey,
   recordingClaimKey,
   TRACKS_PARTITION,
 } from './dynamo-repository.ts';
@@ -39,7 +38,16 @@ export interface ReindexReport {
   emptyArtistRecords: string[];
   /** Hay conflictos: no se escribió nada, ni siquiera con `write: true`. */
   blocked: boolean;
+  /** Claves legadas con IDs de Spotify que esperan la purga (solo el número). */
+  legacySpotifyKeys: number;
 }
+
+/**
+ * Claves legadas con IDs de Spotify (`CLAIM id#<pista>`, `ARTIST id#<artista>`). Ya no se escriben
+ * ni se auditan: las borra la purga de la política de cero persistencia. Nunca se listan (solo se
+ * cuentan) para que ningún informe ni plan copie un ID de Spotify.
+ */
+const isLegacySpotifyKey = (key: string) => key.startsWith('id#');
 
 /** Claves largas (p. ej. `namehash#...`) acortadas para que el informe sea legible. */
 const short = (key: string) => (key.length > 60 ? `${key.slice(0, 60)}…` : key);
@@ -99,6 +107,8 @@ export interface ControlAudit {
   findings: ControlFinding[];
   /** Lo que requiere decisión humana (`remove`, edición editorial): nunca se autocorrige. */
   unresolved: string[];
+  /** Claves legadas con IDs de Spotify pendientes de la purga: solo el número, nunca las claves. */
+  legacySpotifyKeys: number;
 }
 
 /**
@@ -106,7 +116,7 @@ export interface ControlAudit {
  * de las canciones qué reservas y artistas deben existir. No escribe.
  *
  * IMPORTANTE: es una instantánea. TODOS los escritores deben estar detenidos mientras corre
- * (schedules de reposición, `load-track`, scripts de catálogo).
+ * (`load-track`, scripts de catálogo).
  */
 export async function auditControlRecords(
   client: DynamoDBDocumentClient,
@@ -128,6 +138,7 @@ export async function auditControlRecords(
     staleArtists: [],
     findings: [],
     unresolved: [],
+    legacySpotifyKeys: 0,
   };
   const conflict = (message: string, unresolved = false) => {
     audit.conflicts.push(message);
@@ -138,19 +149,12 @@ export async function auditControlRecords(
   const claimDerivers = new Map<string, IsoDate[]>();
   const artistDerivers = new Map<string, IsoDate[]>();
   for (const track of tracks) {
-    for (const key of [
-      idClaimKey(track.spotifyTrackId),
-      recordingClaimKey(track.title, track.artist),
-    ]) {
-      const dates = claimDerivers.get(key) ?? [];
-      if (dates[0]) {
-        conflict(
-          `${track.date} repite la canción o grabación de ${dates[0]} (${key.split('#')[0]})`,
-          true,
-        );
-      }
-      claimDerivers.set(key, [...dates, track.date]);
+    const key = recordingClaimKey(track.title, track.artist);
+    const dates = claimDerivers.get(key) ?? [];
+    if (dates[0]) {
+      conflict(`${track.date} repite la grabación de ${dates[0]} (${key.split('#')[0]})`, true);
     }
+    claimDerivers.set(key, [...dates, track.date]);
     for (const key of artistControlKeys(track)) {
       const dates = artistDerivers.get(key) ?? [];
       const near = dates.find(
@@ -168,6 +172,10 @@ export async function auditControlRecords(
   // Los reclamos `work#` y los registros `art#` son del modelo editorial: no se auditan aquí.
   for (const item of claimItems.filter((i) => !String(i.date).startsWith('work#'))) {
     const key = String(item.date);
+    if (isLegacySpotifyKey(key)) {
+      audit.legacySpotifyKeys += 1;
+      continue;
+    }
     const heldBy = item.trackDate as IsoDate;
     const kind = key.split('#')[0];
     existingClaims.add(key);
@@ -193,6 +201,10 @@ export async function auditControlRecords(
   const existingArtists = new Map<string, { dates: IsoDate[]; version: number }>();
   for (const item of artistItems.filter((i) => !String(i.date).startsWith('art#'))) {
     const key = String(item.date);
+    if (isLegacySpotifyKey(key)) {
+      audit.legacySpotifyKeys += 1;
+      continue;
+    }
     const dates = (item.dates as IsoDate[] | undefined) ?? [];
     const version = item.version as number;
     existingArtists.set(key, { dates, version });
@@ -245,7 +257,8 @@ export async function auditControlRecords(
  * 2. reserva huérfana: su fecha no tiene canción, o esa canción no deriva la clave;
  * 3. registro de artista con fechas sin canción que lo derive, o con fechas cuya clave ninguna
  *    canción produce (incluye claves heredadas); los vacíos (tras `removeTrack`) solo se listan;
- * 4. canciones repetidas (ID o grabación) o del mismo artista a menos de 60 días.
+ * 4. canciones repetidas (grabación: título + artista) o del mismo artista a menos de 60 días.
+ * Las claves legadas con IDs de Spotify (`id#…`) no se auditan ni se escriben: solo se cuentan.
  * Sin conflictos escribe registro a registro con condición (`attribute_not_exists` / versión):
  * es idempotente y reanudable; tras un corte, repetirlo reconoce lo ya escrito y completa el resto.
  * Es solo para el operador: ninguna Lambda lo usa. No borra ni reasigna nada: para huérfanos y
@@ -263,6 +276,7 @@ export async function reindexControlRecords(
     conflicts: audit.conflicts,
     emptyArtistRecords: audit.emptyArtistRecords,
     blocked: audit.conflicts.length > 0,
+    legacySpotifyKeys: audit.legacySpotifyKeys,
   };
   if (report.blocked || !write) return report;
   await assertLegacyWritesAllowed(client, tableName);
@@ -533,15 +547,16 @@ export async function removeTrack(
   {
     now,
     clock = now ? () => now : () => new Date(),
-    expectedSpotifyTrackId,
+    expected,
   }: {
     now?: Date;
     clock?: () => Date;
     /**
-     * Solo borra si la fecha sigue teniendo esta canción (la que leyó quien llama). Compara el ID:
-     * una edición concurrente de la misma canción no se detecta (correr con los escritores detenidos).
+     * Solo borra si la fecha sigue teniendo esta canción (la que leyó quien llama). Compara título
+     * y artista: una edición concurrente de la misma canción no se detecta (correr con los
+     * escritores detenidos).
      */
-    expectedSpotifyTrackId?: string;
+    expected?: Pick<DailyTrack, 'title' | 'artist'>;
   } = {},
 ): Promise<RemoveResult> {
   if (isPublicSomewhere(date, clock())) return 'published';
@@ -555,7 +570,7 @@ export async function removeTrack(
   const track = (await read(TRACKS_PARTITION, date)) as DailyTrack | undefined;
   if (!track) return 'not-found';
   const changed = () => new Error(`Track ${date} changed while it was being removed; retry`);
-  if (expectedSpotifyTrackId !== undefined && track.spotifyTrackId !== expectedSpotifyTrackId) {
+  if (expected && (track.title !== expected.title || track.artist !== expected.artist)) {
     throw changed();
   }
 
@@ -565,15 +580,14 @@ export async function removeTrack(
         Delete: {
           TableName: tableName,
           Key: { pk: TRACKS_PARTITION, date },
-          ConditionExpression: 'spotifyTrackId = :id',
-          ExpressionAttributeValues: { ':id': track.spotifyTrackId },
+          ConditionExpression: '#title = :title AND #artist = :artist',
+          ExpressionAttributeNames: { '#title': 'title', '#artist': 'artist' },
+          ExpressionAttributeValues: { ':title': track.title, ':artist': track.artist },
         },
       },
     ];
-  for (const key of [
-    idClaimKey(track.spotifyTrackId),
-    recordingClaimKey(track.title, track.artist),
-  ]) {
+  // La reserva legada `id#` (si existe) la borra la purga de la política de cero persistencia.
+  for (const key of [recordingClaimKey(track.title, track.artist)]) {
     const claim = await read(CLAIMS_PARTITION, key);
     // Una reserva de otra fecha (catálogo con repetidos) no se toca.
     if (claim?.trackDate === date) {

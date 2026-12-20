@@ -1,13 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { createAlertService } from '../../src/editorial/alerts.ts';
 import { createAvailabilityStep, createBankStep } from '../../src/editorial/bank-steps.ts';
-import type { AvailabilityProbe } from '../../src/spotify/availability-probe.ts';
 import { BANK_KEY, BANK_SIZE, createBankService, type BankData } from '../../src/editorial/bank.ts';
 import { EditorialError } from '../../src/editorial/service.ts';
 import type { EditorialStore } from '../../src/editorial/store.ts';
 import { createTimeBudget } from '../../src/shared/time-budget.ts';
 import type { EditorialEvent, Entry } from '../../src/editorial/types.ts';
-import { NOTES, spotify, work, world } from '../support/editorial.ts';
+import { NOTES, work, world } from '../support/editorial.ts';
+import {
+  ambiguous,
+  expectNoSpotify,
+  failure,
+  fakeResolver,
+  putLink,
+  setAvailability,
+} from './support/playback.ts';
 
 const works = (count: number) => Array.from({ length: count }, (_, i) => work(i + 1));
 
@@ -183,22 +190,7 @@ describe('banco de reservas', () => {
     });
     await w.service.approve(twin.id);
     const b = await w.approved(2);
-    const key = 'spotify#rec_2';
-    const link = await w.store.get('LINK', key);
-    await w.store.transact([
-      {
-        type: 'put',
-        item: {
-          ...link!,
-          version: (link!.version ?? 0) + 1,
-          data: {
-            ...(link!.data as object),
-            availability: { trackId: spotify(2), status: 'unavailable', negatives: 2, attempts: 0 },
-          },
-        },
-        expect: link!.version ?? 0,
-      },
-    ]);
+    await setAvailability(w.store, 'rec_2', 'unavailable');
     expect(await fail(w.bank.setBank([a, twin.id]))).toBe('RULE_VIOLATION');
     expect(await fail(w.bank.setBank([b]))).toBe('RULE_VIOLATION');
     const { data } = await w.bank.refresh();
@@ -282,35 +274,69 @@ describe('pasos del tick', () => {
     expect(await w.store.get('REQ', 'tick-2027010210-bank')).not.toBeNull();
   });
 
-  it('el paso de disponibilidad avisa, corta con el 429 y no empieza sin tiempo', async () => {
+  it('el paso de disponibilidad avisa la ambigüedad y el rechazo de credenciales, y los cierra', async () => {
     const w = setup(3);
-    const a = await w.approved(1);
-    const b = await w.approved(2);
+    const a = await w.approved(1, { link: false });
+    const b = await w.approved(2, { link: false });
+    await putLink(w.store, 'rec_1');
+    await putLink(w.store, 'rec_2');
     await w.service.assign('2027-01-04', a);
     await w.service.assign('2027-01-05', b);
-    const calls: string[] = [];
-    const probe: AvailabilityProbe = {
-      async check(trackId, scope) {
-        scope?.budget?.ensure(10_000, 'sonda sintética');
-        scope?.beforeRequest();
-        calls.push(trackId);
-        return { kind: 'rate-limited' as const, retryAfterMs: 3_600_000 };
-      },
-    };
-    const step = createAvailabilityStep({ store: w.store, probe });
+    const resolver = fakeResolver({ queue: [ambiguous, failure('auth')] });
+    const step = createAvailabilityStep({ store: w.store, catalog: w.catalog, resolver });
+    const { ctx, alerts } = context(w.store, new Date('2027-01-02T10:30:00Z'));
+    expect((await step.run(ctx)).counts).toMatchObject({ ambiguous: 1, failures: 1 });
+    expect(await alerts.list()).toEqual([
+      expect.objectContaining({
+        key: 'link-ambiguous#2027-01-04',
+        level: 'decision',
+        date: '2027-01-04',
+        detail: expect.objectContaining({ status: 'ambiguous', entryId: a }) as unknown,
+      }),
+      expect.objectContaining({
+        key: 'link-check-failed#auth',
+        level: 'operational',
+        detail: expect.objectContaining({ reason: 'auth', dates: 1 }) as unknown,
+      }),
+    ]);
+    expectNoSpotify(await alerts.list());
+    const later = context(w.store, new Date('2027-01-02T11:30:00Z'));
+    // 01-04 ya concluyó (ambigua) en su control; 01-05 reintenta y ahora responde.
+    await step.run(later.ctx);
+    expect((await later.alerts.list()).map((x) => x.key)).toEqual(['link-ambiguous#2027-01-04']);
+  });
+
+  it('el paso de disponibilidad avisa, corta con el 429 y no empieza sin tiempo', async () => {
+    const w = setup(3);
+    const a = await w.approved(1, { link: false });
+    const b = await w.approved(2, { link: false });
+    await putLink(w.store, 'rec_1');
+    await putLink(w.store, 'rec_2');
+    await w.service.assign('2027-01-04', a);
+    await w.service.assign('2027-01-05', b);
+    const limited = () => failure('rate-limited', 3_600_000);
+    const resolver = fakeResolver({ queue: [limited(), limited()] });
+    const step = createAvailabilityStep({ store: w.store, catalog: w.catalog, resolver });
 
     const short = context(w.store, new Date('2027-01-02T10:30:00Z'), 5_000);
     expect(await step.run(short.ctx)).toMatchObject({
       status: 'partial',
       counts: { requests: 0, pending: 2 },
     });
-    expect(calls).toEqual([]);
+    expect(resolver.calls).toEqual([]);
 
     const { ctx, logs, alerts } = context(w.store, new Date('2027-01-02T10:30:00Z'));
     expect(await step.run(ctx)).toEqual({
       status: 'partial',
       more: true,
-      counts: { checked: 1, requests: 1, pending: 1, unavailable: 0 },
+      counts: {
+        checked: 1,
+        requests: 1,
+        pending: 1,
+        unavailable: 0,
+        ambiguous: 0,
+        failures: 1,
+      },
     });
     expect(logs).toEqual(['spotify-blocked']);
     expect(await alerts.list()).toEqual([]);

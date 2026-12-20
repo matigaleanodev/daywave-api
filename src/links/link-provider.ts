@@ -38,6 +38,4 @@ export interface LinkResult {
 
 export interface LinkProvider {
   resolve(query: LinkQuery): Promise<LinkResult>;
-  /** Solo para confirmar si la cuenta entrega ISRC: cuántas pistas vistas lo traían. */
-  isrcSupport(): { seen: number; withIsrc: number };
 }

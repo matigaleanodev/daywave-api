@@ -3,6 +3,7 @@ import { loadTrackManually } from '../../src/tracks/manual-load.ts';
 import { InMemoryTrackRepository } from '../../src/tracks/in-memory-repository.ts';
 import type { TrackRepository } from '../../src/tracks/repository.ts';
 import { DESCRIPTION } from '../support/music.ts';
+import { expectNoSpotify, fakeSpotifyUrl } from '../support/spotify-free.ts';
 
 const NOW = new Date('2026-11-21T13:00:00Z');
 
@@ -12,8 +13,6 @@ const input = (overrides: Record<string, unknown> = {}) => ({
   artist: 'Artist',
   album: 'Album',
   releaseYear: 1991,
-  spotifyTrackId: '4uLU6hMCjMI75M1A2tKUQC',
-  spotifyUrl: 'https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC',
   selectionCriterion: 'manual',
   description: DESCRIPTION,
   ...overrides,
@@ -69,12 +68,25 @@ describe('loadTrackManually', () => {
         date: '2027-01-02',
         title: 'Another song',
         artist: 'Another artist',
-        spotifyTrackId: '1301WleyT98MSxVHPZCA6M',
-        spotifyUrl: 'https://open.spotify.com/track/1301WleyT98MSxVHPZCA6M',
       }),
       now: NOW,
       repository,
     });
     expect(result.status).toBe('created');
+  });
+
+  it('rechaza una carga con URL de Spotify y guarda la válida sin datos de Spotify', async () => {
+    const repository = new InMemoryTrackRepository();
+    const rejected = await loadTrackManually({
+      raw: input({ spotifyUrl: fakeSpotifyUrl(1) }),
+      now: NOW,
+      repository,
+    });
+    expect(rejected).toEqual({
+      status: 'invalid',
+      errors: [expect.stringContaining('zero Spotify persistence policy')],
+    });
+    await loadTrackManually({ raw: input(), now: NOW, repository });
+    expectNoSpotify(await repository.getByDate('2027-01-01'));
   });
 });
