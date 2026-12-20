@@ -7,6 +7,9 @@ import {
 } from '@aws-sdk/lib-dynamodb';
 import { describe, expect, it, vi } from 'vitest';
 import { DynamoPlaylistState } from '../../src/playlist/dynamo-state.ts';
+import { SPOTIFY_TRACE, trackId } from './support.ts';
+
+const SYNTHETIC = trackId(1);
 
 const setup = (respond: (command: unknown) => unknown = () => ({})) => {
   const send = vi.fn((command: unknown) => {
@@ -73,20 +76,25 @@ describe('DynamoPlaylistState', () => {
   it('las fechas sincronizadas viven en PLAYLIST#<año> y se registran por fecha (idempotente)', async () => {
     const { state, send } = setup((command) =>
       command instanceof QueryCommand
-        ? { Items: [{ date: '2027-01-01', spotifyTrackId: 't', syncedAt: 's' }] }
+        ? { Items: [{ date: '2027-01-01', syncedAt: 's', origin: 'added' }] }
         : {},
     );
-    await state.markSynced(2027, [{ date: '2027-01-01', spotifyTrackId: 't', syncedAt: 's' }]);
+    await state.markSynced(2027, [{ date: '2027-01-01', syncedAt: 's', origin: 'added' }]);
     const put = send.mock.calls[0]?.[0] as PutCommand;
-    expect(put.input.Item).toMatchObject({ pk: 'PLAYLIST#2027', date: '2027-01-01' });
+    expect(put.input.Item).toEqual({
+      pk: 'PLAYLIST#2027',
+      date: '2027-01-01',
+      syncedAt: 's',
+      origin: 'added',
+    });
     expect(put.input.ConditionExpression).toBeUndefined();
 
     await expect(state.listSynced(2027)).resolves.toEqual([
-      { date: '2027-01-01', spotifyTrackId: 't', syncedAt: 's' },
+      { date: '2027-01-01', syncedAt: 's', origin: 'added' },
     ]);
   });
 
-  it('conserva el origen y los restos pendientes de cada fecha', async () => {
+  it('tolera registros legados con datos de Spotify: los ignora al leer', async () => {
     const { state } = setup((command) => ({
       Items: !(command instanceof QueryCommand)
         ? []
@@ -94,64 +102,63 @@ describe('DynamoPlaylistState', () => {
             {
               pk: 'PLAYLIST#2027',
               date: '2027-01-02',
-              spotifyTrackId: 'nuevo',
+              spotifyTrackId: SYNTHETIC,
               syncedAt: 's',
               origin: 'added',
-              leftovers: [{ spotifyTrackId: 'viejo', origin: 'adopted' }],
+              leftovers: [{ spotifyTrackId: SYNTHETIC, origin: 'adopted' }],
             },
-            { pk: 'PLAYLIST#2027', date: '2027-01-01', spotifyTrackId: 't', syncedAt: 's' },
-            {
-              pk: 'PLAYLIST#2027',
-              date: '2027-01-03',
-              spotifyTrackId: 'u',
-              syncedAt: 's',
-              origin: 'x',
-            },
+            // Sin origen (anterior al campo) o con uno desconocido: se lee como adoptada.
+            { pk: 'PLAYLIST#2027', date: '2027-01-01', spotifyTrackId: SYNTHETIC, syncedAt: 's' },
+            { pk: 'PLAYLIST#2027', date: '2027-01-03', syncedAt: 's', origin: 'x' },
+            // Un resto mal formado ya no se interpreta: también se ignora.
+            { pk: 'PLAYLIST#2027', date: '2027-01-04', syncedAt: 's', leftovers: [{ x: 3 }] },
           ],
     }));
-    await expect(state.listSynced(2027)).resolves.toEqual([
-      {
-        date: '2027-01-02',
-        spotifyTrackId: 'nuevo',
-        syncedAt: 's',
-        origin: 'added',
-        leftovers: [{ spotifyTrackId: 'viejo', origin: 'adopted' }],
-      },
-      { date: '2027-01-01', spotifyTrackId: 't', syncedAt: 's' },
-      { date: '2027-01-03', spotifyTrackId: 'u', syncedAt: 's' },
+    const entries = await state.listSynced(2027);
+    expect(entries).toEqual([
+      { date: '2027-01-02', syncedAt: 's', origin: 'added' },
+      { date: '2027-01-01', syncedAt: 's', origin: 'adopted' },
+      { date: '2027-01-03', syncedAt: 's', origin: 'adopted' },
+      { date: '2027-01-04', syncedAt: 's', origin: 'adopted' },
     ]);
+    expect(JSON.stringify(entries)).not.toMatch(SPOTIFY_TRACE);
   });
 
-  it('un resto mal formado es un error, no un dato a ignorar', async () => {
-    const { state } = setup(() => ({
-      Items: [
-        {
-          pk: 'PLAYLIST#2027',
-          date: '2027-01-02',
-          spotifyTrackId: 'nuevo',
-          syncedAt: 's',
-          leftovers: [{ spotifyTrackId: 3 }],
-        },
-      ],
-    }));
-    await expect(state.listSynced(2027)).rejects.toThrow(/Malformed playlist leftover/);
+  it('al reescribir un registro legado el ítem sale limpio (Put reemplaza el ítem entero)', async () => {
+    const { state, send } = setup();
+    const legacy = {
+      date: '2027-01-02',
+      syncedAt: 's',
+      origin: 'adopted' as const,
+      spotifyTrackId: SYNTHETIC,
+      leftovers: [{ spotifyTrackId: SYNTHETIC }],
+    };
+    await state.markSynced(2027, [legacy]);
+    const put = send.mock.calls[0]?.[0] as PutCommand;
+    expect(put.input.Item).toEqual({
+      pk: 'PLAYLIST#2027',
+      date: '2027-01-02',
+      syncedAt: 's',
+      origin: 'adopted',
+    });
+    expect(JSON.stringify(put.input)).not.toMatch(SPOTIFY_TRACE);
   });
 
   it('una extraordinaria se guarda con clave fecha#id y no pisa a la ordinaria de su fecha', async () => {
     const { state, send } = setup();
     await state.markSynced(2027, [
-      { date: '2027-01-02', spotifyTrackId: 'ord', syncedAt: 's' },
-      { date: '2027-01-02', extraId: 'ext_a', spotifyTrackId: 'ext', syncedAt: 's' },
+      { date: '2027-01-02', syncedAt: 's', origin: 'added' },
+      { date: '2027-01-02', extraId: 'ext_a', syncedAt: 's', origin: 'added' },
     ]);
     const items = send.mock.calls.map(([command]) => (command as PutCommand).input.Item);
     expect(items).toEqual([
-      { pk: 'PLAYLIST#2027', date: '2027-01-02', spotifyTrackId: 'ord', syncedAt: 's' },
+      { pk: 'PLAYLIST#2027', date: '2027-01-02', syncedAt: 's', origin: 'added' },
       {
         pk: 'PLAYLIST#2027',
         date: '2027-01-02#ext_a',
         extraId: 'ext_a',
-        spotifyTrackId: 'ext',
         syncedAt: 's',
+        origin: 'added',
       },
     ]);
   });
@@ -159,26 +166,19 @@ describe('DynamoPlaylistState', () => {
   it('lee la extraordinaria con su fecha y su identificador por separado', async () => {
     const { state } = setup(() => ({
       Items: [
-        { pk: 'PLAYLIST#2027', date: '2027-01-02', spotifyTrackId: 'ord', syncedAt: 's' },
+        { pk: 'PLAYLIST#2027', date: '2027-01-02', syncedAt: 's', origin: 'added' },
         {
           pk: 'PLAYLIST#2027',
           date: '2027-01-02#ext_a',
           extraId: 'ext_a',
-          spotifyTrackId: 'ext',
           syncedAt: 's',
           origin: 'added',
         },
       ],
     }));
     await expect(state.listSynced(2027)).resolves.toEqual([
-      { date: '2027-01-02', spotifyTrackId: 'ord', syncedAt: 's' },
-      {
-        date: '2027-01-02',
-        extraId: 'ext_a',
-        spotifyTrackId: 'ext',
-        syncedAt: 's',
-        origin: 'added',
-      },
+      { date: '2027-01-02', syncedAt: 's', origin: 'added' },
+      { date: '2027-01-02', extraId: 'ext_a', syncedAt: 's', origin: 'added' },
     ]);
   });
 
@@ -189,7 +189,6 @@ describe('DynamoPlaylistState', () => {
           pk: 'PLAYLIST#2027',
           date: '2027-01-02#ext_b',
           extraId: 'ext_a',
-          spotifyTrackId: 'ext',
           syncedAt: 's',
         },
       ],

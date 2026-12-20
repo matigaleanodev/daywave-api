@@ -2,28 +2,42 @@ import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { withTableProbe } from '../diagnostics/table-probe.ts';
 import { SpotifyAuthError } from '../spotify/errors.ts';
 import { AmbiguousSpotifyWriteError } from '../spotify/playlist-client.ts';
-import { syncPlaylists, type KeptPrevious, type SyncDependencies } from '../playlist/sync.ts';
-import { createPlaylistDependencies } from './dependencies.ts';
+import {
+  syncPlaylists,
+  type DriftEntry,
+  type SyncDependencies,
+  type YearSyncReport,
+} from '../playlist/sync.ts';
+import { createPlaylistDependencies } from './playlist-dependencies.ts';
 
+/**
+ * Salida y log del job: conteos, claves de edición (fecha o `fecha#id`) y veredictos propios.
+ * Nunca IDs, URI ni URL de pistas de Spotify, ni títulos.
+ */
 export interface PlaylistJobOutput {
   lastEligible: string;
   years: {
     year: number;
     added: number;
     adopted: number;
-    relinked: number;
-    /** Fecha, motivo y, si es de una extraordinaria, su `extraId` (sin IDs de Spotify ni títulos). */
-    keptPrevious: KeptPrevious[];
+    shared: number;
+    unresolved: YearSyncReport['unresolved'];
+    deferred: number;
+    appendedOutOfOrder: string[];
+    /** Ediciones registradas que ya no se encuentran en la playlist: revisión manual. */
+    drift: DriftEntry[];
+    interrupted?: YearSyncReport['interrupted'];
   }[];
   skippedIncomplete: string[];
+  skippedUnlinked: string[];
   skippedLocked: number[];
 }
 
 /**
  * Sincronización de la playlist histórica. Es independiente de la preparación del catálogo: solo
- * agrega canciones de días ya terminados en todas las zonas (desde las 12:00 UTC de D+1) y es
- * idempotente. Si el enlace de una fecha ya sincronizada cambió, agrega el nuevo y quita el ID
- * anterior solo cuando el estado prueba que lo agregó Daywave. El log lleva conteos, nunca títulos.
+ * agrega ediciones de días ya terminados en todas las zonas (desde las 12:00 UTC de D+1), las
+ * resuelve en el momento sin guardar nada de Spotify y es idempotente. Nunca quita canciones: una
+ * edición registrada que ya no está se informa como deriva para revisión manual.
  */
 export interface PlaylistInvocationContext {
   getRemainingTimeInMillis(): number;
@@ -65,17 +79,19 @@ export function createSyncPlaylistHandler(
     }
     const output: PlaylistJobOutput = {
       lastEligible: report.lastEligible,
-      // keptPrevious lleva fecha, motivo y extraId si corresponde (sin IDs de Spotify ni títulos):
-      // son IDs viejos que quedan para revisión manual porque no se puede probar que los haya
-      // agregado Daywave.
-      years: report.years.map(({ year, added, adopted, relinked, keptPrevious }) => ({
-        year,
-        added: added.length,
-        adopted: adopted.length,
-        relinked: relinked.length,
-        keptPrevious,
+      years: report.years.map((year) => ({
+        year: year.year,
+        added: year.added.length,
+        adopted: year.adopted.length,
+        shared: year.shared.length,
+        unresolved: year.unresolved,
+        deferred: year.deferred.length,
+        appendedOutOfOrder: year.appendedOutOfOrder,
+        drift: year.drift,
+        ...(year.interrupted && { interrupted: year.interrupted }),
       })),
       skippedIncomplete: report.skippedIncomplete,
+      skippedUnlinked: report.skippedUnlinked,
       skippedLocked: report.skippedLocked,
     };
     console.info(JSON.stringify({ event: 'playlist-sync', ...output }));

@@ -2,8 +2,8 @@ import type { IsoDate } from '../shared/dates.ts';
 
 /**
  * Lo que la sincronización necesita de una edición extraordinaria: su identidad (`fecha#id`), el
- * instante absoluto desde el que es pública y el enlace de reproducción vigente. Los datos
- * musicales y editoriales quedan en el dominio; la playlist no los lee.
+ * instante absoluto desde el que es pública y la grabación propia que se resuelve bajo demanda.
+ * Nada de Spotify: el ID de la pista se obtiene al ejecutar y se descarta.
  */
 export interface PlaylistExtra {
   /** Fecha de la edición (primera parte de la identidad `fecha#id`). */
@@ -11,8 +11,9 @@ export interface PlaylistExtra {
   id: string;
   /** Instante de publicación, ISO 8601 con zona. */
   publishAt: string;
-  /** ID de Spotify vigente; vacío si todavía no tiene enlace. */
-  spotifyTrackId: string;
+  /** Obra y grabación del catálogo propio; sin ellas la edición no se puede resolver. */
+  workId?: string;
+  recordingId?: string;
 }
 
 /**
@@ -26,18 +27,22 @@ export interface ExtraPlaylistSource {
 /** Clave de una extraordinaria en el estado y en los reportes; no colisiona con la fecha sola. */
 export const extraKey = (date: IsoDate, id: string) => `${date}#${id}`;
 
-/** Lo mínimo que la playlist lee de una extraordinaria guardada (`ExtraEdition` del dominio). */
+/**
+ * Lo mínimo que la playlist lee de una extraordinaria guardada (`ExtraEdition` del dominio). Un
+ * registro legado puede traer además campos de Spotify: no se leen.
+ */
 export interface StoredExtraForPlaylist {
   id: string;
   editionDate: IsoDate;
   publishAt: string;
-  spotifyTrackId: string;
+  workId?: string;
+  recordingId?: string;
 }
 
 /**
  * Adapta el lector del dominio: toda extraordinaria guardada ya está aprobada y completa, así que
  * se devuelven todas (también las futuras) y el corte lo decide la sincronización. Solo se copian
- * identidad, instante y enlace: ni motivo, ni actor, ni datos musicales.
+ * identidad, instante y grabación propia: ni motivo, ni actor, ni datos de Spotify.
  */
 export function createExtraPlaylistSource(reader: {
   listExtras(): Promise<readonly StoredExtraForPlaylist[]>;
@@ -48,7 +53,8 @@ export function createExtraPlaylistSource(reader: {
         date: extra.editionDate,
         id: extra.id,
         publishAt: extra.publishAt,
-        spotifyTrackId: extra.spotifyTrackId,
+        ...(extra.workId && { workId: extra.workId }),
+        ...(extra.recordingId && { recordingId: extra.recordingId }),
       }));
     },
   };

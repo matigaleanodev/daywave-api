@@ -1,6 +1,7 @@
 import type { IsoDate } from '../shared/dates.ts';
 import { extraKey } from './extras.ts';
 
+/** Playlist anual propia de Daywave: su ID y su URL son de Daywave y hacen falta para operar. */
 export interface PlaylistRecord {
   year: number;
   playlistId: string;
@@ -9,38 +10,44 @@ export interface PlaylistRecord {
 }
 
 /**
- * Cómo llegó a la playlist el ID registrado: `added` si lo agregó Daywave en una escritura
- * confirmada; `adopted` si ya estaba cuando se registró (pudo ponerlo una persona o una escritura
- * de Daywave sin confirmar). Ausente en los registros anteriores a este campo: origen desconocido.
+ * Cómo quedó registrada la edición: `added` si Daywave la agregó en una escritura confirmada;
+ * `adopted` si su canción ya estaba en la playlist (pudo ponerla una persona o una escritura de
+ * Daywave sin confirmar). Los registros legados sin origen se leen como `adopted`.
  */
 export type SyncedOrigin = 'added' | 'adopted';
 
-/** Un ID anterior de la fecha que sigue en la playlist y no se quitó solo (ver `syncPlaylists`). */
-export interface SyncedLeftover {
-  spotifyTrackId: string;
-  origin?: SyncedOrigin;
-}
-
+/**
+ * Edición ya incorporada a la playlist. Política de cero persistencia: no guarda nada de Spotify
+ * (ni ID, ni URI, ni URL); la canción se vuelve a resolver bajo demanda cuando hace falta.
+ */
 export interface SyncedEntry {
   date: IsoDate;
   /** Solo en extraordinarias: la entrada es de la edición `fecha#id`, no de la ordinaria. */
   extraId?: string;
-  spotifyTrackId: string;
   syncedAt: string;
-  origin?: SyncedOrigin;
-  /** IDs anteriores pendientes de revisión manual; ausente si no hay ninguno. */
-  leftovers?: SyncedLeftover[];
+  origin: SyncedOrigin;
 }
 
-/**
- * Estado local de la sincronización: qué playlist anual existe y qué fechas ya se resolvieron.
- * Es una caché de decisiones, no la fuente de verdad del contenido: la playlist real se lee
- * de Spotify antes de agregar, así una caída entre escribir y registrar no duplica nada.
- */
 /** Clave de la entrada: la fecha para la ordinaria, `fecha#id` para una extraordinaria. */
 export const syncedKey = (entry: Pick<SyncedEntry, 'date' | 'extraId'>): string =>
   entry.extraId === undefined ? entry.date : extraKey(entry.date, entry.extraId);
 
+/**
+ * Copia solo los campos propios. Un registro legado puede traer `spotifyTrackId` o `leftovers`:
+ * se ignoran al leer y nunca se vuelven a escribir.
+ */
+export const cleanEntry = (entry: SyncedEntry): SyncedEntry => ({
+  date: entry.date,
+  ...(entry.extraId !== undefined && { extraId: entry.extraId }),
+  syncedAt: entry.syncedAt,
+  origin: entry.origin,
+});
+
+/**
+ * Estado local de la sincronización: qué playlist anual existe y qué ediciones ya se incorporaron.
+ * Es una caché de decisiones, no la fuente de verdad del contenido: la playlist real se lee de
+ * Spotify antes de agregar, así una caída entre escribir y registrar no duplica nada.
+ */
 export interface PlaylistStateRepository {
   getPlaylist(year: number): Promise<PlaylistRecord | null>;
   /** Escritura condicional: la primera playlist registrada para el año es la que vale. */
@@ -73,7 +80,7 @@ export class InMemoryPlaylistState implements PlaylistStateRepository {
   }
 
   listSynced(year: number): Promise<SyncedEntry[]> {
-    return Promise.resolve([...(this.#synced.get(year)?.values() ?? [])]);
+    return Promise.resolve([...(this.#synced.get(year)?.values() ?? [])].map((e) => ({ ...e })));
   }
 
   acquireLock(year: number, owner: string, nowMs: number, ttlMs: number): Promise<boolean> {
@@ -90,7 +97,7 @@ export class InMemoryPlaylistState implements PlaylistStateRepository {
 
   markSynced(year: number, entries: readonly SyncedEntry[]): Promise<void> {
     const byKey = this.#synced.get(year) ?? new Map<string, SyncedEntry>();
-    for (const entry of entries) byKey.set(syncedKey(entry), entry);
+    for (const entry of entries) byKey.set(syncedKey(entry), cleanEntry(entry));
     this.#synced.set(year, byKey);
     return Promise.resolve();
   }
