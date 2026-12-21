@@ -6,12 +6,13 @@ import {
   InMemoryCatalogRepository,
   type CatalogSnapshot,
 } from '../catalog/in-memory-repository.ts';
-import type { ImportRow, LinkFile } from '../catalog/import.ts';
+import { parseLinkFile, type ImportRow } from '../catalog/import.ts';
 import { lock, readJson, writeJson } from '../catalog/local-store.ts';
 import type { CatalogRepository } from '../catalog/repository.ts';
 import { createEditorialService, EditorialError, type Command, type Outcome } from './service.ts';
 import { InMemoryEditorialStore, type EditorialStore, type Item } from './store.ts';
 import type { EditorialException, Evaluation, Notes } from './types.ts';
+import { identificationFromOptions } from './identification.ts';
 import { X_POST_MAX_WEIGHT } from '../x-posts/post-text.ts';
 import { ALERTS_USAGE, runOperationsCommand } from './alerts-cli.ts';
 import type { XPostView } from './x-note.ts';
@@ -46,7 +47,8 @@ export const EDITORIAL_USAGE = `Uso: node scripts/editorial.ts <orden>
   work-add --title=T --artist=A [--album=D --year=N] --reason=M   (API protegida)
   work-correct <id> --field=title|album|year|genre|work-mbid --value=V --source=S --expected-version=N --reason=M
   work-enrich <id> --expected-version=N --reason=M   (MusicBrainz, ListenBrainz y Wikidata)
-  link <grabacion> --spotify=<url o ID> [--override]   (API: --work=W --expected-version=N --expected-link-version=L)
+  link <grabacion> --identification=verified|accepted [--tolerate=motivo,motivo] [--override]   (API: --work=W --expected-version=N --expected-link-version=L)
+      (identificación propia; nunca IDs, URI ni URL de Spotify. Tolerancias: duration-unknown, duration-mismatch, other-version, title-mismatch)
   revalidate   (reproyecta lo programado con el catálogo actual)
   entries | show <entrada> | calendar --from=F --to=F | why <fecha>
   probe table   (escrituras con condición imposible: dice si DynamoDB autoriza o niega, sin escribir)
@@ -108,7 +110,10 @@ const options = {
   exception: { type: 'string' },
   'exception-reason': { type: 'string' },
   evidence: { type: 'string' },
+  // Solo para rechazar con un mensaje claro: no se aceptan referencias de Spotify.
   spotify: { type: 'string' },
+  identification: { type: 'string' },
+  tolerate: { type: 'string' },
   from: { type: 'string' },
   to: { type: 'string' },
   date: { type: 'string' },
@@ -148,9 +153,14 @@ export type EditorialCliValues = ReturnType<
 
 class UsageError extends Error {}
 
-const trackIdOf = (value: string) =>
-  /^(?:https:\/\/open\.spotify\.com\/track\/)?([A-Za-z0-9]{22})(?:\?.*)?$/.exec(value)?.[1] ??
-  value;
+/** Identificación propia pedida por línea de órdenes; rechaza cualquier referencia de Spotify. */
+function identificationFromCli(values: EditorialCliValues) {
+  try {
+    return identificationFromOptions(values);
+  } catch (error) {
+    throw new UsageError((error as Error).message);
+  }
+}
 
 export async function localBackend(dir: string) {
   const catalog = new InMemoryCatalogRepository(
@@ -330,12 +340,9 @@ export async function runEditorialCli(
       veto: () => veto(true),
       unveto: () => veto(false),
       link: () =>
-        service.link(
-          need(first, 'la grabación'),
-          trackIdOf(need(values.spotify, '--spotify')),
-          command,
-          { override: values.override },
-        ),
+        service.link(need(first, 'la grabación'), identificationFromCli(values), command, {
+          override: values.override,
+        }),
       revalidate: () => service.revalidate(command),
       entries: () => service.entries(),
       show: () => service.show(need(first, 'la entrada')),
@@ -416,7 +423,9 @@ export async function runEditorialCli(
             rows: [],
           })
         ).rows,
-        links: await readJson<LinkFile>(path.join(values.dir, 'spotify-links.json'), {}),
+        links: parseLinkFile(
+          await readJson<unknown>(path.join(values.dir, 'spotify-links.json'), {}),
+        ),
         source: await readJson<CatalogSnapshot>(path.join(values.dir, 'catalog.json'), {
           works: [],
           artists: [],

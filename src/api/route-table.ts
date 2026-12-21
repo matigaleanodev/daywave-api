@@ -9,6 +9,9 @@ export const PUBLIC_ROUTES = [
   // Extraordinarias (sesión 07): separadas de las ordinarias, que no las incluyen.
   '/api/extras',
   '/api/extras/{date}/{id}',
+  // Reproducción bajo demanda: el ID de Spotify se resuelve en el momento y no se guarda.
+  '/api/tracks/{date}/spotify',
+  '/api/extras/{date}/{id}/spotify',
 ] as const;
 
 export type PublicRoute = (typeof PUBLIC_ROUTES)[number];

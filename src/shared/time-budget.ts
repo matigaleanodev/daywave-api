@@ -1,12 +1,4 @@
 /**
- * Margen reservado al final de la invocación para que una selección ya terminada pueda validarse
- * y persistirse: escritura condicional transaccional en DynamoDB (con reintentos del SDK),
- * relectura del ganador si hubo conflicto y log final. Ninguna llamada externa de selección
- * (OpenAI, Spotify) puede empezar si no termina antes de este margen.
- */
-export const SELECTION_SAFETY_MARGIN_MS = 20_000;
-
-/**
  * El presupuesto de tiempo no alcanza para la operación pedida. El mensaje solo lleva la
  * descripción de la operación y milisegundos: nunca títulos, artistas ni consultas.
  */

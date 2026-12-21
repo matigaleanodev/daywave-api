@@ -2,6 +2,12 @@
 
 [English](CHANGELOG.md)
 
+## 1.5.0
+
+- Resuelve la reproducción de Spotify bajo demanda para ediciones diarias y extraordinarias visibles. Las identificaciones editoriales se conservan separadas de los datos temporales de reproducción.
+- Retira el generador legado e incorpora un procedimiento protegido de limpieza con ensayo, backup, escritura autorizada y verificación separados.
+- Actualiza los permisos de reproducción de la API e incorpora un rol temporal de limpieza.
+
 ## 1.4.3
 
 - La sonda de aislamiento de escritura de la tabla ejecuta ahora sus llamadas una por vez y reintenta solo los conflictos transitorios de transacción (hasta 3 veces, conservando la evidencia de cada intento), de modo que los choques entre operaciones sobre la misma clave reservada ya no dejan resultados sin clasificar. Actualiza seis Lambdas; sin cambios en IAM, la tabla, los schedulers ni el contrato de la API.

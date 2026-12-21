@@ -28,8 +28,13 @@ export const ADMIN_API_NAME = '365-tracks-admin-api';
 export const BUCKET = `tracks365-assets-${ACCOUNT}-${REGION}`;
 export const ASSET_PREFIX = `${STACK}/`;
 export const TABLE_NAME = 'tracks365-tracks';
-/** Reposición del catálogo (conserva el nombre del primer despliegue). */
-export const SCHEDULE_NAME = 'tracks365-daily-track';
+/**
+ * Generador legado (Lambda y Scheduler diarios), ya retirado del stack de la API. La fundación
+ * conserva su rol y los permisos para borrarlos hasta que la API desplegada ya no los tenga: un
+ * cambio de fundación posterior los quita (ver DEPLOYMENT.md, «Retiro del generador legado»).
+ */
+export const RETIRED_DAILY_SCHEDULE_NAME = 'tracks365-daily-track';
+export const RETIRED_GENERATE_FUNCTION = `${STACK}-generate`;
 export const PLAYLIST_SCHEDULE_NAME = 'tracks365-playlist-sync';
 export const X_POST_SCHEDULE_NAME = 'tracks365-x-post';
 /** Tick horario de la Lambda editorial; se sintetiza siempre deshabilitado salvo autorización. */
@@ -51,7 +56,6 @@ export const ALARM_PREFIX = 'tracks365-api-';
 
 export const FUNCTIONS = {
   http: `${STACK}-http`,
-  generate: `${STACK}-generate`,
   playlist: `${STACK}-playlist`,
   xpost: `${STACK}-xpost`,
   admin: `${STACK}-admin`,
@@ -70,6 +74,7 @@ export const SSM_PARAMETERS = {
   spotifyRefreshToken: `${SSM_PREFIX}/spotify/refresh-token`,
   /** SHA-256 del último refresh token sembrado desde GitHub (SecureString como el resto; no permite reconstruir el token). */
   spotifyRefreshTokenSeed: `${SSM_PREFIX}/spotify/refresh-token-seed-sha256`,
+  // Solo los lee el rol retirado `generate`; ningún código los usa (ver RETIRED_GENERATE_FUNCTION).
   openaiApiKey: `${SSM_PREFIX}/openai/api-key`,
   openaiModel: `${SSM_PREFIX}/openai/model`,
   criteriaWeights: `${SSM_PREFIX}/selection/criteria-weights`,
@@ -105,7 +110,7 @@ const parameterArn = (name: string) => `arn:aws:ssm:${REGION}:${ACCOUNT}:paramet
  */
 const BOUNDARY_ROLES = {
   runtime: ['http', 'generate', 'playlist', 'scheduler', 'xpost', 'admin', 'editorial'],
-  distribution: ['social', 'meta-secrets', 'social-operator', 'editorial-loader'],
+  distribution: ['social', 'meta-secrets', 'social-operator', 'editorial-loader', 'spotify-purge'],
   delivery: ['prepare', 'execute', 'secrets'],
   deploy: ['cloudformation'],
 } as const;
@@ -273,6 +278,18 @@ export const PLAYLIST_WRITE_PARTITIONS = ['PLAYLIST', 'PLAYLIST#*', 'PLAYLIST_LO
 export const EXTRA_READ_PARTITIONS = ['EXTRA'] as const;
 
 /**
+ * Limpieza de datos de Spotify guardados con la política anterior (`scripts/spotify-purge.ts`,
+ * src/privacy/purge.ts): qué escritura hace en cada partición. Quita atributos de primer nivel de
+ * las proyecciones y del estado de la playlist (UpdateItem), reescribe enlaces, órdenes e historial
+ * con su forma propia (PutItem) y borra las reservas legadas con clave `id#…` (DeleteItem).
+ */
+export const SPOTIFY_PURGE_PARTITIONS = {
+  update: ['TRACK', 'EXTRA', 'PLAYLIST', 'PLAYLIST#*'],
+  put: ['LINK', 'REQ', 'EVENT#*'],
+  delete: ['CLAIM', 'ARTIST'],
+} as const;
+
+/**
  * Distribución (sesión 10): un registro `DIST` por edición y canal. La Lambda social lee las
  * proyecciones públicas (ordinaria y extraordinaria) y su estado; nunca la planificación editorial.
  */
@@ -338,15 +355,22 @@ const adminData = () => [
 export function rolePolicies(): Record<RoleName, Json[]> {
   return {
     // La API pública solo lee las proyecciones (ordinaria y extraordinaria): propuestas, vetos,
-    // motivos e historial quedan fuera de su alcance.
+    // motivos e historial quedan fuera de su alcance. Para la reproducción bajo demanda lee, de a
+    // un ítem, la obra, el artista y el enlace propio (objeciones aceptadas), y las credenciales
+    // de la app de Spotify (Client Credentials): nunca el refresh token ni OpenAI.
     http: [
       lambdaLogs(FUNCTIONS.http),
       allow(['dynamodb:GetItem', 'dynamodb:Query'], [tableArn], leadingKeys('TRACK', 'EXTRA')),
+      allow(['dynamodb:GetItem'], [tableArn], leadingKeys('WORK', 'CATART', 'LINK')),
+      allow(
+        ['ssm:GetParameters'],
+        [SSM_PARAMETERS.spotifyClientId, SSM_PARAMETERS.spotifyClientSecret].map(parameterArn),
+      ),
     ],
-    // Reposición del catálogo: lee todo el catálogo (Query) para no repetir canciones ni artistas,
-    // escribe una fecha por vez (PutItem condicional) y lee las credenciales de OpenAI y Spotify.
+    // Generador legado, retirado del stack de la API: sin función que lo use. Se conserva sin
+    // cambios hasta el cambio de fundación que lo elimine (ver RETIRED_GENERATE_FUNCTION).
     generate: [
-      lambdaLogs(FUNCTIONS.generate),
+      lambdaLogs(RETIRED_GENERATE_FUNCTION),
       // Solo lectura: la vía antigua ya no puede escribir en la tabla (decisión de la 11b). Antes de la
       // carga editorial era la única escritura heredada; el Scheduler sigue apagado.
       allow(['dynamodb:ConditionCheckItem', 'dynamodb:GetItem', 'dynamodb:Query'], [tableArn]),
@@ -454,6 +478,30 @@ export function rolePolicies(): Record<RoleName, Json[]> {
       allow(['dynamodb:DescribeBackup'], [`${tableArn}/backup/*`]),
       allow(['s3:GetObject', 's3:PutObject'], [`arn:aws:s3:::${BUCKET}/${LOAD_PREFIX}*`]),
     ],
+    // Limpieza de datos de Spotify (cero persistencia), solo por `editorial-load` con revisores.
+    // Rol temporal del estreno: se retira con un cambio de fundación posterior (DEPLOYMENT.md).
+    // Scan recorre toda la tabla (ensayo y verificación); cada escritura es condicional y por
+    // partición; GetItem relee tras un conflicto. Sin Parameter Store: solo el archivo de
+    // identificaciones y los informes en el prefijo privado de la carga.
+    'spotify-purge': [
+      allow(['dynamodb:Scan'], [tableArn]),
+      allow(
+        ['dynamodb:GetItem'],
+        [tableArn],
+        leadingKeysLike([
+          ...SPOTIFY_PURGE_PARTITIONS.update,
+          ...SPOTIFY_PURGE_PARTITIONS.put,
+          ...SPOTIFY_PURGE_PARTITIONS.delete,
+        ]),
+      ),
+      allow(['dynamodb:UpdateItem'], [tableArn], leadingKeysLike(SPOTIFY_PURGE_PARTITIONS.update)),
+      allow(['dynamodb:PutItem'], [tableArn], leadingKeysLike(SPOTIFY_PURGE_PARTITIONS.put)),
+      allow(['dynamodb:DeleteItem'], [tableArn], leadingKeysLike(SPOTIFY_PURGE_PARTITIONS.delete)),
+      allow(['dynamodb:CreateBackup'], [tableArn]),
+      allow(['dynamodb:DescribeBackup'], [`${tableArn}/backup/*`]),
+      allow(['s3:GetObject'], [`arn:aws:s3:::${BUCKET}/${LOAD_PREFIX}*/identificaciones.json`]),
+      allow(['s3:PutObject'], [`arn:aws:s3:::${BUCKET}/${LOAD_PREFIX}*/informes/spotify-purge-*`]),
+    ],
     'meta-secrets': [
       allow(
         ['ssm:GetParameters', 'ssm:PutParameter'],
@@ -484,7 +532,7 @@ export function rolePolicies(): Record<RoleName, Json[]> {
       allow(
         ['lambda:InvokeFunction'],
         [
-          functionArn(FUNCTIONS.generate),
+          functionArn(RETIRED_GENERATE_FUNCTION),
           functionArn(FUNCTIONS.playlist),
           functionArn(FUNCTIONS.xpost),
           functionArn(FUNCTIONS.editorial),
@@ -587,7 +635,7 @@ export function rolePolicies(): Record<RoleName, Json[]> {
           'scheduler:DeleteSchedule',
         ],
         [
-          SCHEDULE_NAME,
+          RETIRED_DAILY_SCHEDULE_NAME,
           PLAYLIST_SCHEDULE_NAME,
           X_POST_SCHEDULE_NAME,
           EDITORIAL_SCHEDULE_NAME,
@@ -685,6 +733,7 @@ export const roleTrust = (name: RoleName): Json => {
     case 'social-operator':
       return githubTrust(ENVIRONMENTS.foundation);
     case 'editorial-loader':
+    case 'spotify-purge':
       return githubTrust(ENVIRONMENTS.editorialLoad);
   }
 };
@@ -869,6 +918,8 @@ export const TABLE_WRITER_ROLES = [
   'xpost',
   'social',
   'social-operator',
+  // Temporal: limpieza de datos de Spotify del estreno (ver SPOTIFY_PURGE_PARTITIONS).
+  'spotify-purge',
 ] as const satisfies readonly RoleName[];
 
 export function tableResourcePolicy(): Json {

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { EditorialCliValues } from '../editorial/cli.ts';
+import { identificationFromOptions } from '../editorial/identification.ts';
 import type { AdminMethod } from './route-table.ts';
 
 export interface AdminRequest {
@@ -117,14 +118,12 @@ export function editorialRequest(
         expectedVersion: version(),
       });
     case 'link': {
-      const reference = need(values.spotify, '--spotify');
-      const match = /^(?:https:\/\/open\.spotify\.com\/track\/)?([A-Za-z0-9]{22})(?:\?.*)?$/.exec(
-        reference,
-      );
-      if (!match) throw new Error('--spotify debe ser una URL de Spotify o un ID de pista');
+      // Identificación propia: nunca IDs, URI ni URL de Spotify (política de cero persistencia).
+      const { identification, tolerate } = identificationFromOptions(values);
       return write('PUT', `/works/${encoded(values.work, '--work')}/spotify`, {
         recordingId: need(first, 'la grabación'),
-        spotifyTrackId: match[1],
+        identification,
+        ...(tolerate && { tolerate }),
         expectedVersion: version(),
         expectedLinkVersion: integer(values['expected-link-version'], '--expected-link-version'),
         ...(values.override && { override: true }),

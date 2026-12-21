@@ -10,8 +10,7 @@ import { createTrackRepository } from '../../src/tracks/create-repository.ts';
 import { DynamoTrackRepository } from '../../src/tracks/dynamo-repository.ts';
 import { InMemoryTrackRepository } from '../../src/tracks/in-memory-repository.ts';
 import type { DailyTrack } from '../../src/tracks/types.ts';
-import { generateDailyTrack } from '../../src/tracks/generate-daily-track.ts';
-import { LegacyWriteBlockedError } from '../../src/tracks/legacy-guard.ts';
+import { expectNoSpotify, fakeSpotifyId, fakeSpotifyUrl } from '../support/spotify-free.ts';
 
 const TABLE = 'tracks-table';
 
@@ -21,8 +20,6 @@ const track = (date: string): DailyTrack => ({
   artist: 'Artist',
   album: 'Album',
   releaseYear: 1999,
-  spotifyTrackId: 'abc',
-  spotifyUrl: 'https://open.spotify.com/track/abc',
   selectionCriterion: 'test',
   createdAt: '2027-01-01T00:05:00.000Z',
 });
@@ -105,7 +102,7 @@ describe('DynamoTrackRepository.list', () => {
 });
 
 describe('DynamoTrackRepository.create', () => {
-  it('escribe en una transacción: fecha, reservas de canción y grabación, y versión por artista', async () => {
+  it('escribe en una transacción: fecha, reserva de grabación y versión por artista, sin Spotify', async () => {
     const { repository, send } = setup(() => ({}));
 
     await expect(repository.create(track('2027-01-01'))).resolves.toBe('created');
@@ -119,10 +116,11 @@ describe('DynamoTrackRepository.create', () => {
       Item: { pk: 'TRACK', ...track('2027-01-01') },
       ConditionExpression: 'attribute_not_exists(pk)',
     });
-    expect(items[1]?.Put?.Item).toMatchObject({ pk: 'CLAIM', date: 'id#abc' });
-    expect(items[2]?.Put?.Item).toMatchObject({ pk: 'CLAIM' });
-    expect(String(items[2]?.Put?.Item?.date)).toMatch(/^rec#[0-9a-f]{64}$/);
-    expect(items[3]?.Put?.Item).toEqual({
+    expect(items[1]?.Put?.Item).toMatchObject({ pk: 'CLAIM' });
+    expect(String(items[1]?.Put?.Item?.date)).toMatch(/^rec#[0-9a-f]{64}$/);
+    expect(items).toHaveLength(5);
+    expectNoSpotify(items);
+    expect(items[2]?.Put?.Item).toEqual({
       pk: 'ARTIST',
       date: 'name#artist',
       dates: ['2027-01-01'],
@@ -139,25 +137,6 @@ describe('DynamoTrackRepository.create', () => {
     });
   });
 
-  it('sin permiso de escritura antigua, el generador no llama a ningún proveedor', async () => {
-    const { repository, send } = setup((command) =>
-      command instanceof GetCommand && command.input.Key?.pk === 'CONFIG' ? { Item: {} } : {},
-    );
-    const select = vi.fn();
-    const getTrack = vi.fn();
-    await expect(
-      generateDailyTrack(
-        { repository, selector: { select }, spotify: { getTrack } as never, now: () => new Date() },
-        '2027-01-01',
-      ),
-    ).rejects.toThrow(LegacyWriteBlockedError);
-    expect(select).not.toHaveBeenCalled();
-    expect(getTrack).not.toHaveBeenCalled();
-    expect(send.mock.calls.some(([command]) => command instanceof TransactWriteCommand)).toBe(
-      false,
-    );
-  });
-
   const canceled = (...codes: string[]) =>
     new TransactionCanceledException({
       message: 'canceled',
@@ -172,9 +151,7 @@ describe('DynamoTrackRepository.create', () => {
   it('traduce cada condición fallida al motivo correspondiente', async () => {
     const date = setup(respondCanceled('ConditionalCheckFailed', 'None', 'None', 'None'));
     await expect(date.repository.create(track('2027-01-01'))).resolves.toBe('already-exists');
-    const id = setup(respondCanceled('None', 'ConditionalCheckFailed', 'None', 'None'));
-    await expect(id.repository.create(track('2027-01-01'))).resolves.toBe('duplicate-track');
-    const rec = setup(respondCanceled('None', 'None', 'ConditionalCheckFailed', 'None'));
+    const rec = setup(respondCanceled('None', 'ConditionalCheckFailed', 'None', 'None'));
     await expect(rec.repository.create(track('2027-01-01'))).resolves.toBe('duplicate-recording');
   });
 
@@ -184,9 +161,9 @@ describe('DynamoTrackRepository.create', () => {
         ? { Item: { dates: ['2027-01-01'], version: 1 } }
         : {},
     );
-    await expect(
-      repository.create({ ...track('2027-02-01'), spotifyTrackId: 'xyz' }),
-    ).resolves.toBe('artist-cooldown');
+    await expect(repository.create({ ...track('2027-02-01'), title: 'Other title' })).resolves.toBe(
+      'artist-cooldown',
+    );
     expect(send.mock.calls.some(([c]) => c instanceof TransactWriteCommand)).toBe(false);
   });
 
@@ -303,5 +280,22 @@ describe('createTrackRepository', () => {
     expect(empty).toBeInstanceOf(InMemoryTrackRepository);
     expect((await withFixtures.list({ limit: 10 })).items.length).toBeGreaterThan(0);
     expect((await empty.list({ limit: 10 })).items).toHaveLength(0);
+  });
+});
+
+describe('DynamoTrackRepository sin datos de Spotify', () => {
+  it('un objeto con campos legados de Spotify se guarda sin ellos', async () => {
+    const { repository, send } = setup(() => ({}));
+    const legacy = {
+      ...track('2027-01-01'),
+      spotifyTrackId: fakeSpotifyId(1),
+      spotifyUrl: fakeSpotifyUrl(1),
+      coverUrl: 'https://i.scdn.co/image/synthetic',
+    } as DailyTrack;
+    await expect(repository.create(legacy)).resolves.toBe('created');
+    const write = send.mock.calls.find(
+      ([command]) => command instanceof TransactWriteCommand,
+    )?.[0] as TransactWriteCommand;
+    expectNoSpotify(write.input.TransactItems, fakeSpotifyId(1));
   });
 });

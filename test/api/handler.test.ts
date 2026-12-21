@@ -179,8 +179,6 @@ describe('publicaciones futuras y previas al lanzamiento', () => {
     artist: 'Artist',
     album: 'Album',
     releaseYear: 1999,
-    spotifyTrackId: 'abcdefghijklmnopqrstuv',
-    spotifyUrl: 'https://open.spotify.com/track/abcdefghijklmnopqrstuv',
     selectionCriterion: 'test',
     description: DESCRIPTION,
     createdAt: '2026-12-01T00:00:00.000Z',
@@ -307,14 +305,12 @@ describe('publicaciones futuras y previas al lanzamiento', () => {
 });
 
 describe('publicación por zona horaria', () => {
-  const track = (date: string, id = 'abcdefghijklmnopqrstuv'): DailyTrack => ({
+  const track = (date: string): DailyTrack => ({
     date,
     title: `Track ${date}`,
     artist: 'Artist',
     album: 'Album',
     releaseYear: 1999,
-    spotifyTrackId: id,
-    spotifyUrl: `https://open.spotify.com/track/${id}`,
     selectionCriterion: 'test',
     description: DESCRIPTION,
     createdAt: '2026-12-01T00:00:00.000Z',
@@ -514,17 +510,20 @@ describe('datos internos', () => {
     artist: 'Artist',
     album: 'Album',
     releaseYear: 1999,
-    spotifyTrackId: 'abcdefghijklmnopqrstuv',
-    spotifyUrl: 'https://open.spotify.com/track/abcdefghijklmnopqrstuv',
     selectionCriterion: 'hidden-gem',
-    coverUrl: 'https://example.com/cover.webp',
     description:
       'Una canción de guitarras luminosas y base rítmica directa, pensada para arrancar el día.',
     createdAt: '2026-12-01T00:00:00.000Z',
   };
+  // Un ítem heredado puede conservar datos de Spotify en la tabla: nunca salen.
   const internal = {
     ...publicTrack,
-    spotifyArtistId: 'artist00000000000000AA',
+    spotifyTrackId: `${'x'.repeat(21)}1`,
+    spotifyUrl: `https://open.spotify.com/track/${'x'.repeat(21)}1`,
+    coverUrl: 'https://example.com/cover.webp',
+    spotifyArtistId: `${'x'.repeat(21)}2`,
+    workId: 'wrk_1',
+    recordingId: 'rec_1',
     internalMetadata: { source: 'catalog' },
   };
   const repository = () => new InMemoryTrackRepository([internal]);
@@ -560,8 +559,6 @@ describe('canciones incompletas', () => {
     artist: `Artist ${n}`,
     album: 'Album',
     releaseYear: 1999,
-    spotifyTrackId: `track${String(n).padStart(17, '0')}`,
-    spotifyUrl: `https://open.spotify.com/track/track${String(n).padStart(17, '0')}`,
     selectionCriterion: 'test',
     description: DESCRIPTION,
     createdAt: '2026-12-01T00:00:00.000Z',
@@ -571,7 +568,7 @@ describe('canciones incompletas', () => {
     ['descripción con una cita', { description: `${DESCRIPTION} "cita"` }],
     ['descripción demasiado corta', { description: 'Corta.' }],
     ['título vacío', { title: '  ' }],
-    ['sin enlace de Spotify', { spotifyUrl: '' }],
+    ['sin intérprete', { artist: '' }],
     ['año inválido', { releaseYear: 1999.5 }],
   ];
   const repositoryWith = (...tracks: DailyTrack[]) => new InMemoryTrackRepository(tracks);

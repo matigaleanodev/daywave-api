@@ -1,10 +1,12 @@
 import type { APIGatewayProxyEventV2, Context } from 'aws-lambda';
 import { createApiHandler } from '../src/api/app.ts';
+import type { PlaybackSource } from '../src/api/playback.ts';
 import { createTrackRepository } from '../src/tracks/create-repository.ts';
 
 process.env.USE_DEV_FIXTURES ??= 'true';
 
 // Uso: npm run invoke -- GET /api/tracks/today [--now=2027-01-10T12:00:00Z]
+//      npm run invoke -- GET /api/tracks/2027-01-10/spotify
 // `--now` fija el reloj del handler (solo local) para probar fechas sin esperar al día real.
 const nowFlag = process.argv.find((arg) => arg.startsWith('--now='));
 const clock = nowFlag ? new Date(nowFlag.slice('--now='.length)) : undefined;
@@ -31,8 +33,16 @@ const event = {
 } as unknown as APIGatewayProxyEventV2;
 
 const now = () => clock ?? new Date();
+/**
+ * Reproducción simulada: en local nunca se consulta Spotify. Devuelve siempre el mismo ID
+ * sintético (no existe en Spotify) para probar el contrato de las rutas `/spotify`.
+ */
+const playback: PlaybackSource = {
+  resolve: () => Promise.resolve({ kind: 'available', trackId: 'localsimulatedtrack000' }),
+};
 const handler = createApiHandler({
   repository: createTrackRepository(process.env, now()),
+  playback,
   now,
   // Las fixtures se generan alrededor de hoy: antes del lanzamiento la regla pública las ocultaría.
   ...(process.env.TRACKS_TABLE_NAME ? {} : { publicationStartDate: '1970-01-01' }),

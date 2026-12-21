@@ -53,7 +53,7 @@ const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 /**
  * Ninguna escritura sin la carga inicial: la primera asignación escribiría la marca del modelo
- * editorial y bloquearía el generador legacy antes de tiempo.
+ * editorial y bloquearía las escrituras legadas (carga manual y mantenimiento) antes de tiempo.
  */
 function activationGuard(modelActive: () => Promise<boolean>): AdminMiddleware {
   return {

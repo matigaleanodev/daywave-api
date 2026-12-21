@@ -1,8 +1,11 @@
 // Sincronización manual de la playlist anual. Uso:
 //   AWS_PROFILE=<perfil> node scripts/playlist.ts sync            (dry-run)
 //   AWS_PROFILE=<perfil> node scripts/playlist.ts sync --write    (crea/agrega en Spotify y registra)
-// Lee la tabla (DynamoDB) y las credenciales (Parameter Store) reales. El dry-run (por defecto)
-// con registro guardado de la playlist del año lee la playlist real y reporta lo que agregaría;
+// Lee la tabla (DynamoDB) y las credenciales (Parameter Store) reales. Las ediciones se resuelven
+// en Spotify al ejecutar (cero persistencia): ninguna salida imprime IDs ni URL de pistas, solo
+// claves de edición (fecha o fecha#id) y veredictos propios. Los únicos IDs y URL impresos son los
+// de las playlists propias de Daywave y la cuenta autorizada. El dry-run (por defecto) con registro
+// guardado de la playlist del año resuelve lo pendiente, lee la playlist real y reporta lo que agregaría;
 // sin registro no consulta Spotify y el resultado es una cota superior (al escribir se reutiliza
 // una playlist existente con el mismo nombre en vez de duplicarla). No modifica playlists ni
 // registros de sincronización ni toma el candado; su única escritura posible es guardar en
@@ -13,42 +16,45 @@
 //   AWS_PROFILE=<perfil> node scripts/playlist.ts rehearse [--write] [--playlist-id=<ensayo>] \
 //     [--sample=muestra.json] [--now=2027-01-03T12:30:00Z]
 // `rehearse` ensaya la sincronización real contra una playlist de prueba de la cuenta autorizada,
-// con canciones de muestra en memoria: solo lee el catálogo para rechazar muestras con canciones
-// todavía no publicables, no escribe la tabla, y rechaza una playlist anual registrada o de otro
-// titular. Sin --playlist-id usa la playlist `Daywave - Test` de la cuenta (con --write la crea
-// pública si falta). Sin --sample resuelve en Spotify una muestra integrada de tres canciones
-// conocidas con fechas 2027-01-01..03; el reloj por defecto deja entrar solo las dos primeras.
-// Con --write corre dos veces (la segunda no debe agregar nada).
+// con canciones de muestra en memoria (fecha, título, intérprete y álbum opcional) que se resuelven
+// en el momento: solo lee el catálogo para rechazar muestras con canciones todavía no publicables
+// (por título e intérprete propios), no escribe la tabla, y rechaza una playlist anual registrada o
+// de otro titular. Sin --playlist-id usa la playlist `Daywave - Test` de la cuenta (con --write la
+// crea pública si falta). Sin --sample usa una muestra integrada de tres canciones conocidas con
+// fechas 2027-01-01..03; el reloj por defecto deja entrar solo las dos primeras. --sample es un
+// JSON con [{ "date", "title", "artist", "album"? }]. Con --write corre dos veces (la segunda no
+// debe agregar nada).
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { REGION, SSM_PREFIX, TABLE_NAME } from '../infra/delivery.ts';
-import { createPlaylistDependencies } from '../src/jobs/dependencies.ts';
-import { syncPlaylists, type SyncReport } from '../src/playlist/sync.ts';
-import {
-  BUILT_IN_SAMPLE,
-  BUILT_IN_SAMPLE_DATES,
-  DEFAULT_REHEARSAL_NOW,
-  RehearsalRefusedError,
-  rehearsePlaylistSync,
-  resolveTestPlaylist,
-  sampleTrack,
-  TEST_PLAYLIST_NAME,
-} from '../src/playlist/rehearsal.ts';
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { SSMClient } from '@aws-sdk/client-ssm';
+import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { REGION, SSM_PREFIX, TABLE_NAME } from '../infra/delivery.ts';
 import { PARAMETER_KEYS, readParameters, SsmParameterStore } from '../src/config/parameters.ts';
-import { createClientCredentialsProvider } from '../src/spotify/auth.ts';
-import { createSpotifyClient } from '../src/spotify/client.ts';
-import { normalizeText } from '../src/spotify/matching.ts';
+import { DynamoEditorialStore } from '../src/editorial/dynamo-store.ts';
+import { createExtraReader } from '../src/editorial/extra-reader.ts';
+import { createPlaylistDependencies } from '../src/jobs/playlist-dependencies.ts';
+import { createSpotifyPlaybackResolver } from '../src/links/spotify-link-provider.ts';
 import {
   isEligibleForPlaylist,
   isExtraEligibleForPlaylist,
   playlistName,
 } from '../src/playlist/eligibility.ts';
-import { readAllTracks } from '../src/tracks/read-all.ts';
-import { parseTrackInput } from '../src/tracks/track-input.ts';
-import type { DailyTrack } from '../src/tracks/types.ts';
-import { SpotifyAuthError } from '../src/spotify/errors.ts';
+import {
+  builtInSample,
+  DEFAULT_REHEARSAL_NOW,
+  RehearsalRefusedError,
+  rehearsePlaylistSync,
+  resolveTestPlaylist,
+  TEST_PLAYLIST_NAME,
+  type RehearsalSample,
+} from '../src/playlist/rehearsal.ts';
+import { syncPlaylists, type SyncReport } from '../src/playlist/sync.ts';
+import { isIsoDate } from '../src/shared/dates.ts';
 import { HttpError } from '../src/shared/resilient-fetch.ts';
+import { createClientCredentialsProvider } from '../src/spotify/auth.ts';
+import { SpotifyAuthError } from '../src/spotify/errors.ts';
+import { readAllTracks } from '../src/tracks/read-all.ts';
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -151,31 +157,25 @@ if (command === 'info') {
   process.exit(0);
 }
 
-/** Resuelve la muestra integrada con las credenciales de la app (client credentials). */
-async function builtInSample(now: Date): Promise<DailyTrack[]> {
+/** Resolvedor del ensayo con las credenciales de la app (client credentials). */
+async function rehearsalResolver() {
   const parameters = await readParameters(
     new SsmParameterStore(new SSMClient({ region: REGION })),
     SSM_PREFIX,
     [PARAMETER_KEYS.spotifyClientId, PARAMETER_KEYS.spotifyClientSecret],
   );
-  const spotify = createSpotifyClient({
+  return createSpotifyPlaybackResolver({
     tokens: createClientCredentialsProvider({
       clientId: parameters.require(PARAMETER_KEYS.spotifyClientId),
       clientSecret: parameters.require(PARAMETER_KEYS.spotifyClientSecret),
     }),
   });
-  const tracks: DailyTrack[] = [];
-  for (const [index, wanted] of BUILT_IN_SAMPLE.entries()) {
-    const found = (await spotify.searchTracks(wanted)).find(
-      (track) => normalizeText(track.artist) === normalizeText(wanted.artist),
-    );
-    if (!found) fail(`built-in sample: ${wanted.title} (${wanted.artist}) not found on Spotify`);
-    tracks.push(sampleTrack(found, BUILT_IN_SAMPLE_DATES[index]!, now));
-  }
-  return tracks;
 }
 
-function readSample(file: string): DailyTrack[] {
+const isText = (value: unknown): value is string =>
+  typeof value === 'string' && value.trim() !== '';
+
+function readSample(file: string): RehearsalSample[] {
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(file, 'utf8'));
@@ -183,11 +183,32 @@ function readSample(file: string): DailyTrack[] {
     fail(`Cannot read ${file}: ${error instanceof Error ? error.message : String(error)}`);
   }
   if (!Array.isArray(raw) || raw.length === 0) fail('--sample must be a non-empty JSON array');
-  return raw.map((entry, index) => {
-    const parsed = parseTrackInput(entry, new Date());
-    if (!parsed.ok) fail(`sample #${index + 1}: ${parsed.errors.join('; ')}`);
-    return parsed.track;
+  return raw.map((entry: unknown, index) => {
+    const { date, title, artist, album } = (entry ?? {}) as Record<string, unknown>;
+    if (typeof date !== 'string' || !isIsoDate(date) || !isText(title) || !isText(artist)) {
+      fail(`sample #${index + 1}: needs an ISO date, a title and an artist`);
+    }
+    if (album !== undefined && !isText(album)) fail(`sample #${index + 1}: album must be text`);
+    return { date, title, artist, ...(album !== undefined && { album }) };
   });
+}
+
+/** Canciones (título e intérprete propios) que todavía no pueden estar en una playlist pública. */
+async function reservedSongs(now: Date) {
+  const extras = await createExtraReader(
+    new DynamoEditorialStore(
+      DynamoDBDocumentClient.from(new DynamoDBClient({ region: REGION })),
+      TABLE_NAME,
+    ),
+  ).listExtras();
+  return [
+    ...(await readAllTracks(dependencies.tracks)).filter(
+      (track) => !isEligibleForPlaylist(track.date, now),
+    ),
+    ...extras.filter(
+      (extra) => !isExtraEligibleForPlaylist({ ...extra, date: extra.editionDate }, now),
+    ),
+  ].map(({ title, artist }) => ({ title, artist }));
 }
 
 if (command === 'rehearse') {
@@ -211,25 +232,19 @@ if (command === 'rehearse') {
     if (error instanceof RehearsalRefusedError) fail(`refused: ${error.message}`);
     handleAuthError(error);
   }
-  const sample = values.sample ? readSample(values.sample) : await builtInSample(new Date());
+  const sample = values.sample ? readSample(values.sample) : builtInSample();
   console.log(
     `rehearsal on test playlist ${playlistId} — ${values.write ? 'WRITE' : 'dry run'} · clock ${rehearsalClock.toISOString()}`,
   );
   try {
     const report = await rehearsePlaylistSync({
       playlists: dependencies.playlists,
+      resolver: await rehearsalResolver(),
       playlistId,
       protectedPlaylistIds: (await registeredPlaylists()).map((record) => record.playlistId),
       // Con el reloj real: lo que todavía no puede estar en una playlist pública, también las
       // extraordinarias futuras o de fecha todavía no cerrada.
-      reservedTrackIds: [
-        ...(await readAllTracks(dependencies.tracks))
-          .filter((track) => !isEligibleForPlaylist(track.date, new Date()))
-          .map((track) => track.spotifyTrackId),
-        ...(await (dependencies.extras?.listForPlaylist() ?? Promise.resolve([])))
-          .filter((extra) => !isExtraEligibleForPlaylist(extra, new Date()))
-          .map((extra) => extra.spotifyTrackId),
-      ],
+      reserved: await reservedSongs(new Date()),
       sample,
       now: rehearsalClock,
       dryRun: !values.write,

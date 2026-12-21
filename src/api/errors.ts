@@ -28,3 +28,7 @@ export const extraNotFound = (date: string, id: string) =>
   new ApiError('EXTRA_NOT_FOUND', 404, `No extra edition published for ${date}/${id}`);
 
 export const routeNotFound = () => new ApiError('ROUTE_NOT_FOUND', 404, 'Route does not exist');
+
+/** Mensaje genérico: nunca el motivo ni el detalle del proveedor. */
+export const playbackUnavailable = () =>
+  new ApiError('PLAYBACK_UNAVAILABLE', 503, 'Playback is temporarily unavailable');

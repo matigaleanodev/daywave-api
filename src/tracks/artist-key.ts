@@ -37,8 +37,10 @@ export function artistNameKey(artist: string): string {
     : `namehash#${sha256(identity)}`;
 }
 
-/** Claves de control del artista: nombre y, si existe, ID de Spotify (`id#<22 base62>`). */
-export const artistControlKeys = (track: Pick<DailyTrack, 'artist' | 'spotifyArtistId'>) => [
+/**
+ * Claves de control del artista: solo el nombre normalizado. Las claves `id#<ID de Spotify>` de
+ * versiones anteriores ya no se escriben ni se leen (política de cero persistencia).
+ */
+export const artistControlKeys = (track: Pick<DailyTrack, 'artist'>) => [
   artistNameKey(track.artist),
-  ...(track.spotifyArtistId ? [`id#${track.spotifyArtistId}`] : []),
 ];

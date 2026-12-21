@@ -1,10 +1,17 @@
 import { TransactWriteCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { describe, expect, it } from 'vitest';
-import { reindexControlRecords, removeTrack } from '../../src/tracks/maintenance.ts';
+import { recordingClaimKey } from '../../src/tracks/dynamo-repository.ts';
+import {
+  auditControlRecords,
+  planControlRepair,
+  reindexControlRecords,
+  removeTrack,
+} from '../../src/tracks/maintenance.ts';
 import { readAllTracks } from '../../src/tracks/read-all.ts';
 import type { DailyTrack } from '../../src/tracks/types.ts';
 import { fakeDynamo } from '../support/fake-dynamo.ts';
-import { preparedTrack, spotifyId } from '../support/music.ts';
+import { preparedTrack } from '../support/music.ts';
+import { expectNoSpotify, fakeSpotifyId } from '../support/spotify-free.ts';
 
 /** Reloj fijo previo al lanzamiento: la baja rechaza fechas que ya empezaron en alguna zona. */
 const BEFORE_LAUNCH = new Date('2026-12-01T00:00:00Z');
@@ -19,22 +26,21 @@ function legacy(tracks: DailyTrack[]) {
 describe('catálogo anterior sin registros de control', () => {
   const first = preparedTrack('2027-01-01', 1, { artist: 'Band', title: 'Song A' });
 
-  it('sin reindex la unicidad no lo cubre; con reindex sí, para ID, grabación y artista', async () => {
+  it('sin reindex la unicidad no lo cubre; con reindex sí, para grabación y artista', async () => {
     const dynamo = legacy([first]);
-    const reuse = preparedTrack('2027-07-01', 2, { spotifyTrackId: first.spotifyTrackId });
+    const reuse = preparedTrack('2027-07-01', 2, { artist: 'Band', title: 'Song A' });
     // Reproduce el hueco: el TRACK legado no tiene reservas, la escritura nueva pasa.
     expect(await legacy([first]).repository.create(reuse)).toBe('created');
 
     const audit = await reindexControlRecords(dynamo.client, dynamo.table, { write: false });
     expect(audit).toMatchObject({ tracks: 1, conflicts: [], blocked: false });
     expect(audit.written).toBeGreaterThan(0);
-    expect(dynamo.items.has(`CLAIM|id#${first.spotifyTrackId}`)).toBe(false); // dry-run no escribe
+    // dry-run no escribe
+    expect([...dynamo.items.keys()].some((key) => key.startsWith('CLAIM|'))).toBe(false);
 
     await reindexControlRecords(dynamo.client, dynamo.table, { write: true });
 
-    expect(await dynamo.repository.create(reuse)).toBe('duplicate-track');
-    const sameRecording = preparedTrack('2027-07-02', 3, { artist: 'Band', title: 'Song A' });
-    expect(await dynamo.repository.create(sameRecording)).toBe('duplicate-recording');
+    expect(await dynamo.repository.create(reuse)).toBe('duplicate-recording');
     const sameArtist = preparedTrack('2027-01-20', 4, { artist: 'Band', title: 'Other' });
     expect(await dynamo.repository.create(sameArtist)).toBe('artist-cooldown');
   });
@@ -49,10 +55,7 @@ describe('catálogo anterior sin registros de control', () => {
 
   it('informa repeticiones ya existentes sin resolverlas, borrar ni escribir nada', async () => {
     const second = preparedTrack('2027-01-10', 2, { artist: 'Band', title: 'Song B' });
-    const dup = preparedTrack('2027-06-01', 3, {
-      spotifyTrackId: first.spotifyTrackId,
-      artist: 'Other',
-    });
+    const dup = preparedTrack('2027-06-01', 3, { artist: 'Band', title: 'Song A' });
     const dynamo = legacy([first, second, dup]);
     const report = await reindexControlRecords(dynamo.client, dynamo.table, { write: true });
     expect(report.conflicts.join('\n')).toMatch(/2027-06-01 repite/);
@@ -92,10 +95,11 @@ describe('baja de una fecha', () => {
     // Catálogo con un repetido heredado: la fecha duplicada no es titular de la reserva.
     dynamo.items.set('TRACK|2027-09-01', {
       pk: 'TRACK',
-      ...preparedTrack('2027-09-01', 2, { spotifyTrackId: first.spotifyTrackId, artist: 'Zed' }),
+      ...preparedTrack('2027-09-01', 2, { title: first.title, artist: first.artist }),
     });
     await removeTrack(dynamo.client, dynamo.table, '2027-09-01', { now: BEFORE_LAUNCH });
-    expect(dynamo.items.get(`CLAIM|id#${first.spotifyTrackId}`)?.trackDate).toBe('2027-01-01');
+    const claim = `CLAIM|${recordingClaimKey(first.title, first.artist)}`;
+    expect(dynamo.items.get(claim)?.trackDate).toBe('2027-01-01');
     expect(dynamo.items.has('TRACK|2027-01-01')).toBe(true);
   });
 });
@@ -111,7 +115,6 @@ describe('claves de control', () => {
     const claims = [...dynamo.items.keys()].filter((key) => key.startsWith('CLAIM|rec#'));
     expect(claims).toHaveLength(1);
     expect(claims[0]!.length).toBeLessThan(100);
-    expect(spotifyId(1)).toBeTruthy();
   });
 });
 
@@ -128,7 +131,7 @@ describe('auditoría de la propia tabla', () => {
     for (const track of tracks) dynamo.items.set(`TRACK|${track.date}`, { pk: 'TRACK', ...track });
     const report = await reindexControlRecords(dynamo.client, dynamo.table, { write: true });
     expect(report.tracks).toBe(5);
-    expect(report).toMatchObject({ conflicts: [], blocked: false, written: 15 });
+    expect(report).toMatchObject({ conflicts: [], blocked: false, written: 10 });
     const audit = await reindexControlRecords(dynamo.client, dynamo.table, { write: false });
     expect(audit.written).toBe(0);
     expect(dynamo.queries.length).toBeGreaterThan(6); // paginó: más de un Query por partición
@@ -141,30 +144,24 @@ describe('auditoría de la propia tabla', () => {
 
   it('una reserva a nombre de otra fecha sin canción bloquea la canción que deriva la clave', async () => {
     const dynamo = legacy([first]);
-    dynamo.items.set(`CLAIM|id#${first.spotifyTrackId}`, {
-      pk: 'CLAIM',
-      date: `id#${first.spotifyTrackId}`,
-      trackDate: '2027-01-03',
-    });
+    const key = recordingClaimKey(first.title, first.artist);
+    dynamo.items.set(`CLAIM|${key}`, { pk: 'CLAIM', date: key, trackDate: '2027-01-03' });
     const report = await reindexControlRecords(dynamo.client, dynamo.table, { write: true });
     const text = report.conflicts.join('\n');
     expect(report.blocked).toBe(true);
-    expect(text).toMatch(/huérfana \(id\) a nombre de 2027-01-03: no hay canción en esa fecha/);
+    expect(text).toMatch(/huérfana \(rec\) a nombre de 2027-01-03: no hay canción en esa fecha/);
     expect(text).toMatch(
       /a nombre de 2027-01-03, pero la clave la deriva la canción de 2027-01-01/,
     );
-    expect(written(dynamo)).toEqual([`CLAIM|id#${first.spotifyTrackId}`]); // solo la preexistente
-    expect(dynamo.items.get(`CLAIM|id#${first.spotifyTrackId}`)?.trackDate).toBe('2027-01-03');
+    expect(written(dynamo)).toEqual([`CLAIM|${key}`]); // solo la preexistente
+    expect(dynamo.items.get(`CLAIM|${key}`)?.trackDate).toBe('2027-01-03');
   });
 
   it('una reserva cuya fecha tiene otra canción también es huérfana', async () => {
     const other = preparedTrack('2027-02-01', 2);
     const dynamo = legacy([first, other]);
-    dynamo.items.set(`CLAIM|id#${first.spotifyTrackId}`, {
-      pk: 'CLAIM',
-      date: `id#${first.spotifyTrackId}`,
-      trackDate: '2027-02-01',
-    });
+    const key = recordingClaimKey(first.title, first.artist);
+    dynamo.items.set(`CLAIM|${key}`, { pk: 'CLAIM', date: key, trackDate: '2027-02-01' });
     const report = await reindexControlRecords(dynamo.client, dynamo.table, { write: true });
     expect(report.conflicts.join('\n')).toMatch(/2027-02-01: esa canción no deriva la clave/);
     expect(report.blocked).toBe(true);
@@ -190,7 +187,7 @@ describe('auditoría de la propia tabla', () => {
     expect(text).toMatch(/name#x+….*no lo produce ninguna canción/);
     expect(report.blocked).toBe(true);
     expect(dynamo.items.get('ARTIST|name#band')?.version).toBe(2);
-    expect(dynamo.items.has(`CLAIM|id#${first.spotifyTrackId}`)).toBe(false);
+    expect([...dynamo.items.keys()].some((key) => key.startsWith('CLAIM|'))).toBe(false);
   });
 
   it('un registro de artista vacío tras removeTrack no bloquea', async () => {
@@ -207,10 +204,10 @@ describe('auditoría de la propia tabla', () => {
   });
 
   it.each([
-    { name: 'durante las reservas', failAt: 4, seeded: false },
-    { name: 'en el primer artista, con registro parcial', failAt: 7, seeded: true },
-    { name: 'en el segundo artista, con registro parcial', failAt: 8, seeded: true },
-    { name: 'en el segundo artista, sin registros previos', failAt: 8, seeded: false },
+    { name: 'durante las reservas', failAt: 2, seeded: false },
+    { name: 'en el primer artista, con registro parcial', failAt: 4, seeded: true },
+    { name: 'en el segundo artista, con registro parcial', failAt: 5, seeded: true },
+    { name: 'en el segundo artista, sin registros previos', failAt: 5, seeded: false },
   ])('un corte $name se reanuda sin duplicados ni conflictos', async ({ failAt, seeded }) => {
     const tracks = [
       preparedTrack('2027-01-01', 1, { artist: 'Band' }),
@@ -242,14 +239,55 @@ describe('auditoría de la propia tabla', () => {
 
     const rerun = await reindexControlRecords(dynamo.client, dynamo.table, { write: true });
     expect(rerun).toMatchObject({ conflicts: [], blocked: false });
-    // 6 reservas y 2 artistas por escribir; el corte dejó hechos failAt - 1.
-    expect(rerun.written).toBe(8 - (failAt - 1));
-    expect(written(dynamo)).toHaveLength(8);
+    // 3 reservas y 2 artistas por escribir; el corte dejó hechos failAt - 1.
+    expect(rerun.written).toBe(5 - (failAt - 1));
+    expect(written(dynamo)).toHaveLength(5);
     expect(dynamo.items.get('ARTIST|name#band')?.dates).toEqual(['2027-01-01', '2027-03-05']);
     expect(dynamo.items.get('ARTIST|name#band')?.version).toBe(seeded ? 2 : 1);
     expect(dynamo.items.get('ARTIST|name#other')?.dates).toEqual(['2027-05-01']);
 
     const third = await reindexControlRecords(dynamo.client, dynamo.table, { write: true });
     expect(third).toMatchObject({ written: 0, conflicts: [], blocked: false });
+  });
+});
+
+describe('claves legadas con IDs de Spotify', () => {
+  it('se cuentan sin listarse, no bloquean y ningún informe ni plan las copia', async () => {
+    const first = preparedTrack('2027-01-01', 1, { artist: 'Band', title: 'Song A' });
+    const dynamo = legacy([first]);
+    await reindexControlRecords(dynamo.client, dynamo.table, { write: true });
+    const trackKey = `id#${fakeSpotifyId(1)}`;
+    const artistKey = `id#${fakeSpotifyId(2)}`;
+    dynamo.items.set(`CLAIM|${trackKey}`, { pk: 'CLAIM', date: trackKey, trackDate: '2027-01-01' });
+    dynamo.items.set(`ARTIST|${artistKey}`, {
+      pk: 'ARTIST',
+      date: artistKey,
+      dates: ['2027-01-01'],
+      version: 1,
+    });
+    const report = await reindexControlRecords(dynamo.client, dynamo.table, { write: true });
+    expect(report).toMatchObject({ conflicts: [], blocked: false, legacySpotifyKeys: 2 });
+    const audit = await auditControlRecords(dynamo.client, dynamo.table);
+    expectNoSpotify([report, audit, planControlRepair(audit)], fakeSpotifyId(1), fakeSpotifyId(2));
+    // La purga es aparte: la auditoría no las borra.
+    expect(dynamo.items.has(`CLAIM|${trackKey}`)).toBe(true);
+  });
+
+  it('una baja compara título y artista, nunca un ID de Spotify', async () => {
+    const dynamo = fakeDynamo();
+    const track = preparedTrack('2027-01-01', 1);
+    await dynamo.repository.create(track);
+    await expect(
+      removeTrack(dynamo.client, dynamo.table, '2027-01-01', {
+        now: BEFORE_LAUNCH,
+        expected: { title: 'Otra', artist: track.artist },
+      }),
+    ).rejects.toThrow(/changed/);
+    expect(
+      await removeTrack(dynamo.client, dynamo.table, '2027-01-01', {
+        now: BEFORE_LAUNCH,
+        expected: { title: track.title, artist: track.artist },
+      }),
+    ).toBe('removed');
   });
 });

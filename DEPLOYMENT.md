@@ -10,16 +10,19 @@ Merging into `main` starts the usual deployment. Set the repository variable `DA
 - Each role uses its group’s boundary: `tracks365-runtime-ceiling` (application), `tracks365-distribution-ceiling` (social distribution), `tracks365-delivery-ceiling` (pipeline and secrets), and `tracks365-deploy-ceiling` (API CloudFormation). An administrator manages each boundary, which is the union of its group’s permissions.
 - GitHub OIDC authentication with an immutable subject (owner and repository id). No long-lived keys.
 
-| Role                                                                                                                                             | Assumed by                                       | Purpose                                                   |
-| ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------ | --------------------------------------------------------- |
-| `tracks365-foundation`                                                                                                                           | `foundation` workflow (environment `foundation`) | Manages the foundation change set                         |
-| `tracks365-foundation-cloudformation`                                                                                                            | CloudFormation                                   | Creates the roles (only with the boundary) and the bucket |
-| `tracks365-prepare`                                                                                                                              | `plan` job (environment `plan`)                  | Uploads assets and creates the change set                 |
-| `tracks365-execute`                                                                                                                              | `deploy` job (environment `production`)          | Executes the reviewed change set                          |
-| `tracks365-cloudformation`                                                                                                                       | CloudFormation                                   | Creates the API resources                                 |
-| `tracks365-secrets`                                                                                                                              | `sync-secrets` workflow (environment `secrets`)  | Writes Spotify and X parameters                           |
-| `tracks365-http`, `tracks365-generate`, `tracks365-playlist`, `tracks365-xpost`, `tracks365-admin`, `tracks365-editorial`, `tracks365-scheduler` | Lambda / Scheduler                               | Runtime, minimum permissions                              |
-| `tracks365-social`                                                                                                                               | Lambda                                           | Distribution to Instagram, Threads, and Facebook          |
+| Role                                                                                                                       | Assumed by                                               | Purpose                                                                           |
+| -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `tracks365-foundation`                                                                                                     | `foundation` workflow (environment `foundation`)         | Manages the foundation change set                                                 |
+| `tracks365-foundation-cloudformation`                                                                                      | CloudFormation                                           | Creates the roles (only with the boundary) and the bucket                         |
+| `tracks365-prepare`                                                                                                        | `plan` job (environment `plan`)                          | Uploads assets and creates the change set                                         |
+| `tracks365-execute`                                                                                                        | `deploy` job (environment `production`)                  | Executes the reviewed change set                                                  |
+| `tracks365-cloudformation`                                                                                                 | CloudFormation                                           | Creates the API resources                                                         |
+| `tracks365-secrets`                                                                                                        | `sync-secrets` workflow (environment `secrets`)          | Writes Spotify and X parameters                                                   |
+| `tracks365-http`, `tracks365-playlist`, `tracks365-xpost`, `tracks365-admin`, `tracks365-editorial`, `tracks365-scheduler` | Lambda / Scheduler                                       | Runtime, minimum permissions                                                      |
+| `tracks365-generate`                                                                                                       | -                                                        | Retired legacy generator: no function uses it; kept until its removal (see below) |
+| `tracks365-social`                                                                                                         | Lambda                                                   | Distribution to Instagram, Threads, and Facebook                                  |
+| `tracks365-editorial-loader`                                                                                               | `editorial-load` workflow (environment `editorial-load`) | Editorial load, tick and alerts                                                   |
+| `tracks365-spotify-purge`                                                                                                  | `editorial-load` workflow (environment `editorial-load`) | Spotify data cleanup; temporary (see "Spotify data cleanup")                      |
 
 ## Prerequisites (once, with administrator permissions)
 
@@ -86,9 +89,10 @@ The API stack imports its roles, so a release whose code needs a new role or new
 
 ```bash
 npm ci && npm run synth:foundation
+jq -c . cdk.foundation.out/Tracks365Foundation.template.json > foundation-template.json  # 51200-byte limit
 P="--profile PERFIL_ADMIN --region us-east-1"; S=tracks365-foundation; C=admin-$(date +%Y%m%d%H%M%S)
 aws $P cloudformation create-change-set --stack-name $S --change-set-name $C --change-set-type UPDATE \
-  --template-body file://cdk.foundation.out/Tracks365Foundation.template.json \
+  --template-body file://foundation-template.json \
   --role-arn arn:aws:iam::650387442642:role/tracks365-foundation-cloudformation --capabilities CAPABILITY_NAMED_IAM
 aws $P cloudformation wait change-set-create-complete --stack-name $S --change-set-name $C
 aws $P cloudformation describe-change-set --stack-name $S --change-set-name $C \
@@ -99,6 +103,8 @@ aws $P cloudformation wait stack-update-complete --stack-name $S
 ```
 
 Once the release is on `main`, the **foundation** workflow would find nothing to change; it is only needed for the next role change made through `main`.
+
+The public API playback routes (`/spotify`) require the `tracks365-http` role to have `ssm:GetParameters` on the Spotify app credentials and `dynamodb:GetItem` on `WORK`, `CATART` and `LINK`, and the `runtime` boundary to allow them. If the deployed foundation lacks them, publish the regenerated `runtime` boundary and apply the foundation with this procedure **before** deploying the API. Without those permissions, those routes fail and the rest of the API is unaffected.
 
 When a later release changes the boundaries or the foundation CloudFormation policy and the API deploy is paused, merge the release first, then run **foundation** from `main` in this order: `update-iam` (a new version of each boundary whose document changed, plus the steady-state policy; it stops if a boundary has no free version slot), `plan`, review the change set and `apply`. Resume the API deployment only after that.
 
@@ -129,6 +135,15 @@ The OIDC subject includes the repository name (`repo:<owner>@<owner id>/<name>@<
 3. Update the stack-managed roles (`prepare`, `execute`, `secrets`) with the manual change set above.
 4. Verify without deploying: `aws --profile PERFIL_LECTURA iam get-role --role-name <role> --query Role.AssumeRolePolicyDocument` must show the current subject for each of `tracks365-foundation`, `tracks365-prepare`, `tracks365-execute` and `tracks365-secrets`. Once the code is on `main`, running the `foundation` workflow assumes its role and finds nothing to change.
 
+### Retiring the legacy generator
+
+The API stack no longer declares the legacy generator: the `tracks365-api-generate` Lambda, its log group, the `tracks365-api-generate-errors` alarm and the `tracks365-daily-track` Scheduler. No code reads the OpenAI parameters any more. The foundation still keeps the `tracks365-generate` role and the permissions that delete those resources, because the foundation only accepts `Add` and `Modify`. Nothing here runs as part of a code change. Order:
+
+1. Before the release, confirm read-only that `CONFIG/editorial-model` exists in the table and that `tracks365-daily-track` is `DISABLED`.
+2. Deploy the API release as usual. CloudFormation deletes the four resources with the current `tracks365-cloudformation` permissions (function, log group and alarm prefixes, and `scheduler:DeleteSchedule` on `tracks365-daily-track`). The generator's logs are deleted with their log group. The retirement itself needs no foundation or boundary update (the same release does, for the playback permissions of the `tracks365-http` role and for the `tracks365-spotify-purge` cleanup role; see below). Afterwards, check that only the four expected Schedulers remain and that `tracks365-api-generate` no longer exists.
+3. In a later foundation change, once that release's rollback window has passed (an older API version needs the role), remove `generate` from `infra/delivery.ts` (`BOUNDARY_ROLES`, `rolePolicies`, `roleTrust`, `LEGACY_BOUNDARY_ROLES`, `iam:PassRole` and the `scheduler` role's `lambda:InvokeFunction`), `RETIRED_DAILY_SCHEDULE_NAME` from the `tracks365-cloudformation` policy and the OpenAI entries from `SSM_PARAMETERS`, then run `npm run admin:policies`. The change set removes `generateRole` (`AWS::IAM::Role`). The `foundation` workflow rejects removals, so an administrator applies it with the manual procedure in "Role changes before a release", checking that this is the only `Remove`. Apply it while the foundation CloudFormation role still has the current `project` policy (it needs `iam:DeleteRole` on that role). Then publish the regenerated `project` policy and the reduced `runtime` and `deploy` boundaries.
+4. Deleting `/tracks365/openai/api-key`, `/tracks365/openai/model` and `/tracks365/selection/criteria-weights` from Parameter Store is optional and is decided by Mati.
+
 ## Application configuration
 
 Deployment configuration is versioned in [`deploy/production.json`](deploy/production.json):
@@ -136,7 +151,6 @@ Deployment configuration is versioned in [`deploy/production.json`](deploy/produ
 ```json
 {
   "corsAllowedOrigins": ["https://daywave.matiasgaleano.dev"],
-  "scheduleEnabled": false,
   "playlistScheduleEnabled": false,
   "xPostScheduleEnabled": false,
   "editorialScheduleEnabled": false,
@@ -145,39 +159,35 @@ Deployment configuration is versioned in [`deploy/production.json`](deploy/produ
 }
 ```
 
-- `scheduleEnabled`: daily catalog replenishment (00:00 UTC).
 - `playlistScheduleEnabled`: yearly playlist sync (12:30 UTC).
 - `xPostScheduleEnabled`: daily X publication (12:00 UTC).
 - `editorialScheduleEnabled`: hourly editorial tick (`cron(0 * * * ? *)`).
 - `socialScheduleEnabled`: distribution to Instagram, Threads, and Facebook every 15 minutes (`cron(0/15 * * * ? *)`).
 - `socialChannels`: channels the social Lambda may use (`instagram`, `threads`, `facebook`). Empty means none. X cannot be enabled here.
 
-All five schedules are **disabled** in the file and no social channel is enabled. Changing their state, or the CORS list, is a reviewed change to that file that reaches production with the next release; a code deployment never changes them by itself. The workflow passes the values to CDK as context and ignores inherited `PUBLISH_TIME_UTC`, `SCHEDULE_ENABLED`, `PLAYLIST_SCHEDULE_ENABLED`, `PLAYLIST_SYNC_TIME_UTC`, `X_POST_SCHEDULE_ENABLED`, `EDITORIAL_SCHEDULE_ENABLED`, `SOCIAL_SCHEDULE_ENABLED`, and `SOCIAL_CHANNELS`. The `plan` job synthesizes once and fails, before creating the change set, if the synthesized state differs from the file; the change set is then prepared from that same verified assembly. The run summary lists each schedule with its state and UTC time. Enable each one only after its credentials exist and a manual run has been verified. The playlist time must be 12:00 UTC or later.
+All four schedules are **disabled** in the file and no social channel is enabled. Changing their state, or the CORS list, is a reviewed change to that file that reaches production with the next release; a code deployment never changes them by itself. The workflow passes the values to CDK as context and ignores inherited `PLAYLIST_SCHEDULE_ENABLED`, `PLAYLIST_SYNC_TIME_UTC`, `X_POST_SCHEDULE_ENABLED`, `EDITORIAL_SCHEDULE_ENABLED`, `SOCIAL_SCHEDULE_ENABLED`, and `SOCIAL_CHANNELS`. The `plan` job synthesizes once and fails, before creating the change set, if the synthesized state differs from the file; the change set is then prepared from that same verified assembly. The run summary lists each schedule with its state and UTC time. Enable each one only after its credentials exist and a manual run has been verified. The playlist time must be 12:00 UTC or later.
 
 ### Credentials (Parameter Store)
 
 Parameter Store is the operational source the backend reads: `SecureString` parameters under `/tracks365`, encrypted with the default `aws/ssm` key (no extra KMS permissions are needed). They are never committed and never reach the frontend. Each Lambda role can read only what it needs:
 
-| Parameter                                      | Content                                              | Read by            | Written by               |
-| ---------------------------------------------- | ---------------------------------------------------- | ------------------ | ------------------------ |
-| `/tracks365/spotify/client-id`                 | Spotify app client id                                | generate, playlist | `sync-secrets`           |
-| `/tracks365/spotify/client-secret`             | Spotify app client secret                            | generate, playlist | `sync-secrets`           |
-| `/tracks365/spotify/refresh-token`             | Owner refresh token                                  | playlist           | `sync-secrets`, playlist |
-| `/tracks365/spotify/refresh-token-seed-sha256` | SHA-256 of the last refresh token seeded from GitHub | -                  | `sync-secrets`           |
-| `/tracks365/openai/api-key`                    | OpenAI API key                                       | generate           | administrator (manual)   |
-| `/tracks365/openai/model`                      | OpenAI model name to use (required)                  | generate           | administrator (manual)   |
-| `/tracks365/selection/criteria-weights`        | Optional JSON with the six criteria weights          | generate           | administrator (manual)   |
-| `/tracks365/x/consumer-key`                    | X Consumer Key                                       | xpost              | `sync-secrets`           |
-| `/tracks365/x/consumer-secret`                 | X Consumer Secret                                    | xpost              | `sync-secrets`           |
-| `/tracks365/x/access-token`                    | @daywave365 Access Token                             | xpost              | `sync-secrets`           |
-| `/tracks365/x/access-token-secret`             | @daywave365 Access Token Secret                      | xpost              | `sync-secrets`           |
-| `/tracks365/meta/app-secret`                   | Meta app secret                                      | social             | `sync-secrets`           |
-| `/tracks365/meta/page-id`                      | Facebook Page id                                     | social             | `sync-secrets`           |
-| `/tracks365/meta/page-access-token`            | Page token (Facebook and Instagram)                  | social             | `sync-secrets`           |
-| `/tracks365/meta/instagram-user-id`            | Instagram professional account id                    | social             | `sync-secrets`           |
-| `/tracks365/threads/user-id`                   | Threads user id                                      | social             | `sync-secrets`           |
-| `/tracks365/threads/access-token`              | Threads long-lived token                             | social             | `sync-secrets`, social   |
-| `/tracks365/threads/access-token-seed-sha256`  | SHA-256 of the last seeded Threads token             | -                  | `sync-secrets`           |
+| Parameter                                      | Content                                              | Read by                   | Written by               |
+| ---------------------------------------------- | ---------------------------------------------------- | ------------------------- | ------------------------ |
+| `/tracks365/spotify/client-id`                 | Spotify app client id                                | playlist, http, editorial | `sync-secrets`           |
+| `/tracks365/spotify/client-secret`             | Spotify app client secret                            | playlist, http, editorial | `sync-secrets`           |
+| `/tracks365/spotify/refresh-token`             | Owner refresh token                                  | playlist                  | `sync-secrets`, playlist |
+| `/tracks365/spotify/refresh-token-seed-sha256` | SHA-256 of the last refresh token seeded from GitHub | -                         | `sync-secrets`           |
+| `/tracks365/x/consumer-key`                    | X Consumer Key                                       | xpost                     | `sync-secrets`           |
+| `/tracks365/x/consumer-secret`                 | X Consumer Secret                                    | xpost                     | `sync-secrets`           |
+| `/tracks365/x/access-token`                    | @daywave365 Access Token                             | xpost                     | `sync-secrets`           |
+| `/tracks365/x/access-token-secret`             | @daywave365 Access Token Secret                      | xpost                     | `sync-secrets`           |
+| `/tracks365/meta/app-secret`                   | Meta app secret                                      | social                    | `sync-secrets`           |
+| `/tracks365/meta/page-id`                      | Facebook Page id                                     | social                    | `sync-secrets`           |
+| `/tracks365/meta/page-access-token`            | Page token (Facebook and Instagram)                  | social                    | `sync-secrets`           |
+| `/tracks365/meta/instagram-user-id`            | Instagram professional account id                    | social                    | `sync-secrets`           |
+| `/tracks365/threads/user-id`                   | Threads user id                                      | social                    | `sync-secrets`           |
+| `/tracks365/threads/access-token`              | Threads long-lived token                             | social                    | `sync-secrets`, social   |
+| `/tracks365/threads/access-token-seed-sha256`  | SHA-256 of the last seeded Threads token             | -                         | `sync-secrets`           |
 
 #### Spotify credentials: GitHub Secrets → Parameter Store
 
@@ -201,15 +211,7 @@ The script asks for the values without echo and sends them to `gh secret set` th
 gh workflow run sync-secrets.yml --repo matigaleanodev/daywave-api --ref main
 ```
 
-The OpenAI parameters are still created by hand. The key is read without echo so it stays out of the history:
-
-```bash
-bash -c 'read -rs -p "OpenAI API key: " key; echo; [[ -n $key ]] || exit 1
-  aws --profile PERFIL_ADMIN --region us-east-1 ssm put-parameter --type SecureString --overwrite \
-    --name /tracks365/openai/api-key --value file:///dev/stdin <<< "$key"'
-aws --profile PERFIL_ADMIN --region us-east-1 ssm put-parameter --type SecureString --overwrite \
-  --name /tracks365/openai/model --value "<model>"
-```
+No code reads the OpenAI parameters any more (see "Retiring the legacy generator").
 
 #### X credentials
 
@@ -249,12 +251,69 @@ Grant this permission to the operator role, scoped to the HTTP methods and route
 
 Example read: `AWS_PROFILE=OPERATOR_PROFILE ADMIN_API_URL=<AdminApiUrl> node scripts/editorial.ts alerts --json`.
 
+In production, the table's resource policy denies those writes to SSO profiles: `tick status`, `tick enable`, `tick disable` and `alerts resolve` run through the `editorial-load` actions in the next section.
+
+### Operating from GitHub Actions (`editorial-load`)
+
+The manual **editorial-load** workflow only runs from `main`, in the `editorial-load` environment (required reviewers: every run is approved there). The repository is public, so the run summary shows only states and counts; the full report stays in the private bucket (for these actions, `editorial-load/<run>/informes/<action>-<run_id>.json` and `.stderr.txt`) and is read with a profile authorized on the bucket. `run` is an operator-chosen identifier (`^[a-z0-9][a-z0-9-]{2,40}$`) that groups the reports. Examples with `gh` (they can also be dispatched from the Actions tab):
+
+```bash
+W="gh workflow run editorial-load.yml --repo matigaleanodev/daywave-api --ref main"
+```
+
+**Tick and alerts** (role `tracks365-editorial-loader`, which already reads and writes `CONFIG`, `JOB` and `ALERT`; the foundation does not change). They download no inputs and take no backup. Writes require `reason`.
+
+| Action          | Command                                                                           | Runs                                                          | Summary                                                 |
+| --------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------- |
+| `tick-status`   | `$W -f action=tick-status -f run=<run>`                                           | `editorial.ts tick status --json`                             | model active, enabled, lock and last tick               |
+| `tick-enable`   | `$W -f action=tick-enable -f run=<run> -f reason="<reason>"`                      | `editorial.ts tick enable --reason=… --write --json`          | changed, written and final state                        |
+| `tick-disable`  | `$W -f action=tick-disable -f run=<run> -f reason="<reason>"`                     | `editorial.ts tick disable --reason=… --write --json`         | changed, written and final state                        |
+| `alert-resolve` | `$W -f action=alert-resolve -f run=<run> -f alert_key=<key> -f reason="<reason>"` | `editorial.ts alerts resolve <key> --reason=… --write --json` | change, level and status (never the key or the summary) |
+
+`tick-enable` fails without `CONFIG/editorial-model` (verified initial load) and only has an effect if the `tracks365-editorial-tick` Scheduler is also enabled; `tick-disable` is the pause without a release. `alert_key` must have the shape of an alert key (`^[a-z][a-z-]*(#[A-Za-z0-9_.:-]{1,80}){0,3}$`); open keys are listed with `AWS_PROFILE=OPERATOR_PROFILE ADMIN_API_URL=<AdminApiUrl> node scripts/editorial.ts alerts`. A resolved alert reopens if the tick detects the problem again.
+
+**Load inputs without Spotify data.** In `dry-run` and `load`, after checking the manifest and before running, the workflow runs `node scripts/spotify-purge.ts --check-file=…` on the six input JSON files and fails if any carries Spotify IDs, URIs, URLs or cover art (it reports paths only). `catalog/spotify-links.json` is still required in the manifest, in the own format (verdict, method, reasons and date per recording). `rollback` does not check it, because it undoes a load with its original inputs.
+
+#### Spotify data cleanup
+
+Actions `spotify-purge-dry-run`, `spotify-purge-backup`, `spotify-purge-write` and `spotify-purge-verify` use the temporary role `tracks365-spotify-purge`, assumed through OIDC only from the `editorial-load` environment. Exact permissions: `dynamodb:Scan` on the table; `GetItem` on the partitions it fixes; `UpdateItem` on `TRACK`, `EXTRA`, `PLAYLIST` and `PLAYLIST#*`; `PutItem` on `LINK`, `REQ` and `EVENT#*`; `DeleteItem` on `CLAIM` and `ARTIST` (legacy `id#…` reservations); `CreateBackup` and `DescribeBackup`; `s3:GetObject` on `editorial-load/*/identificaciones.json` and `s3:PutObject` on `editorial-load/*/informes/spotify-purge-*`. No Parameter Store and no other services. Boundary `tracks365-distribution-ceiling`. It is in `TABLE_WRITER_ROLES`.
+
+Prior order (once, before the first write):
+
+1. Merge this code into `main` with the API deployment paused (`DAYWAVE_PAUSE_API_DEPLOY=true`) and run **foundation** in this order: `update-iam` (new version of `tracks365-distribution-ceiling` and the `project` policy of the foundation CloudFormation role, which now includes the new role), `plan` and `apply`. This role adds only `Add spotifypurgeRole (AWS::IAM::Role)` to the change set; together with the rest of this release it also carries the `Modify` of the roles whose permissions change (such as `tracks365-http`), and never a `Remove` or a replacement. If it has to be applied before merging, an administrator does it from the release branch with "Role changes before a release", after publishing that boundary and that policy.
+2. Deploy the API: the table's resource policy adds the role to the writers. It is the same release that stops storing Spotify data, so the cleanup always runs after it.
+3. Optional: upload the approved identifications to `s3://tracks365-assets-650387442642-us-east-1/editorial-load/<run>/identificaciones.json` with an authorized profile (`src/privacy/identifications.ts` validates the format).
+
+Procedure (each step is approved in the `editorial-load` environment):
+
+```bash
+$W -f action=spotify-purge-dry-run -f run=<run> [-f identifications=true]
+# Review the summary and the report in S3. With identifications, note the hash shown in the summary.
+$W -f action=spotify-purge-backup -f run=<run>
+# Confirm that the backup is available and save the ARN from the summary.
+# Confirm the exact scope and obtain explicit authorization before writing.
+$W -f action=spotify-purge-write -f run=<run> -f backup_arn=<arn> -f confirm=tracks365-tracks [-f identifications=true -f inputs_sha256=<hash>]
+$W -f action=spotify-purge-verify -f run=<run> [-f identifications=true]
+```
+
+- The backup action creates the on-demand backup `spotify-purge-<run>-<run_id>` and waits until it is available. The write checks that the backup belongs to the same table and `run`, that it is still available, and that `confirm=tracks365-tracks` was supplied. With identifications, it also checks the hash of the file reviewed in the dry run.
+- The summary shows only the exit code and counts (scanned, with data, written, manual review, conflicts, items per partition and identification statuses). Item keys and recordings stay in the S3 report.
+- Exit codes: `write` exits 2 if items were left for manual review or in conflict (repeat the write and review the report); `verify` exits 1 if any Spotify data remains or any identification from the file did not end up as approved.
+
+Administrator steps after a `verify` returning 0 (no workflow performs them; deletion is irreversible):
+
+1. Old inputs in S3: the 11b load inputs (`editorial-load/<run>/catalog/spotify-links.json` and any other input that `--check-file` flags) hold IDs. The bucket is versioned, so deleting the object leaves a delete marker and previous versions expire after 30 days. To delete them now, list with `aws --profile ADMIN_PROFILE s3api list-object-versions --bucket tracks365-assets-650387442642-us-east-1 --prefix editorial-load/<run>/catalog/spotify-links.json` and delete each version with `s3api delete-object --version-id`.
+2. On-demand backups holding pre-cleanup data: `aws --profile ADMIN_PROFILE dynamodb list-backups --table-name tracks365-tracks --backup-type USER` lists the `editorial-load-*` and `spotify-purge-*` backups. Delete them with `dynamodb delete-backup --backup-arn …` once they are no longer needed for rollback.
+3. Point-in-time recovery keeps 35 days of the pre-cleanup table and expires on its own. Do not disable it: the resource policy only lets the stack's CloudFormation role change it.
+
+**Retiring the `tracks365-spotify-purge` role.** It is temporary: retire it after the launch, once `verify` returns 0 and the cleanup no longer needs to be repeated. In a later change, remove the role from `BOUNDARY_ROLES`, `rolePolicies`, `roleTrust` and `TABLE_WRITER_ROLES` (and `SPOTIFY_PURGE_PARTITIONS`), the `spotify-purge` job and its workflow actions, and its entry in `scripts/simulate-table-isolation.ts`; run `npm run admin:policies`. Order: first the API release (the table no longer accepts it as a writer); then the foundation change, which has a `Remove` of `spotifypurgeRole` and is therefore applied by an administrator with the "Role changes before a release" procedure, checking that it is the only `Remove`, while the foundation CloudFormation role still has the current `project` policy; finally, publish the regenerated `distribution` boundary and `project` policy. It can go together with retiring the `generate` role.
+
 ### Table write isolation probe
 
 The table has a resource policy that denies item writes to every principal outside `TABLE_WRITER_ROLES`. `probe` checks that with the real identity, without writing: each call carries a condition no item can satisfy, on the reserved sort key `__probe__`. DynamoDB answers `ConditionalCheckFailed` (authorized, nothing written) or `AccessDenied` (denied, with the kind: resource policy, identity policy, boundary); anything else is `inconclusive` and proves nothing about authorization. A success would be a real write and is reported as `unexpected-success` (it fails the run). `BatchWriteItem`, PartiQL `INSERT` and `DELETE` and PartiQL transactions accept no impossible condition, so they are not probed (the output lists them): only IAM simulation and the policy text cover them.
 
 - `node scripts/editorial.ts probe table` with `AWS_PROFILE` (SSO profiles, expected to be denied) or from GitHub Actions: the `probe` action of `editorial-load` (role `tracks365-editorial-loader`, matrix saved to S3, counts in the summary) and the `probe-social` stage of `foundation` (role `tracks365-social-operator`).
-- The Lambdas with write roles (admin, editorial, playlist, xpost, social; `generate` is read-only and must come back denied) answer `aws lambda invoke --invocation-type RequestResponse --payload '{"daywaveProbe":"table-write-isolation"}'` with the matrix of their own execution role, without running their job (check the response has `version: 1`; a mistyped event is rejected, never run as the real job). Only principals that can already invoke the function can send it.
+- The Lambdas with write roles (admin, editorial, playlist, xpost, social) answer `aws lambda invoke --invocation-type RequestResponse --payload '{"daywaveProbe":"table-write-isolation"}'` with the matrix of their own execution role, without running their job (check the response has `version: 1`; a mistyped event is rejected, never run as the real job). Only principals that can already invoke the function can send it.
 - Execution order: the calls run one at a time. The seven operations of a partition share the same reserved key, and in parallel they collide (`TransactionConflict`), which leaves the verdict unclassified. Only a transient conflict (`TransactionConflict`) is retried, up to 3 times with 200, 800 and 2000 ms backoff; the evidence of every attempt is kept in `attempts`. A persistent conflict stays `inconclusive`; denials, other errors and successes are never retried.
 - Exit codes of the workflow step (`scripts/probe-run.sh`): the probe's own code when it is not 0; `74` if the report could not be saved to S3; `65` if the report is missing or incomplete. The matrix and the stderr are always saved (`<prefix>.json` and `<prefix>.stderr.txt` in S3, private) even when the probe fails; the public log only carries counts, sizes, codes and the authorized/inconclusive operation-partition pairs. `probe-social` has no S3 destination (its role cannot write to the assets bucket and no permission was widened), so it prints the matrix (only operations, partitions and verdicts) and a redacted stderr (first 30 lines; any non-report output is redacted too).
 - `AWS_PROFILE=P ADMIN_API_URL=<AdminApiUrl> node scripts/editorial.ts probe api`: one signed read (expects 200) and one unsigned request (expects 401 or 403) to the protected admin API.
@@ -265,9 +324,9 @@ The table has a resource policy that denies item writes to every principal outsi
 
 Private CLIs with an authorized `AWS_PROFILE`; only the editorial use cases are also exposed, through the protected admin API.
 
-- `node scripts/catalog.ts list [--json]`: the whole catalog in date order with status (`published`, `prepared`, `incomplete`), title, artist, Spotify ID, note and dates without a track. Read-only.
+- `node scripts/catalog.ts list [--json]`: the whole catalog in date order with status (`published`, `prepared`, `incomplete`), title, artist, note and dates without a track. Read-only.
 - `node scripts/maintenance.ts replace --date=YYYY-MM-DD --file=track.json [--write]`: replaces a track whose date has not started in any time zone (UTC+14), with the same validation and repetition rules as `load-track`. If the new track cannot be saved, it puts the previous one back and reports what the date holds. `remove` refuses the same dates. A published track only accepts `edit-description`; an incomplete track on a started date stays unpublished until fixed by an administrator.
-- `node scripts/spotify-check.ts <search|track|verify-catalog> [--market=XX]`: read-only Spotify lookups with the app credentials; `verify-catalog` checks that upcoming Spotify IDs still exist and match.
+- `node scripts/spotify-check.ts <search|track> [--market=XX]`: read-only Spotify lookups with the app credentials, for local human use only (they print Spotify data to the terminal; never paste it into AI tools). `node scripts/spotify-check.ts verify-playback [--from=YYYY-MM-DD] [--days=N]` resolves the scheduled editions and the seven bank backups on demand (AR market) and prints only Daywave's own verdicts, with no IDs; exit code 2 if any is not `available`.
 - `node scripts/playlist.ts info`: authorized account and registered annual playlists with their owner.
 - `node scripts/playlist.ts rehearse [--write] [--playlist-id=ID] [--sample=file.json] [--now=ISO]`: runs the real sync against a test playlist owned by the authorized account, with sample tracks in memory. By default it uses the account's public `Daywave - Test` playlist (created with `--write` if missing; annual names are refused), a built-in sample of three well-known songs resolved on Spotify with dates 2027-01-01 to 2027-01-03, and the clock `2027-01-03T12:30:00Z`, so only the first two dates are added. It refuses registered annual playlists, playlists of other owners and samples that contain catalog tracks not yet eligible for a public playlist; with `--write` it runs twice and fails if the second pass adds anything.
 
@@ -297,13 +356,6 @@ Data is never part of a rollback: the table has `DeletionPolicy: Retain` and poi
 - **Foundation migration fails.** The transition policy lets CloudFormation restore the existing roles’ boundary. Keep it until `UPDATE_ROLLBACK_COMPLETE`, verify the attached ARNs, and restore the saved administrative policy if canceling the migration. If the stack reaches `UPDATE_ROLLBACK_FAILED`, an administrator should check that the old boundary and transition policy are available before continuing the rollback.
 - **Stuck rollback.** If a `tracks365-api` rollback ends in `UPDATE_ROLLBACK_FAILED`, an administrator unblocks it with `cloudformation continue-update-rollback --stack-name tracks365-api` (and `--resources-to-skip` only for resources checked by hand); `tracks365-execute` lacks that permission.
 
-## Catalog health signals
+## Alarms
 
-Each execution of the replenishment Lambda logs a `catalog-replenish` JSON event (dates and counts only, never titles or artists) and returns the same fields. `status` is one of `catalog-complete`, `progressed`, `stalled-no-time` (too little time left in the invocation: nothing is started and the execution ends without error), `stalled-budget-exhausted` (time ran out before completing any date; the execution fails) and `failed` (a date failed; the execution fails). Also reported: `incompleteCount`, `missingCount`, `preparedAhead` (consecutive complete dates from the start of the window, which is yesterday in UTC) and `runwayLow` (`preparedAhead` below 7).
-
-The stack has one alarm per job Lambda (`tracks365-api-{generate,playlist,xpost,editorial}-errors`, any error in five minutes) that notifies the alerts topic. These conditions should also page the owner:
-
-- the Lambda ends with an error (`failed` or `stalled-budget-exhausted`), or `stalled-*` repeats in consecutive executions;
-- `runwayLow` is `true`;
-- `incompleteCount` is greater than 0 (incomplete dates are never repaired automatically);
-- no execution logged `progressed` or `catalog-complete` for a period longer than the schedule interval, or the window shows no progress close to the current date.
+The stack has one alarm per scheduled job Lambda (`tracks365-api-{playlist,xpost,editorial,social}-errors`, any error in five minutes) that notifies the alerts topic.

@@ -8,8 +8,6 @@ describe('resolveStackConfig', () => {
   it('usa defaults seguros sin configuración', () => {
     expect(resolveStackConfig(noContext, {})).toEqual({
       corsAllowedOrigins: [],
-      publishTime: { hour: 0, minute: 0 },
-      scheduleEnabled: false,
       playlistSyncTime: { hour: 12, minute: 30 },
       playlistScheduleEnabled: false,
       xPostScheduleEnabled: false,
@@ -22,8 +20,6 @@ describe('resolveStackConfig', () => {
   it('lee variables de entorno', () => {
     const config = resolveStackConfig(noContext, {
       CORS_ALLOWED_ORIGINS: 'http://localhost:4200, https://365tracks.example',
-      PUBLISH_TIME_UTC: '06:30',
-      SCHEDULE_ENABLED: 'true',
       PLAYLIST_SYNC_TIME_UTC: '13:15',
       PLAYLIST_SCHEDULE_ENABLED: 'true',
       X_POST_SCHEDULE_ENABLED: 'true',
@@ -33,8 +29,6 @@ describe('resolveStackConfig', () => {
     });
     expect(config).toEqual({
       corsAllowedOrigins: ['http://localhost:4200', 'https://365tracks.example'],
-      publishTime: { hour: 6, minute: 30 },
-      scheduleEnabled: true,
       playlistSyncTime: { hour: 13, minute: 15 },
       playlistScheduleEnabled: true,
       xPostScheduleEnabled: true,
@@ -45,39 +39,41 @@ describe('resolveStackConfig', () => {
   });
 
   it('el contexto tiene prioridad sobre el entorno', () => {
-    const context = (key: string) => (key === 'publishTimeUtc' ? '12:00' : undefined);
-    expect(resolveStackConfig(context, { PUBLISH_TIME_UTC: '06:30' }).publishTime).toEqual({
-      hour: 12,
-      minute: 0,
-    });
+    const context = (key: string) => (key === 'playlistSyncTimeUtc' ? '14:00' : undefined);
+    expect(
+      resolveStackConfig(context, { PLAYLIST_SYNC_TIME_UTC: '13:15' }).playlistSyncTime,
+    ).toEqual({ hour: 14, minute: 0 });
   });
 
   it('el contexto en false gana sobre un entorno heredado en true', () => {
     const context = (key: string) =>
-      ({ scheduleEnabled: 'false', playlistScheduleEnabled: 'false' })[key];
+      ({ xPostScheduleEnabled: 'false', playlistScheduleEnabled: 'false' })[key];
     const config = resolveStackConfig(context, {
-      SCHEDULE_ENABLED: 'true',
+      X_POST_SCHEDULE_ENABLED: 'true',
       PLAYLIST_SCHEDULE_ENABLED: 'true',
     });
-    expect(config.scheduleEnabled).toBe(false);
+    expect(config.xPostScheduleEnabled).toBe(false);
     expect(config.playlistScheduleEnabled).toBe(false);
   });
 
   it('cada flag se resuelve de forma independiente', () => {
     const only = (key: string) => (k: string) => {
       if (k === key) return 'true';
-      return k === 'scheduleEnabled' || k === 'playlistScheduleEnabled' ? 'false' : undefined;
+      return k === 'xPostScheduleEnabled' || k === 'playlistScheduleEnabled' ? 'false' : undefined;
     };
-    const daily = resolveStackConfig(only('scheduleEnabled'), {});
-    expect([daily.scheduleEnabled, daily.playlistScheduleEnabled]).toEqual([true, false]);
+    const xpost = resolveStackConfig(only('xPostScheduleEnabled'), {});
+    expect([xpost.xPostScheduleEnabled, xpost.playlistScheduleEnabled]).toEqual([true, false]);
     const playlist = resolveStackConfig(only('playlistScheduleEnabled'), {});
-    expect([playlist.scheduleEnabled, playlist.playlistScheduleEnabled]).toEqual([false, true]);
+    expect([playlist.xPostScheduleEnabled, playlist.playlistScheduleEnabled]).toEqual([
+      false,
+      true,
+    ]);
   });
 
   it.each(['TRUE', 'True', '1', 'yes', '', ' '])(
     'rechaza el valor booleano %j en el contexto',
     (value) => {
-      const context = (key: string) => (key === 'scheduleEnabled' ? value : undefined);
+      const context = (key: string) => (key === 'xPostScheduleEnabled' ? value : undefined);
       expect(() => resolveStackConfig(context, {})).toThrow(/boolean/);
       const playlist = (key: string) => (key === 'playlistScheduleEnabled' ? value : undefined);
       expect(() => resolveStackConfig(playlist, {})).toThrow(/boolean/);
@@ -85,13 +81,12 @@ describe('resolveStackConfig', () => {
   );
 
   it.each([
-    [{ PUBLISH_TIME_UTC: '24:00' }, /publish time/],
-    [{ SCHEDULE_ENABLED: 'TRUE' }, /boolean/],
+    [{ X_POST_SCHEDULE_ENABLED: 'TRUE' }, /boolean/],
     [{ PLAYLIST_SCHEDULE_ENABLED: '1' }, /boolean/],
     [{ PLAYLIST_SCHEDULE_ENABLED: '' }, /boolean/],
     [{ PLAYLIST_SYNC_TIME_UTC: '00:00' }, /12:00 UTC or later/],
-    [{ PUBLISH_TIME_UTC: '6:30' }, /publish time/],
-    [{ SCHEDULE_ENABLED: 'yes' }, /boolean/],
+    [{ PLAYLIST_SYNC_TIME_UTC: '24:00' }, /playlist sync time/],
+    [{ X_POST_SCHEDULE_ENABLED: 'yes' }, /boolean/],
     [{ PLAYLIST_SCHEDULE_ENABLED: 'yes' }, /boolean/],
     [{ PLAYLIST_SYNC_TIME_UTC: '11:59' }, /12:00 UTC or later/],
     [{ PLAYLIST_SYNC_TIME_UTC: '9:00' }, /playlist sync time/],
@@ -137,7 +132,6 @@ describe('orígenes CORS', () => {
       readFileSync(new URL('../../deploy/production.json', import.meta.url), 'utf8'),
     ) as {
       corsAllowedOrigins: string[];
-      scheduleEnabled: boolean;
       playlistScheduleEnabled: boolean;
       xPostScheduleEnabled: boolean;
       editorialScheduleEnabled: boolean;
@@ -153,12 +147,11 @@ describe('orígenes CORS', () => {
       expect(workflow).toContain("github.ref == 'refs/heads/main'");
     });
 
-    it('la configuración versionada es válida y deja apagadas las automatizaciones editoriales', () => {
+    it('la configuración versionada prepara el Scheduler editorial y deja apagadas las publicaciones', () => {
       const resolved = resolveStackConfig(
         (key) =>
           ({
             corsAllowedOrigins: config.corsAllowedOrigins.join(','),
-            scheduleEnabled: String(config.scheduleEnabled),
             playlistScheduleEnabled: String(config.playlistScheduleEnabled),
             xPostScheduleEnabled: String(config.xPostScheduleEnabled),
             editorialScheduleEnabled: String(config.editorialScheduleEnabled),
@@ -170,11 +163,12 @@ describe('orígenes CORS', () => {
       // Producción solo acepta el dominio público del frontend.
       expect(resolved.corsAllowedOrigins).toEqual(['https://daywave.matiasgaleano.dev']);
       // Activarlas es una decisión explícita (cambio revisado en este archivo), no un default.
-      expect(config.scheduleEnabled).toBe(false);
+      expect(config).not.toHaveProperty('scheduleEnabled');
       expect(config.playlistScheduleEnabled).toBe(false);
       expect(config.xPostScheduleEnabled).toBe(false);
-      expect(config.editorialScheduleEnabled).toBe(false);
-      expect(resolved.editorialScheduleEnabled).toBe(false);
+      // El Scheduler solo invoca la Lambda. El interruptor del tick controla el trabajo editorial.
+      expect(config.editorialScheduleEnabled).toBe(true);
+      expect(resolved.editorialScheduleEnabled).toBe(true);
       // Distribución en Meta (sesión 10): apagada hasta la autorización de Mati.
       expect(config.socialScheduleEnabled).toBe(false);
       expect(config.socialChannels).toEqual([]);
@@ -184,7 +178,8 @@ describe('orígenes CORS', () => {
 
     it('lee CORS y Schedulers del archivo y los pasa a CDK como contexto', () => {
       expect(workflow).toContain('config=deploy/production.json');
-      expect(workflow).toContain('-c "scheduleEnabled=$SCHEDULE_ENABLED_INPUT"');
+      expect(workflow).not.toContain('scheduleEnabled=');
+      expect(workflow).not.toContain('tracks365-daily-track');
       expect(workflow).toContain('-c "playlistScheduleEnabled=$PLAYLIST_SCHEDULE_ENABLED_INPUT"');
       expect(workflow).toContain('-c "xPostScheduleEnabled=$X_POST_SCHEDULE_ENABLED_INPUT"');
       expect(workflow).toContain('-c "editorialScheduleEnabled=$EDITORIAL_SCHEDULE_ENABLED_INPUT"');
@@ -194,17 +189,17 @@ describe('orígenes CORS', () => {
       expect(workflow).toContain('"tracks365-editorial-tick"');
       expect(workflow).toContain('"tracks365-social"');
       expect(workflow).toContain('no coincide con socialScheduleEnabled');
-      expect(workflow).toContain('== 5 ]]');
+      expect(workflow).toContain('== 4 ]]');
       expect(workflow).toContain(
         'npx cdk synth Tracks365ApiStack "${schedule_context[@]}" --quiet --no-lookups',
       );
       expect(workflow).toContain(
-        'unset PUBLISH_TIME_UTC SCHEDULE_ENABLED PLAYLIST_SCHEDULE_ENABLED PLAYLIST_SYNC_TIME_UTC X_POST_SCHEDULE_ENABLED EDITORIAL_SCHEDULE_ENABLED SOCIAL_SCHEDULE_ENABLED',
+        'unset PLAYLIST_SCHEDULE_ENABLED PLAYLIST_SYNC_TIME_UTC X_POST_SCHEDULE_ENABLED EDITORIAL_SCHEDULE_ENABLED SOCIAL_SCHEDULE_ENABLED',
       );
       // El estado se verifica antes de crear el change set, y el deploy reutiliza el ensamblado verificado.
       const read = workflow.indexOf('config=deploy/production.json');
       const synth = workflow.indexOf('npx cdk synth Tracks365ApiStack');
-      const check = workflow.indexOf('no coincide con scheduleEnabled');
+      const check = workflow.indexOf('no coincide con playlistScheduleEnabled');
       const deploy = workflow.indexOf('npx cdk deploy Tracks365ApiStack --app cdk.out');
       expect(read).toBeGreaterThan(-1);
       expect(synth).toBeGreaterThan(read);

@@ -1,5 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
-import { generateDailyTrack } from '../src/tracks/generate-daily-track.ts';
+import { describe, expect, it } from 'vitest';
 import { DynamoPlaylistState } from '../src/playlist/dynamo-state.ts';
 import { DynamoCatalogRepository } from '../src/catalog/dynamo-repository.ts';
 import type { CatalogRepository } from '../src/catalog/repository.ts';
@@ -14,7 +13,8 @@ import {
   removeTrack,
 } from '../src/tracks/maintenance.ts';
 import type { IsoDate } from '../src/shared/dates.ts';
-import { editorial, NOTES, spotify, work, type WorkSpec } from '../test/support/editorial.ts';
+import { editorial, NOTES, VERIFIED, work, type WorkSpec } from '../test/support/editorial.ts';
+import { expectNoSpotify } from '../test/support/spotify-free.ts';
 import { snapshotTable } from './support/aws.ts';
 import { track, useTables } from './support/fixtures.ts';
 
@@ -76,7 +76,7 @@ describe('modelo editorial sobre DynamoDB Local', () => {
       notes: NOTES,
     });
     await w.service.approve(data.id);
-    await w.service.link('rec_1b', spotify(2));
+    await w.service.link('rec_1b', VERIFIED);
     expect(
       await outcomes([w.service.assign('2027-02-01', a), w.service.assign('2027-09-01', data.id)]),
     ).toEqual(ONE_WINS);
@@ -140,34 +140,13 @@ describe('modelo editorial sobre DynamoDB Local', () => {
     const w = await world([{}]);
     const id = await w.approved(1);
     await Promise.allSettled([
-      w.service.link('rec_1', spotify(99)),
+      w.service.link('rec_1', { identification: 'accepted', tolerate: ['other-version'] }),
       w.service.assign('2027-02-01', id),
     ]);
     const link = await w.store.get('LINK', 'spotify#rec_1');
-    for (const value of await w.projected()) {
-      expect(value.spotifyTrackId).toBe((link?.data as { trackId: string }).trackId);
-    }
-  });
-
-  it('el generador antiguo se detiene antes de cualquier llamada externa', async () => {
-    const w = await world([{}]);
-    await w.service.assign('2027-02-01', await w.approved(1));
-    const never = () => Promise.reject(new Error('no debía llamarse'));
-    const select = vi.fn(never);
-    const getTrack = vi.fn(never);
-    await expect(
-      generateDailyTrack(
-        {
-          repository: new DynamoTrackRepository(w.client, w.tableName),
-          selector: { select },
-          spotify: { getTrack } as never,
-          now: () => new Date(),
-        },
-        '2027-05-01' as IsoDate,
-      ),
-    ).rejects.toThrow(LegacyWriteBlockedError);
-    expect(select).not.toHaveBeenCalled();
-    expect(getTrack).not.toHaveBeenCalled();
+    expect(link?.data).toMatchObject({ identification: 'accepted' });
+    expect(await w.projected()).toHaveLength(1);
+    expectNoSpotify([link, await w.projected()]);
   });
 
   it('un alta antigua entre el listado y la primera asignación la frena', async () => {
@@ -281,7 +260,7 @@ describe('modelo editorial sobre DynamoDB Local', () => {
     await w.service.setPinned('2027-02-01', false);
     await w.service.assign('2027-02-01', b, { replace: true });
     await w.service.assign('2027-04-01', b);
-    await w.service.link('rec_2', spotify(20));
+    await w.service.link('rec_2', VERIFIED);
     await w.service.setVeto('work', 'wrk_3', true, { reason: 'no va' });
     await w.service.setVeto('work', 'wrk_3', false, { reason: 'revisado' });
     await w.service.revalidate();

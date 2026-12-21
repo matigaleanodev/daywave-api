@@ -1,19 +1,17 @@
 import { composeXPost, xEditionUrl } from '../x-posts/post-text.ts';
-import { TimeBudgetExhaustedError, type TimeBudget } from '../shared/time-budget.ts';
 import { addDays, getEditorialDate, type IsoDate } from '../shared/dates.ts';
 import { findDescriptionIssues } from './description.ts';
 import { findIncompleteFields } from './completeness.ts';
-import { generateDailyTrack, type GenerateDailyTrackDependencies } from './generate-daily-track.ts';
 import { PUBLICATION_START_DATE } from './publication.ts';
 import type { TrackRepository } from './repository.ts';
 
-/** Fechas que el catálogo mantiene preparadas por adelantado. */
+/** Fechas próximas que revisa `catalog.ts status` (solo lectura). */
 export const CATALOG_WINDOW_DAYS = 30;
 
 /**
- * Ventana móvil de fechas que deben tener canción. Arranca en la fecha UTC de ayer porque la
- * zona más atrasada (UTC-12) todavía vive "ayer"; la más adelantada (UTC+14) ya vive "mañana".
- * Nunca empieza antes del lanzamiento. Con 30 días quedan ~27 de margen sobre la zona líder.
+ * Ventana móvil de fechas próximas que informa el estado del catálogo. Arranca en la fecha UTC
+ * de ayer porque la zona más atrasada (UTC-12) todavía vive "ayer"; la más adelantada (UTC+14)
+ * ya vive "mañana". Nunca empieza antes del lanzamiento.
  */
 export function getCatalogWindow(
   now: Date,
@@ -45,7 +43,7 @@ export interface CatalogStatus {
   prepared: IsoDate[];
   /** Existen pero están incompletas (por ejemplo sin descripción). No se pisan ni se publican. */
   incomplete: IsoDate[];
-  /** No tienen ninguna canción: es lo único que la reposición completa. */
+  /** No tienen ninguna canción. */
   missing: IsoDate[];
 }
 
@@ -90,107 +88,5 @@ export async function getCatalogStatus(
     incomplete,
     missing,
     xPostIssues,
-  };
-}
-
-export type ReplenishOutcome =
-  | { date: IsoDate; status: 'created' | 'already-exists' }
-  | { date: IsoDate; status: 'failed'; error: string }
-  /** No se intentó porque una fecha anterior falló. */
-  | { date: IsoDate; status: 'skipped' }
-  /** No se intentó porque se agotó el presupuesto de esta ejecución; sigue en la próxima. */
-  | { date: IsoDate; status: 'deferred' };
-
-export interface ReplenishBudget {
-  /** Máximo de fechas nuevas a preparar en esta ejecución (costo de OpenAI y Spotify). */
-  maxNew?: number;
-  /** Se consulta antes de cada fecha; false corta la ejecución antes de que venza la Lambda. */
-  hasTimeLeft?: () => boolean;
-  /** Presupuesto de la invocación: se propaga a OpenAI, Spotify y la persistencia. */
-  budget?: TimeBudget;
-}
-
-export interface ReplenishReport {
-  from: IsoDate;
-  to: IsoDate;
-  /** Estado previo a la reposición. */
-  preparedBefore: number;
-  created: IsoDate[];
-  /** Existen pero incompletas: requieren corrección manual, la reposición no las toca. */
-  incomplete: IsoDate[];
-  /** Pendientes por presupuesto: avance normal, no es un error. */
-  deferred: IsoDate[];
-  /** El tiempo se agotó a mitad de una fecha: esa y las siguientes quedaron diferidas, sin escribir nada. */
-  budgetExhausted: boolean;
-  /** Fechas que siguen sin canción al terminar (fallidas, omitidas o diferidas). */
-  stillMissing: IsoDate[];
-  outcomes: ReplenishOutcome[];
-}
-
-/**
- * Completa solo las fechas sin canción reutilizando `generateDailyTrack`, que es condicional e
- * idempotente: reintentar o ejecutar dos veces a la vez nunca pisa una fecha preparada.
- *
- * Es acotada y reanudable: procesa en orden (las fechas más próximas primero), respeta el
- * presupuesto y se detiene en el primer fallo (límites de Spotify, selección caída). Lo que no
- * se hizo se retoma en la próxima ejecución, porque el estado es el propio catálogo.
- */
-export async function replenishCatalog(
-  dependencies: GenerateDailyTrackDependencies,
-  window: readonly IsoDate[] = getCatalogWindow(dependencies.now()),
-  { maxNew = Number.POSITIVE_INFINITY, hasTimeLeft = () => true, budget }: ReplenishBudget = {},
-): Promise<ReplenishReport> {
-  const status = await getCatalogStatus(dependencies.repository, window);
-  const outcomes: ReplenishOutcome[] = [];
-  let halted = false;
-  let budgetExhausted = false;
-  let attempted = 0;
-
-  for (const date of status.missing) {
-    if (halted) {
-      outcomes.push({ date, status: 'skipped' });
-      continue;
-    }
-    if (budgetExhausted || attempted >= maxNew || !hasTimeLeft()) {
-      outcomes.push({ date, status: 'deferred' });
-      continue;
-    }
-    attempted += 1;
-    try {
-      const { status: result } = await generateDailyTrack(
-        dependencies,
-        date,
-        budget === undefined ? {} : { budget },
-      );
-      outcomes.push({ date, status: result });
-    } catch (error) {
-      if (error instanceof TimeBudgetExhaustedError) {
-        // Avance normal y reanudable: nada se escribió para esta fecha.
-        budgetExhausted = true;
-        outcomes.push({ date, status: 'deferred' });
-        continue;
-      }
-      halted = true;
-      outcomes.push({
-        date,
-        status: 'failed',
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
-  const datesWith = (...statuses: ReplenishOutcome['status'][]) =>
-    outcomes.filter((o) => statuses.includes(o.status)).map((o) => o.date);
-
-  return {
-    from: status.from,
-    to: status.to,
-    preparedBefore: status.prepared.length,
-    created: datesWith('created'),
-    incomplete: status.incomplete,
-    deferred: datesWith('deferred'),
-    budgetExhausted,
-    stillMissing: datesWith('failed', 'skipped', 'deferred'),
-    outcomes,
   };
 }

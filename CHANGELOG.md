@@ -2,6 +2,12 @@
 
 [Español](CHANGELOG.es.md)
 
+## 1.5.0
+
+- Resolves Spotify playback on demand for visible daily and special editions. Stored editorial identifications remain separate from temporary playback data.
+- Removes the legacy generator and adds a protected cleanup procedure with separate dry run, backup, authorized write and verification.
+- Updates the API's playback permissions and adds a temporary cleanup role.
+
 ## 1.4.3
 
 - The table write-isolation probe now runs its calls one at a time and retries only transient transaction conflicts (up to 3 times, keeping the evidence of each attempt), so conflicts between operations on the same reserved key no longer leave results unclassified. Updates six Lambdas; no changes to IAM, the table, schedulers or the API contract.

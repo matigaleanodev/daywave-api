@@ -28,8 +28,15 @@ import {
   queryId,
   queryInteger,
   readBody,
+  readJsonBody,
   readQuery,
 } from './validation.ts';
+import { containsLegacyReference } from '../editorial/identification.ts';
+import { isToleratedReason, TOLERABLE_REASONS } from '../links/playback.ts';
+
+/** Respuesta 400 a cualquier ID, URI o URL de Spotify en el cuerpo. */
+const SPOTIFY_POLICY_MESSAGE =
+  'Spotify IDs, URIs and URLs are not accepted: Daywave does not store Spotify data (zero persistence policy). Send identification (verified|accepted) and tolerate instead';
 import { withProtection, type ProtectionReader } from '../editorial/x-schedule.ts';
 
 /** Banco de reservas (hilo 3, src/editorial/bank.ts). */
@@ -249,12 +256,16 @@ export function createAdminRoutes({
         ),
       );
     },
+    // Identificación propia de la grabación (política de cero persistencia de Spotify): la ruta
+    // conserva su nombre, pero nunca recibe IDs, URI ni URL de Spotify.
     'PUT /works/{id}/spotify': async (event) => {
+      if (containsLegacyReference(readJsonBody(event))) throw invalidBody(SPOTIFY_POLICY_MESSAGE);
       const {
         expectedVersion,
         expectedLinkVersion,
         recordingId,
-        spotifyTrackId,
+        identification,
+        tolerate,
         override,
         ...command
       } = readBody(event, {
@@ -262,15 +273,31 @@ export function createAdminRoutes({
         expectedVersion: VERSION_FIELD,
         expectedLinkVersion: VERSION_FIELD,
         recordingId: { ...ID_FIELD, required: true },
-        spotifyTrackId: { kind: 'string', max: 22, pattern: /^[a-zA-Z0-9]{22}$/, required: true },
+        identification: { kind: 'string', max: 20, required: true },
+        tolerate: { kind: 'ids', maxItems: TOLERABLE_REASONS.length },
         override: { kind: 'boolean' },
       });
+      if (identification !== 'verified' && identification !== 'accepted')
+        throw invalidBody('identification must be verified or accepted');
+      for (const reason of tolerate ?? []) {
+        if (!isToleratedReason(reason))
+          throw invalidBody(`tolerate accepts only ${TOLERABLE_REASONS.join(', ')}`);
+      }
+      if (identification === 'verified' && (tolerate?.length ?? 0) > 0)
+        throw invalidBody('identification verified does not accept tolerate');
+      if (identification === 'accepted' && (tolerate?.length ?? 0) === 0)
+        throw invalidBody('identification accepted requires at least one tolerate reason');
       return outcome(
         event,
-        await service.link(recordingId, spotifyTrackId, commandOf(event, command), {
-          work: { id: pathId(event), expectedVersion, expectedLinkVersion },
-          ...(override !== undefined && { override }),
-        }),
+        await service.link(
+          recordingId,
+          { identification, ...(tolerate && { tolerate }) },
+          commandOf(event, command),
+          {
+            work: { id: pathId(event), expectedVersion, expectedLinkVersion },
+            ...(override !== undefined && { override }),
+          },
+        ),
       );
     },
     'GET /entries': async (event) => {

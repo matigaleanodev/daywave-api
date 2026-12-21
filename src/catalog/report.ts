@@ -96,9 +96,10 @@ export function renderReport(run: ImportRun, works: readonly Work[], links: Link
       '| Fila | Canción | Artista | Álbum | Año | Identidad | Spotify | Estado |',
       '|---|---|---|---|---|---|---|---|',
       ...group.map(({ row, work, link }) => {
-        const spotify = link?.url
-          ? `[${link.verdict}${link.method ? ` · ${link.method}` : ''}](${link.url})`
-          : (link?.verdict ?? 'sin intentar');
+        // Sin URL ni ID: la reproducción se resuelve bajo demanda (cero persistencia de Spotify).
+        const spotify = link
+          ? `${link.verdict}${link.method ? ` · ${link.method}` : ''}`
+          : 'sin intentar';
         const identity = `${work.identity === 'linked' ? 'obra' : 'provisional'} · ${work.confidence}`;
         const open = blocking(work, row.recordingId).length;
         const notes = `${open} abierto(s), ${casesOf(work, row.recordingId).length - open} informativo(s)`;
@@ -122,7 +123,7 @@ export function renderReport(run: ImportRun, works: readonly Work[], links: Link
       `- Publicación: primer sencillo ${recording.observed?.singleDate ?? '—'}, Wikidata ${recording.observed?.wikidataDate ?? '—'}`,
       `- Reconocimiento: escuchas de la grabación ${work.recognition.recordingListens?.value ?? 'sin dato'}, del título ${work.recognition.listens?.value ?? 'sin dato'}, puesto en el artista ${work.recognition.artistRank?.value ?? 'sin dato'}, Wikidata ${work.recognition.wikidataItem?.value ?? 'sin dato'}`,
       `- Género (clasificación automática): ${work.genre.value}; confianza de los datos: ${work.confidence}`,
-      `- Spotify: ${link ? `${link.verdict}${link.url ? ` ${link.url}` : ''}${link.reasons.length ? ` (${link.reasons.join(', ')})` : ''}` : 'sin intentar'}`,
+      `- Spotify: ${link ? `${link.verdict}${link.reasons.length ? ` (${link.reasons.join(', ')})` : ''}` : 'sin intentar'}`,
       ...casesOf(work, recording.id).map(
         (c) =>
           `- ${c.category === 'complementary' ? 'Informativo' : c.category === 'discrepancy' ? 'Discrepancia' : 'Falta'} · ${c.field} (${c.kind}): ${c.message}${c.values ? ` — ${c.values.join(' / ')}` : ''}`,

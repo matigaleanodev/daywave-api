@@ -1,13 +1,19 @@
-import { PutCommand } from '@aws-sdk/lib-dynamodb';
+import { PutCommand, QueryCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { describe, expect, it, vi } from 'vitest';
 import { DynamoEditorialStore } from '../src/editorial/dynamo-store.ts';
 import { createExtraReader } from '../src/editorial/extra-reader.ts';
 import { DynamoPlaylistState } from '../src/playlist/dynamo-state.ts';
 import { createExtraPlaylistSource, type PlaylistExtra } from '../src/playlist/extras.ts';
+import type { ResolveEdition } from '../src/playlist/resolve-edition.ts';
 import { syncPlaylists } from '../src/playlist/sync.ts';
 import type { SpotifyPlaylistClient } from '../src/spotify/playlist-client.ts';
 import { InMemoryTrackRepository } from '../src/tracks/in-memory-repository.ts';
-import { spotifyId, track, useTables } from './support/fixtures.ts';
+import { edition, SPOTIFY_TRACE, trackId as spotifyId } from '../test/playlist/support.ts';
+import { allowLegacySpotifyData } from './support/aws.ts';
+import { useTables } from './support/fixtures.ts';
+
+/** Ordinarias con grabación propia `r<n>`; el resolvedor simulado nunca llama a Spotify. */
+const track = (date: string, n: number) => edition(date, n);
 
 const newTable = useTables();
 const PL = 'pl-synthetic-2027';
@@ -34,26 +40,41 @@ const extra = (date: string, id: string, publishAt: string, n: number): Playlist
   date,
   id,
   publishAt,
-  spotifyTrackId: spotifyId(900 + n),
+  workId: `wrk_${n}`,
+  recordingId: `rec_${n}`,
 });
+
+/** `r<n>` (ordinaria) resuelve a la pista sintética `n`; `rec_<n>` (extraordinaria) a `900 + n`. */
+const resolveEdition: ResolveEdition = ({ recordingId }) =>
+  Promise.resolve({
+    kind: 'available',
+    trackId: recordingId.startsWith('rec_')
+      ? spotifyId(900 + Number(recordingId.slice(4)))
+      : spotifyId(Number(recordingId.slice(1))),
+  });
+
+/** Lo que quedó guardado en la partición del estado, tal cual está en la tabla. */
+async function rawSynced(client: DynamoDBDocumentClient, tableName: string) {
+  const { Items = [] } = await client.send(
+    new QueryCommand({
+      TableName: tableName,
+      KeyConditionExpression: 'pk = :pk',
+      ExpressionAttributeValues: { ':pk': 'PLAYLIST#2027' },
+    }),
+  );
+  return Items;
+}
 
 describe('playlist con extraordinarias sobre DynamoDB Local', () => {
   it('ordinaria y extraordinarias de la misma fecha conviven en el estado sin pisarse', async () => {
     const { client, tableName } = await newTable();
     const state = new DynamoPlaylistState(client, tableName);
     const entries = [
-      { date: '2027-01-02', spotifyTrackId: spotifyId(2), syncedAt: 's', origin: 'added' as const },
-      {
-        date: '2027-01-02',
-        extraId: 'ext_AAAAAAAAAAAA',
-        spotifyTrackId: spotifyId(901),
-        syncedAt: 's',
-        origin: 'added' as const,
-      },
+      { date: '2027-01-02', syncedAt: 's', origin: 'added' as const },
+      { date: '2027-01-02', extraId: 'ext_AAAAAAAAAAAA', syncedAt: 's', origin: 'added' as const },
       {
         date: '2027-01-02',
         extraId: 'ext_BBBBBBBBBBBB',
-        spotifyTrackId: spotifyId(902),
         syncedAt: 's',
         origin: 'adopted' as const,
       },
@@ -65,6 +86,33 @@ describe('playlist con extraordinarias sobre DynamoDB Local', () => {
     const synced = await state.listSynced(2027);
     expect(synced).toHaveLength(3);
     expect(synced).toEqual(expect.arrayContaining(entries));
+  });
+
+  it('un registro legado con datos de Spotify se lee sin ellos y al reescribirlo sale limpio', async () => {
+    const { client, tableName } = await newTable();
+    const state = new DynamoPlaylistState(client, tableName);
+    await client.send(
+      new PutCommand({
+        TableName: tableName,
+        Item: {
+          pk: 'PLAYLIST#2027',
+          date: '2027-01-01',
+          spotifyTrackId: spotifyId(1),
+          syncedAt: 's',
+          origin: 'added',
+          leftovers: [{ spotifyTrackId: spotifyId(2), origin: 'adopted' }],
+        },
+      }),
+    );
+
+    expect(await state.listSynced(2027)).toEqual([
+      { date: '2027-01-01', syncedAt: 's', origin: 'added' },
+    ]);
+    await state.markSynced(2027, await state.listSynced(2027));
+    const raw = await rawSynced(client, tableName);
+    expect(raw).toEqual([
+      { pk: 'PLAYLIST#2027', date: '2027-01-01', syncedAt: 's', origin: 'added' },
+    ]);
   });
 
   it('sincroniza dos veces sin duplicar y deja la extraordinaria después de su ordinaria', async () => {
@@ -89,6 +137,7 @@ describe('playlist con extraordinarias sobre DynamoDB Local', () => {
       },
       state,
       playlists: playlists.client,
+      resolveEdition,
       now: () => new Date('2027-01-04T11:00:00Z'), // última elegible: 2027-01-02
     };
 
@@ -112,10 +161,14 @@ describe('playlist con extraordinarias sobre DynamoDB Local', () => {
       'ext_AAAAAAAAAAAA',
       'ext_BBBBBBBBBBBB',
     ]);
+    // Cero persistencia: la tabla no guarda ningún ID ni URL de pista.
+    expect(JSON.stringify(await rawSynced(client, tableName))).not.toMatch(SPOTIFY_TRACE);
   });
 
   it('lee las extraordinarias guardadas en EXTRA con el lector del dominio y las agrega', async () => {
     const { client, tableName } = await newTable();
+    // Siembra registros legados a propósito: el control de cero persistencia no revisa esta tabla.
+    allowLegacySpotifyData(tableName);
     const stored = (id: string, editionDate: string, publishAt: string, n: number) => ({
       pk: 'EXTRA',
       date: `${editionDate}#${id}`,
@@ -127,6 +180,7 @@ describe('playlist con extraordinarias sobre DynamoDB Local', () => {
       artist: `Artist ${n}`,
       album: 'Album',
       releaseYear: 1991,
+      // Campos legados de Spotify en el registro guardado: la playlist no los lee.
       spotifyTrackId: spotifyId(900 + n),
       spotifyUrl: `https://open.spotify.com/track/${spotifyId(900 + n)}`,
       description: 'Nota en español.',
@@ -154,6 +208,7 @@ describe('playlist con extraordinarias sobre DynamoDB Local', () => {
       ),
       state: new DynamoPlaylistState(client, tableName),
       playlists: playlists.client,
+      resolveEdition,
       now: () => new Date('2027-01-03T12:00:00Z'),
     });
 

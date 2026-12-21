@@ -12,7 +12,6 @@ let file: string;
 const lines: string[] = [];
 let linkCalls = 0;
 const links: LinkProvider = {
-  isrcSupport: () => ({ seen: 1, withIsrc: 1 }),
   resolve: async () => {
     linkCalls += 1;
     return {
@@ -62,6 +61,10 @@ describe('CLI del catálogo', () => {
     // El enlace verificado no se vuelve a buscar.
     expect(linkCalls).toBe(callsAfterFirst);
     expect(first.toLowerCase()).not.toContain('spotify');
+    // El archivo de enlaces guarda solo veredicto, método, motivos y fecha.
+    const linkFile = await readFile(path.join(dir, 'spotify-links.json'), 'utf8');
+    expect(linkFile).toContain('"verified"');
+    expect(linkFile).not.toMatch(/x{22}|open\.spotify\.com|"trackId"|"url"/);
 
     lines.length = 0;
     await run('import', 'report');
@@ -70,6 +73,31 @@ describe('CLI del catálogo', () => {
     expect(report).toContain('- Resueltas completamente: 1');
     expect(report).toContain('Artista no encontrado');
     expect(report).toContain('unchanged 2');
+    expect(report).not.toMatch(/x{22}|open\.spotify\.com/);
+  });
+
+  it('un archivo de enlaces anterior se lee sin sus IDs y, al reescribirse, sale sin ellos', async () => {
+    const linkPath = path.join(dir, 'spotify-links.json');
+    const current = JSON.parse(await readFile(linkPath, 'utf8')) as Record<string, object>;
+    const legacy = Object.fromEntries(
+      Object.entries(current).map(([key, value]) => [
+        key,
+        {
+          ...value,
+          verdict: 'review',
+          trackId: 'y'.repeat(22),
+          url: 'https://open.spotify.com/track/legacy',
+        },
+      ]),
+    );
+    await writeFile(linkPath, JSON.stringify(legacy));
+    lines.length = 0;
+    await run('import', 'report');
+    expect(lines.join('\n')).not.toMatch(/y{22}|open\.spotify\.com/);
+    await run('import', 'resolve', `--file=${file}`, '--spotify', '--write');
+    expect(await readFile(linkPath, 'utf8')).not.toMatch(
+      /y{22}|x{22}|open\.spotify\.com|"trackId"|"url"/,
+    );
   });
 
   it('muestra y corrige una obra', async () => {

@@ -4,7 +4,8 @@
  * Usa los mismos casos de uso que la CLI editorial: cada paso es una orden con identificador
  * determinista, así que repetir la carga devuelve lo ya hecho y una interrupción se recupera
  * repitiéndola. Sin `write`, todo se ensaya contra el destino real con escrituras en memoria.
- * No llama a Spotify: solo registra enlaces que la sesión 05 ya verificó.
+ * No llama a Spotify: solo registra la identificación propia (`verified`) de las grabaciones que
+ * la sesión 05 ya verificó, sin IDs ni URL de Spotify.
  */
 import type { ImportRow, LinkFile } from '../catalog/import.ts';
 import type { CatalogSnapshot } from '../catalog/in-memory-repository.ts';
@@ -415,21 +416,14 @@ export async function loadSchedule(
   async function linkIfVerified(key: string, row: ImportRow, outcomes: Outcome<unknown>[]) {
     const link = input.links[row.recordingId];
     // Solo lo verificado: un enlace en revisión o sin resultado queda pendiente.
-    if (link?.verdict !== 'verified' || !link.trackId)
+    if (link?.verdict !== 'verified')
       return { linked: false, verdict: link?.verdict ?? 'sin-dato' };
-    const current = (await store.get('LINK', `spotify#${row.recordingId}`))?.data as
-      { trackId?: string } | undefined;
-    if (current?.trackId && current.trackId !== link.trackId) {
-      // Un enlace distinto ya registrado es una decisión previa: la carga no lo pisa.
-      throw new EditorialError(
-        'RULE_VIOLATION',
-        `${row.recordingId} ya tiene otro enlace de Spotify (${current.trackId}): revisarlo antes de cargar`,
-      );
-    }
-    if (!current?.trackId) {
+    // Una identificación ya registrada (propia o legada) es una decisión previa: no se pisa.
+    const current = await store.get('LINK', `spotify#${row.recordingId}`);
+    if (!current) {
       outcomes.push(
         await once(key, 'link', () =>
-          service.link(row.recordingId, link.trackId!, command(key, 'link')),
+          service.link(row.recordingId, { identification: 'verified' }, command(key, 'link')),
         ),
       );
     }
