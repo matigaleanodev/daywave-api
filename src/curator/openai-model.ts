@@ -5,7 +5,7 @@
 import { ModelResponseError, type CuratorModel, type ModelCall, type ModelReply } from './model.ts';
 
 /** Modelo económico por defecto; `openai/model` en Parameter Store lo reemplaza sin desplegar. */
-export const DEFAULT_OPENAI_MODEL = 'gpt-5.4-mini';
+export const DEFAULT_OPENAI_MODEL = 'gpt-6-luna';
 const ENDPOINT = 'https://api.openai.com/v1/chat/completions';
 const DEFAULT_MAX_OUTPUT = 6_000;
 

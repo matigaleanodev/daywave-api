@@ -142,7 +142,7 @@ The API stack no longer declares the legacy generator: the `tracks365-api-genera
 1. Before the release, confirm read-only that `CONFIG/editorial-model` exists in the table and that `tracks365-daily-track` is `DISABLED`.
 2. Deploy the API release as usual. CloudFormation deletes the four resources with the current `tracks365-cloudformation` permissions (function, log group and alarm prefixes, and `scheduler:DeleteSchedule` on `tracks365-daily-track`). The generator's logs are deleted with their log group. The retirement itself needs no foundation or boundary update (the same release does, for the playback permissions of the `tracks365-http` role and for the `tracks365-spotify-purge` cleanup role; see below). Afterwards, check that only the four expected Schedulers remain and that `tracks365-api-generate` no longer exists.
 3. In a later foundation change, once that release's rollback window has passed (an older API version needs the role), remove `generate` from `infra/delivery.ts` (`BOUNDARY_ROLES`, `rolePolicies`, `roleTrust`, `LEGACY_BOUNDARY_ROLES`, `iam:PassRole` and the `scheduler` role's `lambda:InvokeFunction`), `RETIRED_DAILY_SCHEDULE_NAME` from the `tracks365-cloudformation` policy and the OpenAI entries from `SSM_PARAMETERS`, then run `npm run admin:policies`. The change set removes `generateRole` (`AWS::IAM::Role`). The `foundation` workflow rejects removals, so an administrator applies it with the manual procedure in "Role changes before a release", checking that this is the only `Remove`. Apply it while the foundation CloudFormation role still has the current `project` policy (it needs `iam:DeleteRole` on that role). Then publish the regenerated `project` policy and the reduced `runtime` and `deploy` boundaries.
-4. Deleting `/tracks365/openai/api-key`, `/tracks365/openai/model` and `/tracks365/selection/criteria-weights` from Parameter Store is optional and is decided by Mati.
+4. `/tracks365/selection/criteria-weights` can be deleted from Parameter Store at Mati's discretion; `/tracks365/openai/*` is used by the autonomous curator and must stay.
 
 ## Application configuration
 
@@ -232,6 +232,19 @@ With `replace_threads_authorization=false`, a different Threads token already st
 3. The refresh token can be revoked or expire; the sync then fails with `invalid_grant` and step 2 must be repeated, followed by **sync-secrets**. A token keeps the scopes granted when it was issued: after a scope change, authorize again before the next sync. To authorize again without typing the app credentials: `AWS_PROFILE=architect AWS_REGION=us-east-1 node scripts/spotify-authorize.ts --from-ssm --github-secret --store`.
 
 4. `AWS_PROFILE=PERFIL_AUTORIZADO node scripts/playlist.ts sync` is a dry run: it does not modify playlists or sync records, and only days that have ended in every time zone (from 12:00 UTC of D+1) are considered. With a stored playlist record for the year it reads the real playlist and reports what it would add; without a record it does not query Spotify and the result is an upper bound (when writing, an existing playlist with the same name is reused instead of duplicated). Its only possible write is saving to Parameter Store a refresh token that Spotify rotated (needs `ssm:PutParameter`), because discarding it could invalidate the authorization. If that save fails the run aborts (exit code 1). `--write` is the only way to create playlists or add tracks. If the script rotates and saves the token while a playlist Lambda is warm, that instance keeps the previous token until a cold start: do not run the script while the playlist Scheduler may be running.
+
+### Autonomous curator credentials
+
+The curator reads `/tracks365/openai/api-key` (required) and `/tracks365/openai/model` (optional, default `gpt-6-luna`) from Parameter Store. Enter the key yourself, without it reaching a shell history, a file or a log:
+
+```bash
+read -rs -p "OpenAI API key: " OPENAI_KEY; echo
+aws --profile PERFIL_AUTORIZADO --region us-east-1 ssm put-parameter --name /tracks365/openai/api-key --type SecureString --overwrite --value "$OPENAI_KEY"
+unset OPENAI_KEY
+aws --profile PERFIL_AUTORIZADO --region us-east-1 ssm put-parameter --name /tracks365/openai/model --type String --overwrite --value gpt-6-luna
+```
+
+Changing the model needs no deployment. These parameters are used again, so they must not be deleted.
 
 ### Editorial operation
 
