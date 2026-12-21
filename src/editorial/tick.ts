@@ -25,7 +25,8 @@ export const TICK_LAST = { pk: 'JOB', date: 'TICK#last' } as const;
 /**
  * Orden fijo: la reverificación de efemérides va antes del cierre (política 1.2 §5); el cierre y
  * la revalidación detectan, la contingencia corrige, el banco repone; las reservas de efemérides
- * y la recopilación mensual van al final y nunca tocan lo programado.
+ * y la recopilación mensual van al final y nunca tocan lo programado. El curador autónomo cierra
+ * el tick: solo completa fechas sin edición y respaldos, con el tiempo que dejan los demás pasos.
  */
 export const TICK_STEPS = [
   'reverify',
@@ -36,6 +37,7 @@ export const TICK_STEPS = [
   'bank',
   'reserve',
   'collect',
+  'curate',
 ] as const;
 export type TickStepName = (typeof TICK_STEPS)[number];
 

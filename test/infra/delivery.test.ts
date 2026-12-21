@@ -430,7 +430,9 @@ describe('modelo de entrega', () => {
     expect(JSON.stringify(deleteKeys('admin'))).not.toMatch(/"WORK"|"CATART"|"XREF"/);
     // La API protegida no lee secretos; el tick solo lee las credenciales de la app de Spotify.
     expect(JSON.stringify(admin)).not.toContain('ssm:');
-    expect(JSON.stringify(editorial)).not.toMatch(/refresh-token|openai|\/x\//);
+    expect(JSON.stringify(editorial)).not.toMatch(/refresh-token|\/x\//);
+    // El curador autónomo del tick lee OpenAI, y solo eso.
+    expect(JSON.stringify(editorial)).toContain('/tracks365/openai/api-key');
     expect(EDITORIAL_WRITE_PARTITIONS).not.toContain('WORK');
     // La API pública no ve particiones editoriales: sigue con GetItem/Query sobre TRACK y EXTRA.
     expect(JSON.stringify(roles.http)).not.toContain('PutItem');
@@ -499,10 +501,11 @@ describe('modelo de entrega', () => {
         expect.arrayContaining(['EPH', 'EPHID', 'EPHSCAN']),
       );
     }
-    // La recopilación nunca escribe el catálogo canónico ni extraordinarias.
-    for (const partition of ['WORK', 'CATART', 'XREF', 'EXTRA']) {
-      expect(keysOf('editorial', 'dynamodb:PutItem')).not.toContain(partition);
-    }
+    // El curador autónomo da de alta obras en el catálogo canónico; nunca escribe extraordinarias.
+    expect(keysOf('editorial', 'dynamodb:PutItem')).toEqual(
+      expect.arrayContaining(['WORK', 'CATART', 'XREF']),
+    );
+    expect(keysOf('editorial', 'dynamodb:PutItem')).not.toContain('EXTRA');
     // API protegida: registro manual, verificación, rechazo, prioridad y corrección de fecha
     // (la clave cambia: borra EPH y escribe la nueva en la misma transacción). No toca EPHSCAN.
     expect(keysOf('admin', 'dynamodb:PutItem')).toEqual(expect.arrayContaining(['EPH', 'EPHID']));
