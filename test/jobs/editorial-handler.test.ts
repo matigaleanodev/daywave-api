@@ -135,6 +135,7 @@ describe('Lambda del tick editorial', () => {
       'bank',
       'reserve',
       'collect',
+      'curate',
     ]);
     // La disponibilidad corre antes de la contingencia pero no la condiciona: si Spotify falla,
     // la contingencia sigue con lo ya confirmado. El banco repone después de la contingencia.
@@ -147,6 +148,7 @@ describe('Lambda del tick editorial', () => {
       bank: ['contingency'],
       reserve: [],
       collect: [],
+      curate: [],
     });
   });
 

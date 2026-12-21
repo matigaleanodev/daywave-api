@@ -26,6 +26,10 @@ import { createEphemerisService } from '../ephemeris/service.ts';
 import type { CollectorSources } from '../ephemeris/collect/probe.ts';
 import { createSnsNotifier } from '../editorial/sns-notifier.ts';
 import { createEditorialService } from '../editorial/service.ts';
+import { createBoundedResolver } from '../catalog/bounded-resolver.ts';
+import { runAutopilot } from '../curator/autopilot.ts';
+import { createOpenAiModel, DEFAULT_OPENAI_MODEL } from '../curator/openai-model.ts';
+import type { CuratorModel } from '../curator/model.ts';
 import type { EditorialStore } from '../editorial/store.ts';
 import type { EditorialTickStep, TickDependencies } from '../editorial/tick.ts';
 import { createTimeBudget, type TimeBudget } from '../shared/time-budget.ts';
@@ -60,6 +64,8 @@ export interface EditorialStepsInput {
    * las de un tick deben compartir la cola por host (ver `createCollectorSourcePool`).
    */
   ephemerisSources?: (deadlineMs: number) => CollectorSources;
+  /** Modelo del curador autónomo; por defecto, OpenAI con la clave de Parameter Store. */
+  curatorModel?: () => Promise<CuratorModel>;
 }
 
 /**
@@ -132,6 +138,7 @@ export function editorialSteps({
   budget,
   resolver = spotifyPlaybackResolver(spotifyTokens, budget),
   ephemerisSources,
+  curatorModel,
 }: EditorialStepsInput): EditorialTickStep[] {
   const catalog = new DynamoCatalogRepository(dynamo, tableName);
   const service = createEditorialService({ store, catalog });
@@ -180,7 +187,41 @@ export function editorialSteps({
       }),
     });
   }
+  if (contact) {
+    const resolve = createBoundedResolver(contact);
+    steps.push({
+      name: 'curate',
+      run: (ctx) =>
+        runAutopilot(
+          {
+            store,
+            catalog,
+            ephemerides: ephemerides.repository,
+            service,
+            model: curatorModel ?? (() => openAiModel(env)),
+            resolve,
+            playback: resolver,
+          },
+          ctx,
+        ),
+    });
+  }
   return steps;
+}
+
+/** Clave y modelo de OpenAI (los parámetros `openai/*`); el modelo tiene un valor por defecto. */
+async function openAiModel(env: NodeJS.ProcessEnv): Promise<CuratorModel> {
+  const prefix = env.SSM_PARAMETER_PREFIX ?? '';
+  const values = await readParameters(
+    new SsmParameterStore(new SSMClient({ region: env.AWS_REGION })),
+    prefix,
+    [PARAMETER_KEYS.openaiApiKey, PARAMETER_KEYS.openaiModel],
+    AbortSignal.timeout(CREDENTIALS_TIMEOUT_MS),
+  );
+  return createOpenAiModel({
+    apiKey: values.require(PARAMETER_KEYS.openaiApiKey),
+    model: values.optional(PARAMETER_KEYS.openaiModel) ?? DEFAULT_OPENAI_MODEL,
+  });
 }
 
 export function createEditorialTickDependencies(

@@ -426,15 +426,27 @@ export function rolePolicies(): Record<RoleName, Json[]> {
     ],
     // API protegida: casos de uso editoriales y del catálogo. Sin credenciales de terceros.
     admin: [lambdaLogs(FUNCTIONS.admin), ...adminData()],
-    // Tick editorial: casos de uso, avisos por SNS y lectura de disponibilidad en Spotify con la
-    // app (client credentials). No ve OpenAI ni el refresh token de la playlist.
+    // Tick editorial: casos de uso, avisos por SNS, lectura de disponibilidad en Spotify con la
+    // app (client credentials) y el curador autónomo: modelo de OpenAI, guía y precedentes de
+    // lectura y alta de obras nuevas en el catálogo. No ve el refresh token de la playlist.
     editorial: [
       lambdaLogs(FUNCTIONS.editorial),
       ...editorialData(),
+      allow(
+        ['dynamodb:ConditionCheckItem', 'dynamodb:GetItem', 'dynamodb:Query'],
+        [tableArn],
+        leadingKeysLike(['GUIDE', 'PRECEDENT']),
+      ),
+      allow(['dynamodb:PutItem'], [tableArn], leadingKeysLike(['WORK', 'CATART', 'XREF'])),
       allow(['sns:Publish'], [alertsTopicArn]),
       allow(
         ['ssm:GetParameters'],
-        [SSM_PARAMETERS.spotifyClientId, SSM_PARAMETERS.spotifyClientSecret].map(parameterArn),
+        [
+          SSM_PARAMETERS.spotifyClientId,
+          SSM_PARAMETERS.spotifyClientSecret,
+          SSM_PARAMETERS.openaiApiKey,
+          SSM_PARAMETERS.openaiModel,
+        ].map(parameterArn),
       ),
     ],
     // El ensayo opera sobre la misma tabla y bucket, con claves DISTPRE e imágenes pre_.

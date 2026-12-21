@@ -25,6 +25,9 @@ export const PARAMETER_KEYS = {
   // Token de larga duración (60 días): la Lambda social lo renueva y lo reescribe.
   threadsAccessToken: 'threads/access-token',
   threadsAccessTokenSeed: 'threads/access-token-seed-sha256',
+  // Curador autónomo: modelo de IA de la selección y la redacción.
+  openaiApiKey: 'openai/api-key',
+  openaiModel: 'openai/model',
 } as const;
 
 export type ParameterKey = (typeof PARAMETER_KEYS)[keyof typeof PARAMETER_KEYS];

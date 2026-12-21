@@ -807,7 +807,8 @@ export function createEditorialService({
   };
 
   async function approveEntry(tx: Tx, entry: Entry, accept: readonly string[]) {
-    onlyMati(tx.actor);
+    // El curador autónomo (`system`) aprueba solo lo que cumple las reglas sin resolver revisiones.
+    if (tx.actor !== 'system' || accept.length > 0) onlyMati(tx.actor);
     if (entry.state === 'rejected') fail('RULE_VIOLATION', 'La propuesta fue rechazada');
     const song = await songOf(tx.uow, entry);
     const vetoes = await vetoesOf(tx.uow, song);
@@ -932,7 +933,8 @@ export function createEditorialService({
     ) => Promise<{ work: Work; data: T; detail?: Record<string, unknown> }>,
   ) {
     return execute<T>(name, payload, command, async (tx) => {
-      onlyMati(tx.actor);
+      // El curador autónomo (`system`) solo da de alta obras nuevas; corregir y enriquecer son de Mati.
+      if (tx.actor !== 'system' || name !== 'work-create') onlyMati(tx.actor);
       if (!tx.reason?.trim()) fail('INVALID', 'Un cambio de catálogo necesita motivo');
       let before: Work | undefined;
       if (target.workId) {
@@ -2027,7 +2029,8 @@ export function createEditorialService({
         },
         command,
         async (tx) => {
-          onlyMati(tx.actor);
+          // `system` solo registra la identificación verificada, sin tolerancias.
+          if (tx.actor !== 'system' || requested.identification !== 'verified') onlyMati(tx.actor);
           if (options.work) {
             const work = await need<Work>(tx.uow, 'WORK', options.work.id, 'la obra');
             if (work.version !== options.work.expectedVersion) {
