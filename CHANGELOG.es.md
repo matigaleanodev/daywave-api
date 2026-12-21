@@ -2,6 +2,12 @@
 
 [English](CHANGELOG.md)
 
+## 1.6.0
+
+- Agrega el curador autónomo como último paso del tick editorial: mantiene una programación móvil de 30 días y siete canciones de reserva sin aprobación manual, y descubre canciones con el modelo y MusicBrainz, ListenBrainz y Wikidata (nunca Spotify). Respeta las decisiones manuales, las fechas fijadas y los vetos, y es idempotente: como máximo una fecha por tick.
+- El actor `system` puede aprobar lo que cumple las reglas, registrar identificaciones verificadas y dar de alta obras nuevas; aceptar revisiones sigue siendo de Mati.
+- Actualiza los permisos del rol editorial (parámetros de OpenAI, guía, precedentes y obras del catálogo) y el boundary `runtime`.
+
 ## 1.5.0
 
 - Resuelve la reproducción de Spotify bajo demanda para ediciones diarias y extraordinarias visibles. Las identificaciones editoriales se conservan separadas de los datos temporales de reproducción.
