@@ -164,16 +164,16 @@ describe('orígenes CORS', () => {
       expect(resolved.corsAllowedOrigins).toEqual(['https://daywave.matiasgaleano.dev']);
       // Activarlas es una decisión explícita (cambio revisado en este archivo), no un default.
       expect(config).not.toHaveProperty('scheduleEnabled');
-      expect(config.playlistScheduleEnabled).toBe(false);
+      expect(config.playlistScheduleEnabled).toBe(true);
       expect(config.xPostScheduleEnabled).toBe(false);
       // El Scheduler solo invoca la Lambda. El interruptor del tick controla el trabajo editorial.
       expect(config.editorialScheduleEnabled).toBe(true);
       expect(resolved.editorialScheduleEnabled).toBe(true);
-      // Distribución en Meta (sesión 10): apagada hasta la autorización de Mati.
-      expect(config.socialScheduleEnabled).toBe(false);
-      expect(config.socialChannels).toEqual([]);
-      expect(resolved.socialScheduleEnabled).toBe(false);
-      expect(resolved.socialChannels).toEqual([]);
+      // Distribución en Meta: los tres canales; X sigue manual.
+      expect(config.socialScheduleEnabled).toBe(true);
+      expect(config.socialChannels).toEqual(['instagram', 'threads', 'facebook']);
+      expect(resolved.socialScheduleEnabled).toBe(true);
+      expect(resolved.socialChannels).toEqual(['instagram', 'threads', 'facebook']);
     });
 
     it('lee CORS y Schedulers del archivo y los pasa a CDK como contexto', () => {
