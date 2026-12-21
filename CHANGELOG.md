@@ -2,6 +2,10 @@
 
 [Español](CHANGELOG.es.md)
 
+## 1.7.0
+
+- Enables the playlist sync and Meta distribution (Instagram, Threads and Facebook) schedulers. X stays manual. Nothing publishes before each edition's date: social waits for the date to start in every time zone and the playlist only adds finished days.
+
 ## 1.6.1
 
 - The autonomous curator's default model is `gpt-6-luna`; `openai/model` in Parameter Store still overrides it. Documents the secure entry of the OpenAI key.
