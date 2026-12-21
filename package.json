@@ -1,6 +1,6 @@
 {
   "name": "daywave-api",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "private": true,
   "description": "Backend serverless de 365 Tracks: una canción distinta por día.",
   "type": "module",

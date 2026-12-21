@@ -2,6 +2,12 @@
 
 [Español](CHANGELOG.es.md)
 
+## 1.6.0
+
+- Adds the autonomous curator as the last step of the editorial tick: it keeps a rolling 30-day schedule and seven reserve songs without manual approval, discovering songs with the model and MusicBrainz, ListenBrainz and Wikidata (never Spotify). It respects manual decisions, pinned dates and vetoes, and runs idempotently, at most one date per tick.
+- The `system` actor can approve what meets the rules, record verified identifications and add new works; accepting reviews remains Mati's.
+- Updates the editorial role's permissions (OpenAI parameters, guide, precedents and catalog works) and the `runtime` boundary.
+
 ## 1.5.0
 
 - Resolves Spotify playback on demand for visible daily and special editions. Stored editorial identifications remain separate from temporary playback data.

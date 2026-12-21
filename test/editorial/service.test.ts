@@ -145,12 +145,15 @@ describe('revisiones', () => {
     );
   });
 
-  it('solo Mati aprueba', async () => {
+  it('el sistema aprueba solo sin revisiones que resolver; las aceptaciones son de Mati', async () => {
     const w = world([work(1)]);
     const { data } = await w.service.propose({ workId: 'wrk_1', notes: NOTES });
-    await expect(w.service.approve(data.id, {}, { actor: 'system' })).rejects.toEqual(
-      code('RULE_VIOLATION'),
-    );
+    await expect(
+      w.service.approve(data.id, { accept: ['genre'] }, { actor: 'system' }),
+    ).rejects.toEqual(code('RULE_VIOLATION'));
+    const approved = await w.service.approve(data.id, {}, { actor: 'system' });
+    expect(approved.data.state).toBe('approved');
+    expect(approved.data.selection?.actor).toBe('system');
   });
 
   it('rechazar no veta: la obra puede proponerse de nuevo', async () => {

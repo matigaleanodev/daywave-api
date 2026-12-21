@@ -25,6 +25,10 @@ import type {
   Resolution,
 } from './types.ts';
 
+/** La obra solo existe en el ensayo: el curador autónomo la da de alta antes de proponerla. */
+export const RESOLVED_IN_REHEARSAL =
+  'obra resuelta en el ensayo: falta darla de alta en el catálogo';
+
 export type AssessCandidate = (
   date: IsoDate,
   song: { workId: string; recordingId?: string },
@@ -235,8 +239,7 @@ function choiceOf(best: Viable, deps: SelectDeps, origin: Choice['origin']): Cho
   const needsReview: string[] = [];
   if (!pick.knowsSong)
     needsReview.push('valoración incierta: el modelo no conoce bien la canción (A-6)');
-  if (best.resolution === 'resolved')
-    needsReview.push('obra resuelta en el ensayo: falta darla de alta en el catálogo');
+  if (best.resolution === 'resolved') needsReview.push(RESOLVED_IN_REHEARSAL);
   const warnings = [...messages(assessment.evaluation.warnings), ...best.ephemerisNotes];
   if (recognition.level === 'insufficient' && !pick.exploration) {
     warnings.push('reconocimiento insuficiente: cuenta como exploración (F-7)');

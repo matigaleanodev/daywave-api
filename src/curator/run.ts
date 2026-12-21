@@ -178,6 +178,49 @@ async function scheduledOn(reader: EditorialReader, date: IsoDate) {
   return entry ? { entryId: entry.id, workId: entry.workId } : undefined;
 }
 
+/** Una fecha: selección, notas y estado derivado. Lo comparten la corrida en sombra y el curador vivo. */
+export async function proposeDate(
+  deps: Pick<ShadowDependencies, 'reader' | 'selector' | 'notes'>,
+  env: StageEnv,
+  date: IsoDate,
+  earlier: readonly ShadowProposal[],
+  runId: string,
+): Promise<ShadowProposal> {
+  const base: Omit<ShadowProposal, 'status'> = {
+    runId,
+    date,
+    alternatives: [],
+    errors: [],
+    versions: env.versions,
+  };
+  const scheduled = await scheduledOn(deps.reader, date);
+  if (scheduled) base.scheduled = scheduled;
+  try {
+    const selection = await deps.selector.select({ date, earlier }, env);
+    base.alternatives = selection.alternatives;
+    base.errors.push(...selection.errors);
+    if (selection.candidate) base.candidate = selection.candidate;
+    if (selection.factSheet) base.factSheet = selection.factSheet;
+    if (selection.validation) base.validation = selection.validation;
+  } catch (error) {
+    base.errors.push(`selección: ${messageOf(error)}`);
+  }
+  const blocked = (base.validation?.blocking.length ?? 0) > 0;
+  if (base.candidate && base.factSheet && !blocked && base.errors.length === 0) {
+    try {
+      const { notes, verification } = await deps.notes.draft(
+        { date, candidate: base.candidate, factSheet: base.factSheet },
+        env,
+      );
+      base.notes = notes;
+      base.verification = verification;
+    } catch (error) {
+      base.errors.push(`notas: ${messageOf(error)}`);
+    }
+  }
+  return { ...base, status: statusOf(base) };
+}
+
 export async function runShadow(
   deps: ShadowDependencies,
   request: ShadowRequest,
@@ -239,39 +282,7 @@ export async function runShadow(
       resumed += 1;
       continue;
     }
-    const base: Omit<ShadowProposal, 'status'> = {
-      runId,
-      date,
-      alternatives: [],
-      errors: [],
-      versions,
-    };
-    const scheduled = await scheduledOn(reader, date);
-    if (scheduled) base.scheduled = scheduled;
-    try {
-      const selection = await deps.selector.select({ date, earlier: proposals }, env);
-      base.alternatives = selection.alternatives;
-      base.errors.push(...selection.errors);
-      if (selection.candidate) base.candidate = selection.candidate;
-      if (selection.factSheet) base.factSheet = selection.factSheet;
-      if (selection.validation) base.validation = selection.validation;
-    } catch (error) {
-      base.errors.push(`selección: ${messageOf(error)}`);
-    }
-    const blocked = (base.validation?.blocking.length ?? 0) > 0;
-    if (base.candidate && base.factSheet && !blocked && base.errors.length === 0) {
-      try {
-        const { notes, verification } = await deps.notes.draft(
-          { date, candidate: base.candidate, factSheet: base.factSheet },
-          env,
-        );
-        base.notes = notes;
-        base.verification = verification;
-      } catch (error) {
-        base.errors.push(`notas: ${messageOf(error)}`);
-      }
-    }
-    proposals.push({ ...base, status: statusOf(base) });
+    proposals.push(await proposeDate({ ...deps, reader }, env, date, proposals, runId));
   }
 
   const run: ShadowRun = {

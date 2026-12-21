@@ -427,6 +427,7 @@ describe('orden del tick', () => {
       'bank',
       'reserve',
       'collect',
+      'curate',
     ]);
     const step = (name: EditorialTickStep['name']): EditorialTickStep => ({
       name,

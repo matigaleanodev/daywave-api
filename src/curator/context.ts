@@ -40,7 +40,7 @@ export const HARD_RULES_SUMMARY: readonly string[] = [
   'D-5/D-7: artist, title, album and original year must be verified in the catalog; open data cases go to review.',
   'D-10: vetoed works and artists are never proposed. Only a veto excludes: a rejection or postponement is not a ban.',
   `Soft: same album within ${ALBUM_WINDOW_DAYS} days, related artists within ${RELATED_WINDOW_DAYS} days and more than ${ARTIST_YEARLY_REFERENCE} songs of one artist in a year are warnings, not blocks.`,
-  'The curator proposes only: it never approves, assigns, publishes or creates extraordinary editions.',
+  'The curator never creates extraordinary editions (only Mati requests them) and never changes pinned, protected or visible dates.',
 ];
 
 /** Canción programada, en campos cortos. */
