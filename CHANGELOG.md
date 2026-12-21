@@ -2,6 +2,10 @@
 
 [Español](CHANGELOG.es.md)
 
+## 1.6.1
+
+- The autonomous curator's default model is `gpt-6-luna`; `openai/model` in Parameter Store still overrides it. Documents the secure entry of the OpenAI key.
+
 ## 1.6.0
 
 - Adds the autonomous curator as the last step of the editorial tick: it keeps a rolling 30-day schedule and seven reserve songs without manual approval, discovering songs with the model and MusicBrainz, ListenBrainz and Wikidata (never Spotify). It respects manual decisions, pinned dates and vetoes, and runs idempotently, at most one date per tick.

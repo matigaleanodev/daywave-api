@@ -2,6 +2,10 @@
 
 [English](CHANGELOG.md)
 
+## 1.6.1
+
+- El modelo por defecto del curador autónomo es `gpt-6-luna`; `openai/model` en Parameter Store sigue reemplazándolo. Documenta el ingreso seguro de la clave de OpenAI.
+
 ## 1.6.0
 
 - Agrega el curador autónomo como último paso del tick editorial: mantiene una programación móvil de 30 días y siete canciones de reserva sin aprobación manual, y descubre canciones con el modelo y MusicBrainz, ListenBrainz y Wikidata (nunca Spotify). Respeta las decisiones manuales, las fechas fijadas y los vetos, y es idempotente: como máximo una fecha por tick.
