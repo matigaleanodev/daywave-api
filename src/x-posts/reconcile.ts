@@ -1,6 +1,6 @@
 import { getEditorialDate, isIsoDate, type IsoDate } from '../shared/dates.ts';
 import { isPublishedDate } from '../tracks/publication.ts';
-import { xEditionUrl } from './post-text.ts';
+import { xEditionUrl, xLegacyEditionUrl } from './post-text.ts';
 import type { XPostStore } from './publish.ts';
 import type { createXClient } from './x-client.ts';
 
@@ -30,11 +30,11 @@ export async function reconcileXEdition(
   let postId: string | undefined;
   const startTime = `${date}T00:00:00Z`;
   const endTime = new Date(now.getTime() - 10_000).toISOString();
-  const edition = xEditionUrl(date);
+  const editions = [xEditionUrl(date), xLegacyEditionUrl(date)];
   do {
     const page = await deps.client.ownPosts(startTime, endTime, token);
     const matched = page.posts.find((post) =>
-      post.entities?.urls?.some((url) => url.expanded_url === edition),
+      post.entities?.urls?.some((url) => editions.includes(url.expanded_url ?? '')),
     );
     if (matched) {
       if (!/^\d+$/.test(matched.id)) throw new Error('X returned an invalid post ID');

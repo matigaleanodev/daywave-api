@@ -18,7 +18,10 @@ export const X_POST_MAX_WEIGHT = 280;
 /** X acorta toda URL a t.co: cada una pesa 23, sin importar su largo. */
 export const X_URL_WEIGHT = 23;
 
-export const xEditionUrl = (date: string) => `https://daywave.matiasgaleano.dev/tracks/${date}`;
+export const xEditionUrl = (date: string) => `https://daywave.club/tracks/${date}`;
+/** Enlace con el dominio anterior, presente en posts publicados antes del cambio. */
+export const xLegacyEditionUrl = (date: string) =>
+  `https://daywave.matiasgaleano.dev/tracks/${date}`;
 
 // Solo se admite el enlace permanente. Detecta URLs explícitas y dominios en el texto editorial
 // o en los metadatos, antes de sumar el peso reservado para la única URL de la composición.

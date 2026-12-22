@@ -160,8 +160,11 @@ describe('orígenes CORS', () => {
           })[key],
         {},
       );
-      // Producción solo acepta el dominio público del frontend.
-      expect(resolved.corsAllowedOrigins).toEqual(['https://daywave.matiasgaleano.dev']);
+      // Producción solo acepta el dominio público del frontend y el anterior, que redirige al nuevo.
+      expect(resolved.corsAllowedOrigins).toEqual([
+        'https://daywave.club',
+        'https://daywave.matiasgaleano.dev',
+      ]);
       // Activarlas es una decisión explícita (cambio revisado en este archivo), no un default.
       expect(config).not.toHaveProperty('scheduleEnabled');
       expect(config.playlistScheduleEnabled).toBe(true);

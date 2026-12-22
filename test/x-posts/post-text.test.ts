@@ -16,7 +16,7 @@ const SLIDE_AWAY: XPostSource = {
   releaseYear: 1994,
   note: 'Chosen for the way it builds: a love song that keeps rising until the guitars and the vocal fill every corner of the room.',
 };
-const URL = 'https://daywave.matiasgaleano.dev/tracks/2027-03-04';
+const URL = 'https://daywave.club/tracks/2027-03-04';
 const HEADER = 'Slide Away · Oasis (1994)';
 const TAGS = '#Oasis #DefinitelyMaybe #SlideAway';
 
@@ -235,9 +235,7 @@ describe('composeXPost', () => {
   });
 
   it('exige un enlace HTTPS a una edición', () => {
-    expect(() =>
-      composeXPost(SLIDE_AWAY, 'http://daywave.matiasgaleano.dev/tracks/2027-03-04'),
-    ).toThrow();
-    expect(() => composeXPost(SLIDE_AWAY, 'https://daywave.matiasgaleano.dev/')).toThrow();
+    expect(() => composeXPost(SLIDE_AWAY, 'http://daywave.club/tracks/2027-03-04')).toThrow();
+    expect(() => composeXPost(SLIDE_AWAY, 'https://daywave.club/')).toThrow();
   });
 });

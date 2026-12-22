@@ -23,7 +23,7 @@ describe('reconcileXEdition', () => {
         {
           id: '42',
           entities: {
-            urls: [{ expanded_url: 'https://daywave.matiasgaleano.dev/tracks/2027-01-02' }],
+            urls: [{ expanded_url: 'https://daywave.club/tracks/2027-01-02' }],
           },
         },
       ],
@@ -34,6 +34,20 @@ describe('reconcileXEdition', () => {
       state,
       expect.objectContaining({ status: 'POSTED' }),
     );
+  });
+
+  it('adopta un post publicado con el enlace del dominio anterior', async () => {
+    const deps = dependencies({
+      posts: [
+        {
+          id: '43',
+          entities: {
+            urls: [{ expanded_url: 'https://daywave.matiasgaleano.dev/tracks/2027-01-02' }],
+          },
+        },
+      ],
+    });
+    expect(await reconcileXEdition(deps, date)).toMatchObject({ status: 'POSTED', postId: '43' });
   });
 
   it('habilita un nuevo intento solo tras una lectura completa y al menos 15 minutos', async () => {

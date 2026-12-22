@@ -287,7 +287,7 @@ describe('notas de X', () => {
     expect(output()).toContain('2027-02-01 · 032 · Tema 1 · Artista art_1');
     expect(output()).toContain('pendiente de aprobación');
     expect(output()).toContain(X_NOTE);
-    expect(output()).toContain('https://daywave.matiasgaleano.dev/tracks/2027-02-01');
+    expect(output()).toContain('https://daywave.club/tracks/2027-02-01');
     expect(await run('x-note', id, '--approve', '--expected-x-revision=1', '--write')).toBe(0);
     expect(await run('x-text', '2027-02-01', '--json')).toBe(0);
     expect(JSON.parse(output())).toMatchObject({ status: 'approved', ready: true });

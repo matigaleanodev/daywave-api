@@ -99,7 +99,7 @@ describe('X sin datos de Spotify (cero persistencia)', () => {
     const preview = await previewXEdition(deps, date);
     expect(preview.ok).toBe(true);
     const text = preview.ok ? preview.text : '';
-    expect(text).toContain(`https://daywave.matiasgaleano.dev/tracks/${date}`);
+    expect(text).toContain(`https://daywave.club/tracks/${date}`);
     expect(text).not.toMatch(/spotify/i);
     await publishXEdition(deps, date);
     expect(JSON.stringify(deps.client.publish.mock.calls)).not.toMatch(/spotify/i);

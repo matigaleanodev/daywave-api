@@ -12,7 +12,7 @@ Daywave shares each daily edition on X. A post explains why Daywave chose that s
 {English X note}
 
 #{Artist} #{Album} #{Song}
-https://daywave.matiasgaleano.dev/tracks/YYYY-MM-DD
+https://daywave.club/tracks/YYYY-MM-DD
 ```
 
 - **Header:** song title, artist and release year from the catalog.

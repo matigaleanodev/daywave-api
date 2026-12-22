@@ -12,7 +12,7 @@ const base: SocialEdition = {
   album: 'Blood Sugar Sex Magik',
   releaseYear: 1991,
   note: 'A note long enough to be a valid English editorial note for the edition.',
-  permalink: 'https://daywave.matiasgaleano.dev/en/tracks/2027-01-01',
+  permalink: 'https://daywave.club/en/tracks/2027-01-01',
 };
 const song = {
   title: 'Under the Bridge',

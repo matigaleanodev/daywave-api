@@ -31,7 +31,7 @@ export interface ComposedArt {
   titleLines: string[];
 }
 
-export const SOCIAL_DOMAIN = 'daywave.matiasgaleano.dev';
+export const SOCIAL_DOMAIN = 'daywave.club';
 const SLOGAN = 'One day. One song. One world.';
 /** Año con folio. Fuera de él, la web conserva la fecha y omite el número (DESIGN.md). */
 const FOLIO_YEAR = '2027';
