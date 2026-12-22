@@ -30,7 +30,7 @@ describe('composeSocialArt', () => {
     expect(art.svg).toContain('>Blood Sugar Sex Magik · 1991<');
     expect(art.svg.match(/>001</g)).toHaveLength(1);
     expect(art.svg).toContain('>One day. One song. One world.<');
-    expect(art.svg).toContain('>daywave.matiasgaleano.dev<');
+    expect(art.svg).toContain('>daywave.club<');
     expect(art.degraded).toBeUndefined();
   });
 

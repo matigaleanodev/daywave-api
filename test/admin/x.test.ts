@@ -53,7 +53,7 @@ describe('09b: próximas diez publicaciones de X', () => {
       protection: 'protected',
     });
     expect(next.posts[0].text).toContain(X_NOTE);
-    expect(next.posts[0].text).toContain(`https://daywave.matiasgaleano.dev/tracks/${FROM}`);
+    expect(next.posts[0].text).toContain(`https://daywave.club/tracks/${FROM}`);
     expect(next.posts[0].weight).toBeLessThanOrEqual(280);
     expect(next.posts[1]).toMatchObject({ status: 'pending', ready: false });
     expect(next.posts[5]).toMatchObject({ status: 'incomplete', ready: false });

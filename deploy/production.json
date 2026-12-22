@@ -1,5 +1,5 @@
 {
-  "corsAllowedOrigins": ["https://daywave.matiasgaleano.dev"],
+  "corsAllowedOrigins": ["https://daywave.club", "https://daywave.matiasgaleano.dev"],
   "playlistScheduleEnabled": true,
   "xPostScheduleEnabled": false,
   "editorialScheduleEnabled": true,

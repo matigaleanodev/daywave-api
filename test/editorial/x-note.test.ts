@@ -9,7 +9,7 @@ const DATE = '2027-02-01';
 const X_NOTE = 'A song picked for this test, with a short note written only for X.';
 const HEADER = 'Tema 1 · Artista art_1 (1990)';
 const TAGS = '#ArtistaArt1 #Disco1 #Tema1';
-const URL = `https://daywave.matiasgaleano.dev/tracks/${DATE}`;
+const URL = `https://daywave.club/tracks/${DATE}`;
 /** Peso fijo del post de la obra 1 sin nota: encabezado, saltos, hashtags y URL. */
 const FIXED = HEADER.length + 2 + 2 + TAGS.length + 1 + X_URL_WEIGHT;
 

@@ -45,11 +45,9 @@ const day = (date: string) =>
 
 describe('editionPermalink', () => {
   it('usa las rutas en inglés de la web', () => {
-    expect(editionPermalink('2027-01-02')).toBe(
-      'https://daywave.matiasgaleano.dev/en/tracks/2027-01-02',
-    );
+    expect(editionPermalink('2027-01-02')).toBe('https://daywave.club/en/tracks/2027-01-02');
     expect(editionPermalink(`2027-01-02#${EXTRA_ID}`)).toBe(
-      `https://daywave.matiasgaleano.dev/en/extras/2027-01-02/${EXTRA_ID}`,
+      `https://daywave.club/en/extras/2027-01-02/${EXTRA_ID}`,
     );
   });
 });
@@ -77,7 +75,7 @@ describe('dueEditions', () => {
         album: 'Album',
         releaseYear: 1990,
         note: NOTE_EN,
-        permalink: 'https://daywave.matiasgaleano.dev/en/tracks/2027-01-02',
+        permalink: 'https://daywave.club/en/tracks/2027-01-02',
       },
     });
   });
@@ -135,7 +133,7 @@ describe('dueEditions', () => {
       edition: {
         kind: 'extra',
         editionDate: '2027-01-02',
-        permalink: `https://daywave.matiasgaleano.dev/en/extras/2027-01-02/${EXTRA_ID}`,
+        permalink: `https://daywave.club/en/extras/2027-01-02/${EXTRA_ID}`,
         note: NOTE_EN,
       },
     });

@@ -3,6 +3,7 @@
  * (`UNKNOWN`) quedó publicado, buscando entre las publicaciones propias por el enlace permanente.
  */
 import type { ChannelDependencies, ChannelResult } from './distribute.ts';
+import { legacyPermalink } from './edition.ts';
 import type { ProviderDiagnostic } from './provider-diagnostic.ts';
 import type { DistributionRef, DistributionScope } from './store.ts';
 import { SocialRequestError, type SocialChannelClient, type SocialEdition } from './types.ts';
@@ -33,12 +34,13 @@ export async function reconcileChannel(
   }
 
   const firstAttempt = Date.parse(current.createdAt ?? current.updatedAt);
+  const since = new Date(firstAttempt - SEARCH_MARGIN_MS).toISOString();
+  // Una reserva anterior al cambio de dominio pudo publicarse con el enlace del dominio anterior.
+  const legacy = legacyPermalink(edition.permalink);
   let found;
   try {
-    found = await client.findPublished(
-      edition.permalink,
-      new Date(firstAttempt - SEARCH_MARGIN_MS).toISOString(),
-    );
+    found = await client.findPublished(edition.permalink, since);
+    if (!found && legacy) found = await client.findPublished(legacy, since);
   } catch (error) {
     if (!(error instanceof SocialRequestError)) throw error;
     return {

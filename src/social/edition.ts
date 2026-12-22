@@ -21,7 +21,16 @@ import type { TrackRepository } from '../tracks/repository.ts';
 import type { DailyTrack } from '../tracks/types.ts';
 import type { SocialEdition } from './types.ts';
 
-export const SITE_ORIGIN = 'https://daywave.matiasgaleano.dev';
+export const SITE_ORIGIN = 'https://daywave.club';
+/** Dominio anterior: redirige al actual y aparece en publicaciones hechas antes del cambio. */
+export const LEGACY_SITE_ORIGIN = 'https://daywave.matiasgaleano.dev';
+
+/** El mismo enlace con el dominio anterior, para reconocer publicaciones previas al cambio. */
+export function legacyPermalink(permalink: string): string | undefined {
+  return permalink.startsWith(`${SITE_ORIGIN}/`) || permalink === SITE_ORIGIN
+    ? LEGACY_SITE_ORIGIN + permalink.slice(SITE_ORIGIN.length)
+    : undefined;
+}
 
 export function editionPermalink(key: string): string {
   const [date, id] = key.split('#');

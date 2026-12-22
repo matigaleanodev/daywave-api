@@ -150,7 +150,7 @@ La configuración del despliegue está versionada en [`deploy/production.json`](
 
 ```json
 {
-  "corsAllowedOrigins": ["https://daywave.matiasgaleano.dev"],
+  "corsAllowedOrigins": ["https://daywave.club", "https://daywave.matiasgaleano.dev"],
   "playlistScheduleEnabled": false,
   "xPostScheduleEnabled": false,
   "editorialScheduleEnabled": false,
@@ -350,7 +350,7 @@ CLIs privados con un `AWS_PROFILE` autorizado; solo los casos de uso editoriales
 - Orígenes con forma `esquema://host[:puerto]`, sin ruta ni barra final; los duplicados se ignoran.
 - `*` se rechaza. Se exige `https`, salvo `http` para `localhost` / `127.0.0.1`.
 - Lista vacía = sin configuración CORS.
-- El archivo tiene la lista **completa** de orígenes de producción: solo el dominio público del frontend. El desarrollo local del frontend usa fixtures o una API local, no la de producción.
+- El archivo tiene la lista **completa** de orígenes de producción: el dominio público del frontend (`daywave.club`) y el anterior (`daywave.matiasgaleano.dev`), que redirige al nuevo. El desarrollo local del frontend usa fixtures o una API local, no la de producción.
 
 Probalo con `curl -i -H "Origin: https://<origen>" <url-api>/api/tracks` y buscá `access-control-allow-origin`.
 

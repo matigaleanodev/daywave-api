@@ -42,7 +42,7 @@ const LIMITS: Record<SocialChannel, number> = {
 };
 
 const LAUNCH = 'Daywave launches January 1, 2027.';
-const PERMALINK = /^https:\/\/daywave\.matiasgaleano\.dev(?:\/\S*)?$/;
+const PERMALINK = /^https:\/\/daywave\.club(?:\/\S*)?$/;
 
 export type SocialTextResult =
   | { ok: true; text: string }
@@ -96,7 +96,7 @@ export function composeSocialText(
   edition: SocialEdition,
 ): SocialTextResult {
   if (!PERMALINK.test(edition.permalink)) {
-    throw new Error('permalink must be an HTTPS link to daywave.matiasgaleano.dev');
+    throw new Error('permalink must be an HTTPS link to daywave.club');
   }
   const title = edition.title?.trim();
   const artist = edition.artist?.trim();
