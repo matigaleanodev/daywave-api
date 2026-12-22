@@ -2,6 +2,10 @@
 
 [English](CHANGELOG.md)
 
+## 1.7.1
+
+- Daywave pasa a `daywave.club`: la API lo acepta por CORS junto al dominio anterior, que redirige al nuevo, y los enlaces en redes y en X y el dominio de la imagen social lo usan. La reconciliación de Meta y X también reconoce publicaciones hechas con el enlace anterior.
+
 ## 1.7.0
 
 - Habilita los schedulers de la sincronización de la playlist y de la distribución en Meta (Instagram, Threads y Facebook). X sigue manual. Nada se publica antes de la fecha de cada edición: las redes esperan a que la fecha empiece en todas las zonas y la playlist solo agrega días terminados.

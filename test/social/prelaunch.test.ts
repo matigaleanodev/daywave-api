@@ -31,7 +31,7 @@ describe('buildPrelaunchEdition', () => {
         kind: 'prelaunch',
         editionDate: '2026-12-20',
         ...sample,
-        permalink: 'https://daywave.matiasgaleano.dev/en#prelaunch-daily-format-1',
+        permalink: 'https://daywave.club/en#prelaunch-daily-format-1',
         prelaunch: { format: 'daily', label: PRELAUNCH_LABEL },
       },
     });

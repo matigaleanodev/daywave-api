@@ -8,7 +8,7 @@
 ![AWS CDK](https://img.shields.io/badge/AWS_CDK-2-FF9900?style=flat-square&logo=amazonwebservices&logoColor=white)
 ![DynamoDB](https://img.shields.io/badge/DynamoDB-4053D6?style=flat-square&logo=amazondynamodb&logoColor=white)
 
-Serverless backend for [Daywave](https://daywave.matiasgaleano.dev): a read-only public API that publishes one song per day, the same for every visitor, plus the scheduled jobs and protected editorial operation behind it. The web app lives in [daywave](https://github.com/matigaleanodev/daywave).
+Serverless backend for [Daywave](https://daywave.club): a read-only public API that publishes one song per day, the same for every visitor, plus the scheduled jobs and protected editorial operation behind it. The web app lives in [daywave](https://github.com/matigaleanodev/daywave).
 
 [Español](README.es.md) · [Changelog](CHANGELOG.md)
 

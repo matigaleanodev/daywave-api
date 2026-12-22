@@ -12,7 +12,7 @@ Daywave comparte cada edición diaria en X. Cada publicación explica por qué D
 {nota de X en inglés}
 
 #{Artista} #{Álbum} #{Canción}
-https://daywave.matiasgaleano.dev/tracks/AAAA-MM-DD
+https://daywave.club/tracks/AAAA-MM-DD
 ```
 
 - **Encabezado:** título, artista y año de lanzamiento del catálogo.

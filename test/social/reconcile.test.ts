@@ -54,6 +54,23 @@ describe('reconcileChannel', () => {
     expect(world.client.published).toHaveLength(1);
   });
 
+  it('reconoce una publicación hecha con el enlace del dominio anterior', async () => {
+    const world = setup();
+    world.client.next((post) => {
+      world.client.land({
+        ...post,
+        text: post.text.replace('https://daywave.club/', 'https://daywave.matiasgaleano.dev/'),
+      });
+      throw new SocialRequestError('AMBIGUOUS');
+    });
+    await publishToChannel(world.deps, world.client, socialEdition(), 'official');
+    world.advance(RECONCILE_WAIT_MS);
+    await expect(
+      reconcileChannel(world.deps, world.client, socialEdition(), 'official'),
+    ).resolves.toMatchObject({ status: 'POSTED', postId: 'threads-1' });
+    expect(world.client.published).toHaveLength(1);
+  });
+
   it('si no se publicó queda reintentable y el siguiente intento publica una sola vez', async () => {
     const world = setup();
     await ambiguous(world, false);

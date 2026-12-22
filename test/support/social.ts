@@ -20,7 +20,7 @@ export function socialEdition(overrides: Partial<SocialEdition> = {}): SocialEdi
     album: 'Album',
     releaseYear: 1995,
     note: NOTE_EN,
-    permalink: 'https://daywave.matiasgaleano.dev/en/tracks/2027-01-02',
+    permalink: 'https://daywave.club/en/tracks/2027-01-02',
     ...overrides,
   };
 }

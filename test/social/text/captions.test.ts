@@ -20,7 +20,7 @@ const daily: SocialEdition = {
   album: 'Blood Sugar Sex Magik',
   releaseYear: 1991,
   note,
-  permalink: 'https://daywave.matiasgaleano.dev/en/tracks/2027-01-01',
+  permalink: 'https://daywave.club/en/tracks/2027-01-01',
 };
 
 const extra: SocialEdition = {
@@ -29,7 +29,7 @@ const extra: SocialEdition = {
   kind: 'extra',
   editionDate: '2027-01-08',
   folio: undefined,
-  permalink: 'https://daywave.matiasgaleano.dev/en/extras/2027-01-08/ext_abcdefABCDEF',
+  permalink: 'https://daywave.club/en/extras/2027-01-08/ext_abcdefABCDEF',
 };
 
 const prelaunch: SocialEdition = {
@@ -38,7 +38,7 @@ const prelaunch: SocialEdition = {
   kind: 'prelaunch',
   editionDate: '2026-12-20',
   folio: undefined,
-  permalink: 'https://daywave.matiasgaleano.dev/en',
+  permalink: 'https://daywave.club/en',
   prelaunch: { format: 'daily', label: 'Prelaunch test' },
 };
 
@@ -55,7 +55,7 @@ describe('composeSocialText', () => {
       album: 'Pocket Park',
       releaseYear: 1979,
       note: 'Listen for how the backing voices answer the chorus.',
-      permalink: 'https://daywave.matiasgaleano.dev/en#prelaunch-romanized',
+      permalink: 'https://daywave.club/en#prelaunch-romanized',
       romanized: { title: 'Mayonaka no Door', artist: 'Miki Matsubara' },
     };
     const instagram = composeSocialText('instagram', edition);
@@ -82,7 +82,7 @@ describe('composeSocialText', () => {
         '',
         note,
         '',
-        'https://daywave.matiasgaleano.dev/en/tracks/2027-01-01',
+        'https://daywave.club/en/tracks/2027-01-01',
         '',
         '#RedHotChiliPeppers #BloodSugarSexMagik #UnderTheBridge',
       ].join('\n'),
@@ -199,7 +199,7 @@ describe('composeSocialText', () => {
     expect(() =>
       composeSocialText('instagram', {
         ...daily,
-        permalink: 'http://daywave.matiasgaleano.dev/en',
+        permalink: 'http://daywave.club/en',
       }),
     ).toThrow();
   });

@@ -37,7 +37,7 @@ function world() {
 }
 
 const post = {
-  text: 'Song · Artist\nhttps://daywave.matiasgaleano.dev/en/tracks/2027-01-02',
+  text: 'Song · Artist\nhttps://daywave.club/en/tracks/2027-01-02',
   image: { url: 'https://img.test/a.jpg', alt: 'Song' },
 };
 

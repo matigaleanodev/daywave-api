@@ -150,7 +150,7 @@ Deployment configuration is versioned in [`deploy/production.json`](deploy/produ
 
 ```json
 {
-  "corsAllowedOrigins": ["https://daywave.matiasgaleano.dev"],
+  "corsAllowedOrigins": ["https://daywave.club", "https://daywave.matiasgaleano.dev"],
   "playlistScheduleEnabled": false,
   "xPostScheduleEnabled": false,
   "editorialScheduleEnabled": false,
@@ -350,7 +350,7 @@ Private CLIs with an authorized `AWS_PROFILE`; only the editorial use cases are 
 - Origins as `scheme://host[:port]`, no path or trailing slash; duplicates are ignored.
 - `*` is rejected. `https` is required, except `http` for `localhost` / `127.0.0.1`.
 - Empty list = no CORS configuration.
-- The file holds the **complete** list of production origins: only the public frontend domain. Local frontend development uses fixtures or a local API, not production.
+- The file holds the **complete** list of production origins: the public frontend domain (`daywave.club`) and the previous one (`daywave.matiasgaleano.dev`), which redirects to it. Local frontend development uses fixtures or a local API, not production.
 
 Test with `curl -i -H "Origin: https://<origin>" <api-url>/api/tracks` and look for `access-control-allow-origin`.
 
