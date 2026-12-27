@@ -7,7 +7,6 @@ import { ADMIN_ROUTE_KEYS } from '../../src/admin/route-table.ts';
 import { createRoutes, type ApiDependencies } from '../../src/api/routes.ts';
 import {
   ADMIN_API_NAME,
-  ALARM_PREFIX,
   ALERTS_TOPIC_NAME,
   API_NAME,
   EDITORIAL_SCHEDULE_NAME,
@@ -232,36 +231,10 @@ describe('Tracks365ApiStack', () => {
     });
   });
 
-  it('alarma de errores por cada proceso programado, al tópico de avisos y sin IAM', () => {
+  it('no declara alarmas de CloudWatch y conserva el tópico de avisos', () => {
     const template = synth();
-    const alarms = Object.values(template.findResources('AWS::CloudWatch::Alarm')).map(
-      (alarm) => alarm.Properties as Record<string, unknown>,
-    );
-    expect(alarms.map((a) => a.AlarmName).sort()).toEqual(
-      [FUNCTIONS.editorial, FUNCTIONS.playlist, FUNCTIONS.xpost, FUNCTIONS.social]
-        .map((name) => `${name}-errors`)
-        .sort(),
-    );
-    const topic = Object.keys(template.findResources('AWS::SNS::Topic'));
-    expect(topic).toHaveLength(1);
-    for (const alarm of alarms) {
-      expect(String(alarm.AlarmName).startsWith(ALARM_PREFIX)).toBe(true);
-      expect(alarm).toMatchObject({
-        MetricName: 'Errors',
-        Namespace: 'AWS/Lambda',
-        Statistic: 'Sum',
-        Period: 300,
-        Threshold: 1,
-        EvaluationPeriods: 1,
-        ComparisonOperator: 'GreaterThanOrEqualToThreshold',
-        TreatMissingData: 'notBreaching',
-        AlarmActions: [{ Ref: topic[0] }],
-      });
-      expect(alarm.OKActions).toBeUndefined();
-    }
-    // La acción de SNS no agrega una política al tópico ni otro IAM.
-    template.resourceCountIs('AWS::SNS::TopicPolicy', 0);
-    template.resourceCountIs('AWS::SNS::Subscription', 0);
+    template.resourceCountIs('AWS::CloudWatch::Alarm', 0);
+    template.resourceCountIs('AWS::SNS::Topic', 1);
   });
 
   it('configura CORS desde la configuración y lo omite si está vacía', () => {
@@ -279,15 +252,12 @@ describe('Tracks365ApiStack', () => {
     );
   });
 
-  it('no incluye el generador legado: ni su Lambda, ni su Scheduler, ni su alarma', () => {
+  it('no incluye el generador legado: ni su Lambda ni su Scheduler', () => {
     const template = synth();
     const names = (type: string, key: string) =>
       Object.values(template.findResources(type)).map((r) => r.Properties[key] as unknown);
     expect(names('AWS::Lambda::Function', 'FunctionName')).not.toContain(RETIRED_GENERATE_FUNCTION);
     expect(names('AWS::Scheduler::Schedule', 'Name')).not.toContain(RETIRED_DAILY_SCHEDULE_NAME);
-    expect(names('AWS::CloudWatch::Alarm', 'AlarmName')).not.toContain(
-      `${RETIRED_GENERATE_FUNCTION}-errors`,
-    );
     expect(names('AWS::Logs::LogGroup', 'LogGroupName')).not.toContain(
       `/aws/lambda/${RETIRED_GENERATE_FUNCTION}`,
     );
