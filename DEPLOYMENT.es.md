@@ -371,4 +371,4 @@ Los datos no forman parte de ningún rollback: la tabla tiene `DeletionPolicy: R
 
 ## Alarmas
 
-El stack tiene una alarma por cada Lambda de procesos programados (`tracks365-api-{playlist,xpost,editorial,social}-errors`, cualquier error en cinco minutos) que avisa al tópico de avisos.
+El stack no declara alarmas de CloudWatch. Los errores de las funciones se revisan en sus logs y en las métricas básicas de Lambda. El tópico de avisos sigue recibiendo los avisos editoriales.
