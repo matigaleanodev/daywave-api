@@ -2,6 +2,10 @@
 
 [Español](CHANGELOG.es.md)
 
+## 1.7.2
+
+- Removes the four CloudWatch alarms of the scheduled jobs. Functions, logs, schedulers and the alerts topic do not change.
+
 ## 1.7.1
 
 - Daywave moves to `daywave.club`: the API accepts it by CORS alongside the previous domain, which redirects to it, and social and X links and the social image domain use it. Meta and X reconciliation also recognizes posts made with the previous link.

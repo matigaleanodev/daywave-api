@@ -2,6 +2,10 @@
 
 [English](CHANGELOG.md)
 
+## 1.7.2
+
+- Retira las cuatro alarmas de CloudWatch de los procesos programados. Funciones, logs, schedulers y el tópico de avisos no cambian.
+
 ## 1.7.1
 
 - Daywave pasa a `daywave.club`: la API lo acepta por CORS junto al dominio anterior, que redirige al nuevo, y los enlaces en redes y en X y el dominio de la imagen social lo usan. La reconciliación de Meta y X también reconoce publicaciones hechas con el enlace anterior.

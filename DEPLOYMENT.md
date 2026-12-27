@@ -371,4 +371,4 @@ Data is never part of a rollback: the table has `DeletionPolicy: Retain` and poi
 
 ## Alarms
 
-The stack has one alarm per scheduled job Lambda (`tracks365-api-{playlist,xpost,editorial,social}-errors`, any error in five minutes) that notifies the alerts topic.
+The stack declares no CloudWatch alarms. Function errors show up in their logs and in the basic Lambda metrics. The alerts topic keeps receiving the editorial notices.
