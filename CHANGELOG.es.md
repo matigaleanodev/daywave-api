@@ -2,6 +2,11 @@
 
 [English](CHANGELOG.md)
 
+## 1.8.0
+
+- Agrega endpoints públicos de Cover Art Archive para las canciones del día y los extras. La tapa se ofrece cuando el grupo de lanzamiento de MusicBrainz coincide con el álbum de la edición.
+- Usa la tapa verificada en el arte para redes, con la funda de Daywave como respaldo.
+
 ## 1.7.2
 
 - Retira las cuatro alarmas de CloudWatch de los procesos programados. Funciones, logs, schedulers y el tópico de avisos no cambian.
