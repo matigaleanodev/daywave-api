@@ -6,15 +6,17 @@
 
 Public, read-only, unauthenticated API. Explicit routes, no wildcards. Editorial operations go through a separate API with IAM authorization ([editorial model](editorial.md#protected-admin-api)).
 
-| Method | Path                            | Description                                  |
-| ------ | ------------------------------- | -------------------------------------------- |
-| GET    | `/api/tracks/today`             | Track for today in the requested zone        |
-| GET    | `/api/tracks/:date`             | Track for a date (`YYYY-MM-DD`)              |
-| GET    | `/api/tracks/:date/spotify`     | Spotify playback for that track              |
-| GET    | `/api/tracks`                   | History, newest first, cursor-paginated      |
-| GET    | `/api/extras`                   | Published special editions, cursor-paginated |
-| GET    | `/api/extras/:date/:id`         | One published special edition                |
-| GET    | `/api/extras/:date/:id/spotify` | Spotify playback for that special edition    |
+| Method | Path                              | Description                                  |
+| ------ | --------------------------------- | -------------------------------------------- |
+| GET    | `/api/tracks/today`               | Track for today in the requested zone        |
+| GET    | `/api/tracks/:date`               | Track for a date (`YYYY-MM-DD`)              |
+| GET    | `/api/tracks/:date/spotify`       | Spotify playback for that track              |
+| GET    | `/api/tracks/:date/cover-art`     | MusicBrainz album of that track (its cover)  |
+| GET    | `/api/tracks`                     | History, newest first, cursor-paginated      |
+| GET    | `/api/extras`                     | Published special editions, cursor-paginated |
+| GET    | `/api/extras/:date/:id`           | One published special edition                |
+| GET    | `/api/extras/:date/:id/spotify`   | Spotify playback for that special edition    |
+| GET    | `/api/extras/:date/:id/cover-art` | MusicBrainz album of that special edition    |
 
 All routes accept `timezone` (optional): an IANA time zone name such as `Europe/Madrid`. It defaults to `UTC` when omitted. It decides which dates are already public for that caller, so `today` is the caller's local date and neither a direct query, the history nor a cursor ever returns a later date. Offsets such as `+03:00`, unknown zones and an empty value are rejected with `INVALID_QUERY_PARAMETER`.
 
@@ -41,6 +43,8 @@ Special editions are extra songs for a date, outside the daily track; the `/api/
 The response carries `Cache-Control: no-store`. When there is no available, unambiguous match, or Spotify does not respond, the response is `503 PLAYBACK_UNAVAILABLE` with a generic message; clients may retry later.
 
 Daywave stores no data that comes from Spotify (IDs, URLs, covers, raw availability or API responses) in its database, files or logs; it keeps only its own verdicts (whether the identified recording was playable at the last check). In the API, the only copy is an in-memory cache in each instance (`src/links/resolution-cache.ts`): an available match for up to 10 minutes and a negative verdict (no match, not playable or ambiguous) for up to 2 minutes, never technical failures, lost with the instance. These are the minimum lifetimes that still avoid one Spotify search per view, under the temporary caching allowed by Spotify's Developer Terms (IV.3(2)(a) and IV.3(1)(a)).
+
+`GET /api/tracks/:date/cover-art` and `GET /api/extras/:date/:id/cover-art` follow the same visibility rules and return `{ "data": { "releaseGroupMbid": "..." } }`: the MusicBrainz release group that the catalog's album and year rule chose for the edition's recording, only when its title matches the edition's album (ignoring case, accents and punctuation). The image is the release group's front on Cover Art Archive. Without a confirmed album the response is `404 COVER_ART_NOT_FOUND`; a catalog read failure is `503 COVER_ART_UNAVAILABLE`. Nothing comes from Spotify. The site serves the cover in its link previews and the social art puts it on the sleeve.
 
 `limit` is an integer between 1 and 100 (default 30). `cursor` is opaque: request the next page with the `nextCursor` you received.
 

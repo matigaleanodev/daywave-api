@@ -14,6 +14,7 @@ import {
   SOCIAL_ART_WIDTH,
   type SocialArtDegradation,
   type SocialArtInput,
+  type SocialCover,
   type SocialSong,
 } from './types.ts';
 
@@ -93,6 +94,9 @@ function validate(input: SocialArtInput) {
     throw new Error('Año de publicación inválido para el arte social');
   }
 }
+
+const coverDataUri = (cover: SocialCover) =>
+  `data:${cover.contentType};base64,${Buffer.from(cover.bytes).toString('base64')}`;
 
 const canvas = (inner: string) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="${SOCIAL_ART_WIDTH}" height="${SOCIAL_ART_HEIGHT}" viewBox="0 0 ${SOCIAL_ART_WIDTH} ${SOCIAL_ART_HEIGHT}">` +
@@ -266,6 +270,7 @@ function composeEdition(
     width: artWidth,
     special: head.special,
     label: 'DAYWAVE · ONE DAY. ONE SONG. ONE WORLD. · ',
+    ...('cover' in input && input.cover && { cover: coverDataUri(input.cover) }),
     measure: tools.measure,
   });
 

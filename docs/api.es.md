@@ -6,15 +6,17 @@
 
 API pública, de solo lectura y sin autenticación. Rutas explícitas, sin comodines. La operación editorial usa una API aparte con autorización IAM ([modelo editorial](editorial.es.md#api-protegida)).
 
-| Método | Ruta                            | Descripción                                   |
-| ------ | ------------------------------- | --------------------------------------------- |
-| GET    | `/api/tracks/today`             | Canción de hoy en la zona solicitada          |
-| GET    | `/api/tracks/:date`             | Canción de una fecha (`YYYY-MM-DD`)           |
-| GET    | `/api/tracks/:date/spotify`     | Reproducción en Spotify de esa canción        |
-| GET    | `/api/tracks`                   | Historial, más reciente primero, con cursor   |
-| GET    | `/api/extras`                   | Extraordinarias publicadas, con cursor        |
-| GET    | `/api/extras/:date/:id`         | Una extraordinaria publicada                  |
-| GET    | `/api/extras/:date/:id/spotify` | Reproducción en Spotify de esa extraordinaria |
+| Método | Ruta                              | Descripción                                   |
+| ------ | --------------------------------- | --------------------------------------------- |
+| GET    | `/api/tracks/today`               | Canción de hoy en la zona solicitada          |
+| GET    | `/api/tracks/:date`               | Canción de una fecha (`YYYY-MM-DD`)           |
+| GET    | `/api/tracks/:date/spotify`       | Reproducción en Spotify de esa canción        |
+| GET    | `/api/tracks/:date/cover-art`     | Disco de MusicBrainz de esa canción (su tapa) |
+| GET    | `/api/tracks`                     | Historial, más reciente primero, con cursor   |
+| GET    | `/api/extras`                     | Extraordinarias publicadas, con cursor        |
+| GET    | `/api/extras/:date/:id`           | Una extraordinaria publicada                  |
+| GET    | `/api/extras/:date/:id/spotify`   | Reproducción en Spotify de esa extraordinaria |
+| GET    | `/api/extras/:date/:id/cover-art` | Disco de MusicBrainz de esa extraordinaria    |
 
 Todas las rutas aceptan `timezone` (opcional): un nombre de zona IANA como `Europe/Madrid`. Sin él rige `UTC`. Define qué fechas ya son públicas para quien consulta: `today` es su fecha local y ni la consulta directa, ni el historial, ni un cursor devuelven una fecha posterior. Se rechazan con `INVALID_QUERY_PARAMETER` los desplazamientos como `+03:00`, las zonas desconocidas y el valor vacío.
 
@@ -41,6 +43,8 @@ Las ediciones extraordinarias son canciones adicionales de una fecha, aparte de 
 La respuesta lleva `Cache-Control: no-store`. Si no hay una coincidencia disponible y sin dudas, o Spotify no responde, la respuesta es `503 PLAYBACK_UNAVAILABLE` con un mensaje genérico; el cliente puede reintentar más tarde.
 
 Daywave no guarda ningún dato que provenga de Spotify (IDs, URL, portadas, disponibilidad cruda ni respuestas de su API) en la base de datos, archivos ni logs; solo conserva sus propios veredictos (si la grabación identificada se pudo reproducir en el último control). En la API, la única copia es una caché en la memoria de cada instancia (`src/links/resolution-cache.ts`): una coincidencia disponible hasta 10 minutos y un veredicto negativo (sin coincidencia, no reproducible o ambiguo) hasta 2 minutos, nunca las fallas técnicas, y se pierde con la instancia. Son los plazos mínimos que siguen evitando una búsqueda en Spotify por cada vista, dentro de la caché temporal que permiten los Developer Terms de Spotify (IV.3(2)(a) y IV.3(1)(a)).
+
+`GET /api/tracks/:date/cover-art` y `GET /api/extras/:date/:id/cover-art` siguen las mismas reglas de visibilidad y devuelven `{ "data": { "releaseGroupMbid": "..." } }`: el release group de MusicBrainz que eligió la regla de álbum y año del catálogo para la grabación de la edición, solo si su título coincide con el álbum de la edición (sin distinguir mayúsculas, acentos ni puntuación). La imagen es la tapa frontal de ese release group en Cover Art Archive. Sin disco confirmado la respuesta es `404 COVER_ART_NOT_FOUND`; una falla al leer el catálogo, `503 COVER_ART_UNAVAILABLE`. Nada viene de Spotify. La web usa la tapa en sus vistas previas de enlaces y el arte social la pone en la funda.
 
 `limit` es un entero entre 1 y 100 (por defecto 30). `cursor` es un valor opaco: se pide la página siguiente con el `nextCursor` recibido.
 

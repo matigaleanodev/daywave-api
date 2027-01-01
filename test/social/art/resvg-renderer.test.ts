@@ -1,3 +1,4 @@
+import jpeg from 'jpeg-js';
 import { describe, expect, it } from 'vitest';
 import { loadSocialArtRendererFromDisk } from '../../../src/social/art/resvg-renderer.ts';
 
@@ -64,5 +65,32 @@ describe('renderizador con resvg', () => {
       album: 'Γράμμα',
     });
     expect(image.degraded).toBeUndefined();
+  });
+
+  it('pone la tapa del disco en la funda cuando la hay', () => {
+    // Tapa sintética: un cuadrado rojo liso.
+    const side = 64;
+    const data = Buffer.alloc(side * side * 4);
+    for (let i = 0; i < data.length; i += 4) data.set([220, 20, 30, 255], i);
+    const cover = new Uint8Array(jpeg.encode({ data, width: side, height: side }, 95).data);
+    const red = (bytes: Uint8Array) => {
+      const { data: pixels } = jpeg.decode(bytes, { useTArray: true });
+      let count = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i]! > 180 && pixels[i + 1]! < 70 && pixels[i + 2]! < 80) count += 1;
+      }
+      return count;
+    };
+    const plain = renderer.render({ kind: 'daily', date: '2027-01-01', ...song });
+    const withCover = renderer.render({
+      kind: 'daily',
+      date: '2027-01-01',
+      ...song,
+      cover: { bytes: cover, contentType: 'image/jpeg' },
+    });
+    expect(jpegSize(withCover.bytes)).toEqual({ width: 1080, height: 1350 });
+    expect(red(plain.bytes)).toBe(0);
+    // La funda mide unos 450 px por lado en el arte final.
+    expect(red(withCover.bytes)).toBeGreaterThan(300 * 300);
   });
 });

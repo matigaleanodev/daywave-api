@@ -30,6 +30,7 @@ function setup(options: Parameters<typeof createSimulatedGraph>[0] = {}) {
     sleep,
     advance: (ms: number) => (clock += ms),
     at: () => clock,
+    now: () => clock,
     deadline: () => clock + 90_000,
   };
 }
@@ -69,11 +70,13 @@ describe('Instagram client', () => {
   });
 
   it('no publica si el token corresponde a otra cuenta', async () => {
-    const { meta, deadline } = setup();
+    const { meta, deadline, now } = setup();
     const client = createInstagramClient({
-      graph: createGraphClient({ accessToken: meta.token, fetch: meta.fetch }),
+      // El mismo reloj simulado que el plazo: con el reloj real, el plazo ya habría vencido.
+      graph: createGraphClient({ accessToken: meta.token, fetch: meta.fetch, now }),
       instagramUserId: meta.instagram.id,
       expectedUsername: 'otra.cuenta',
+      now,
     });
     await expect(client.publish(post, { deadline: deadline() })).rejects.toMatchObject({
       reason: 'AUTH',

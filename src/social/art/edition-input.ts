@@ -1,8 +1,8 @@
 import type { SocialEdition } from '../types.ts';
-import type { SocialArtInput } from './types.ts';
+import type { SocialArtInput, SocialCover } from './types.ts';
 
 /** Entrada del arte a partir de la edición que arma la distribución. */
-export function socialArtInputOf(edition: SocialEdition): SocialArtInput {
+export function socialArtInputOf(edition: SocialEdition, cover?: SocialCover): SocialArtInput {
   const song = {
     title: edition.title,
     artist: edition.artist,
@@ -15,5 +15,5 @@ export function socialArtInputOf(edition: SocialEdition): SocialArtInput {
       edition.prelaunch.format === 'extra' ? 'prelaunch-extra-test' : 'prelaunch-daily-test';
     return { kind, ...song };
   }
-  return { kind: edition.kind, date: edition.editionDate, ...song };
+  return { kind: edition.kind, date: edition.editionDate, ...song, ...(cover && { cover }) };
 }

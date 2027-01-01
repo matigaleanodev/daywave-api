@@ -1,9 +1,19 @@
 /**
  * Arte social de Daywave: una imagen propia por publicación en Instagram, Threads y Facebook.
  * Nunca usa la portada de Spotify (términos de Spotify y decisión editorial): se compone con la
- * identidad de la web (funda de Daywave, vinilo, folio y filetes ámbar) en el tema claro.
+ * identidad de la web (funda, vinilo, folio y filetes ámbar) en el tema claro. La funda lleva la
+ * tapa del disco de Cover Art Archive si la hay, y si no, la de Daywave.
  */
 import type { IsoDate } from '../../shared/dates.ts';
+
+/**
+ * Tapa del disco de la edición (Cover Art Archive, nunca Spotify). Sin tapa, la funda es la de
+ * Daywave.
+ */
+export interface SocialCover {
+  bytes: Uint8Array;
+  contentType: 'image/jpeg' | 'image/png';
+}
 
 export interface SocialSong {
   title: string;
@@ -20,8 +30,8 @@ export interface SocialSong {
  * - `prelaunch`: anuncio de prelanzamiento (la portada editorial de la web, en inglés).
  */
 export type SocialArtInput =
-  | ({ kind: 'daily'; date: IsoDate } & SocialSong)
-  | ({ kind: 'extra'; date: IsoDate } & SocialSong)
+  | ({ kind: 'daily'; date: IsoDate; cover?: SocialCover } & SocialSong)
+  | ({ kind: 'extra'; date: IsoDate; cover?: SocialCover } & SocialSong)
   | ({ kind: 'prelaunch-daily-test' } & SocialSong)
   | ({ kind: 'prelaunch-extra-test' } & SocialSong)
   | { kind: 'prelaunch' };

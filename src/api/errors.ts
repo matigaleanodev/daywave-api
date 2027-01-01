@@ -32,3 +32,9 @@ export const routeNotFound = () => new ApiError('ROUTE_NOT_FOUND', 404, 'Route d
 /** Mensaje genérico: nunca el motivo ni el detalle del proveedor. */
 export const playbackUnavailable = () =>
   new ApiError('PLAYBACK_UNAVAILABLE', 503, 'Playback is temporarily unavailable');
+
+export const coverArtNotFound = () =>
+  new ApiError('COVER_ART_NOT_FOUND', 404, 'No album cover is known for this edition');
+
+export const coverArtUnavailable = () =>
+  new ApiError('COVER_ART_UNAVAILABLE', 503, 'Album cover is temporarily unavailable');

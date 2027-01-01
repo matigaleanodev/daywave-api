@@ -110,16 +110,18 @@ describe('Tracks365ApiStack', () => {
     });
   });
 
-  it('expone en la API pública solo sus rutas GET (ordinarias, extraordinarias y reproducción), sin comodines', () => {
+  it('expone en la API pública solo sus rutas GET (ordinarias, extraordinarias, reproducción y tapa), sin comodines', () => {
     const routes = routesOf(synth(), 'HttpApi');
     const keys = routes.map((route) => route.RouteKey).sort();
     expect(keys).toEqual([
       'GET /api/extras',
       'GET /api/extras/{date}/{id}',
+      'GET /api/extras/{date}/{id}/cover-art',
       'GET /api/extras/{date}/{id}/spotify',
       'GET /api/tracks',
       'GET /api/tracks/today',
       'GET /api/tracks/{date}',
+      'GET /api/tracks/{date}/cover-art',
       'GET /api/tracks/{date}/spotify',
     ]);
     for (const route of routes) {

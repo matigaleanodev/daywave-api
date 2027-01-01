@@ -116,4 +116,26 @@ describe('createSocialComposer', () => {
       ok: true,
     });
   });
+
+  it('pasa la tapa del disco al arte y, si falla, compone con la funda propia', async () => {
+    const cover = { bytes: new Uint8Array([0xff, 0xd8, 0xff]), contentType: 'image/jpeg' as const };
+    const withCover = fakeRenderer();
+    const composer = createSocialComposer({
+      renderer: async () => withCover.renderer,
+      host: fakeHost(),
+      cover: async () => cover,
+    });
+    expect((await composer.compose(socialEdition(), 'instagram')).ok).toBe(true);
+    expect(withCover.inputs).toEqual([expect.objectContaining({ kind: 'daily', cover })]);
+
+    const failing = fakeRenderer();
+    const fallback = createSocialComposer({
+      renderer: async () => failing.renderer,
+      host: fakeHost(),
+      cover: () => Promise.reject(new Error('sin red')),
+    });
+    expect((await fallback.compose(socialEdition(), 'instagram')).ok).toBe(true);
+    expect(failing.inputs).toHaveLength(1);
+    expect(failing.inputs[0]).not.toHaveProperty('cover');
+  });
 });
