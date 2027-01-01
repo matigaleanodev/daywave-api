@@ -15,7 +15,13 @@ function setup() {
   const meta = createSimulatedGraph({ now: () => clock });
   const graph = createGraphClient({ accessToken: meta.token, fetch: meta.fetch, now: () => clock });
   const client = createFacebookPageClient({ graph, pageId: meta.page.id });
-  return { meta, client, advance: (ms: number) => (clock += ms), deadline: () => clock + 60_000 };
+  return {
+    meta,
+    client,
+    now: () => clock,
+    advance: (ms: number) => (clock += ms),
+    deadline: () => clock + 60_000,
+  };
 }
 
 describe('Facebook Page client', () => {
@@ -48,9 +54,10 @@ describe('Facebook Page client', () => {
   });
 
   it('no publica si el token no ve la página configurada', async () => {
-    const { meta, deadline } = setup();
+    const { meta, deadline, now } = setup();
     const client = createFacebookPageClient({
-      graph: createGraphClient({ accessToken: 'otro', fetch: meta.fetch }),
+      // El mismo reloj simulado que el plazo: con el reloj real, el plazo ya habría vencido.
+      graph: createGraphClient({ accessToken: 'otro', fetch: meta.fetch, now }),
       pageId: meta.page.id,
     });
     await expect(client.publish(post, { deadline: deadline() })).rejects.toMatchObject({
