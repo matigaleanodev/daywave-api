@@ -6,8 +6,10 @@ import { findIncompleteFields } from '../tracks/completeness.ts';
 import { isPublishedDate, PUBLICATION_START_DATE } from '../tracks/publication.ts';
 import type { TrackRepository } from '../tracks/repository.ts';
 import type { DailyTrack } from '../tracks/types.ts';
+import type { CoverArtSource, CoverArtTarget } from './cover-art.ts';
 import {
   toPublicTrack,
+  type CoverArtResponse,
   type ExtraListResponse,
   type ExtraResponse,
   type PlaybackResponse,
@@ -16,6 +18,8 @@ import {
 } from './contracts.ts';
 import {
   ApiError,
+  coverArtNotFound,
+  coverArtUnavailable,
   extraNotFound,
   invalidDate,
   invalidExtraId,
@@ -47,6 +51,8 @@ export interface ApiDependencies {
   extras?: ExtraSource;
   /** Reproducción bajo demanda; sin fuente (local sin simulación), las rutas `/spotify` dan 503. */
   playback?: PlaybackSource;
+  /** Tapa del disco (MusicBrainz); sin fuente, las rutas `/cover-art` dan 404. */
+  coverArt?: CoverArtSource;
   now: () => Date;
   /** Primera fecha pública; solo se cambia en entornos locales con datos de desarrollo. */
   publicationStartDate?: IsoDate;
@@ -73,6 +79,7 @@ export function createRoutes({
   repository,
   extras,
   playback,
+  coverArt,
   now,
   publicationStartDate = PUBLICATION_START_DATE,
 }: ApiDependencies): ApiRoute[] {
@@ -174,6 +181,31 @@ export function createRoutes({
       }
     };
 
+  /**
+   * Solo el MBID del disco de una edición ya visible, con la misma visibilidad que el detalle. Sin
+   * disco confirmado, 404; si falla la lectura del catálogo, 503 genérico. El dato es propio y
+   * estable, pero la visibilidad depende de la zona: la respuesta tampoco se comparte.
+   */
+  const respondWithCoverArt = async (
+    target: CoverArtTarget,
+  ): Promise<APIGatewayProxyStructuredResultV2> => {
+    let releaseGroupMbid: string | null;
+    try {
+      releaseGroupMbid = coverArt ? await coverArt.releaseGroupOf(target) : null;
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'cover-art-failed',
+          name: error instanceof Error ? error.name : typeof error,
+        }),
+      );
+      throw coverArtUnavailable();
+    }
+    if (!releaseGroupMbid) throw coverArtNotFound();
+    const body: CoverArtResponse = { data: { releaseGroupMbid } };
+    return jsonResponse(200, body);
+  };
+
   return [
     {
       method: 'GET',
@@ -199,6 +231,15 @@ export function createRoutes({
         const { workId, recordingId } = await visibleTrack(date, today);
         return respondWithPlayback({ workId, recordingId });
       }),
+    },
+    {
+      method: 'GET',
+      path: '/api/tracks/{date}/cover-art',
+      handler: async (event: APIGatewayProxyEventV2) => {
+        const { date, today } = trackDateOf(event);
+        const { workId, recordingId, album } = await visibleTrack(date, today);
+        return respondWithCoverArt({ workId, recordingId, album });
+      },
     },
     {
       method: 'GET',
@@ -297,6 +338,14 @@ export function createRoutes({
         const { workId, recordingId } = await visibleExtra(event);
         return respondWithPlayback({ workId, recordingId });
       }),
+    },
+    {
+      method: 'GET',
+      path: '/api/extras/{date}/{id}/cover-art',
+      handler: async (event: APIGatewayProxyEventV2) => {
+        const { workId, recordingId, album } = await visibleExtra(event);
+        return respondWithCoverArt({ workId, recordingId, album });
+      },
     },
   ];
 }

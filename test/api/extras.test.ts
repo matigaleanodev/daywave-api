@@ -106,10 +106,12 @@ describe('rutas públicas', () => {
     expect([...PUBLIC_ROUTE_KEYS].sort()).toEqual([
       'GET /api/extras',
       'GET /api/extras/{date}/{id}',
+      'GET /api/extras/{date}/{id}/cover-art',
       'GET /api/extras/{date}/{id}/spotify',
       'GET /api/tracks',
       'GET /api/tracks/today',
       'GET /api/tracks/{date}',
+      'GET /api/tracks/{date}/cover-art',
       'GET /api/tracks/{date}/spotify',
     ]);
   });
