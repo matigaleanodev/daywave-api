@@ -136,12 +136,14 @@ export interface SleeveOptions {
   label: string;
   numberSize?: number;
   special?: boolean;
+  /** Tapa del disco como `data:` URI: reemplaza la funda de Daywave. */
+  cover?: string;
   measure: MeasureText;
 }
 
 /**
  * `<app-launch-art>`: funda de Daywave con el número en ámbar y el wordmark, y el vinilo detrás.
- * Es el arte propio que reemplaza a la portada en redes.
+ * Con `cover`, la funda es la tapa del disco (Cover Art Archive) y el vinilo sigue detrás.
  */
 export function sleeve(options: SleeveOptions): { svg: string; height: number } {
   const { x, y, width } = options;
@@ -156,6 +158,13 @@ export function sleeve(options: SleeveOptions): { svg: string; height: number } 
     number: options.number,
     measure: options.measure,
   });
+  if (options.cover) {
+    // La tapa ocupa la funda entera, recortada al cuadrado, con el mismo filete de borde.
+    const cover =
+      `<image x="${num(x)}" y="${num(y)}" width="${num(side)}" height="${num(side)}" preserveAspectRatio="xMidYMid slice" href="${escapeXml(options.cover)}"/>` +
+      `<rect x="${num(x + 0.5)}" y="${num(y + 0.5)}" width="${num(side - 1)}" height="${num(side - 1)}" fill="none" stroke="${C.rule}" stroke-width="1"/>`;
+    return { svg: record + cover, height: side };
+  }
   const wordmark = 1.7 * rem;
   const wordmarkTop = y + side - 1 - 1.1 * rem - wordmark;
   const jacket =
