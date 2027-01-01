@@ -2,6 +2,11 @@
 
 [Español](CHANGELOG.es.md)
 
+## 1.8.0
+
+- Adds public Cover Art Archive endpoints for daily tracks and extras. A cover is available when the MusicBrainz release group matches the edition’s album.
+- Uses the verified album cover on social artwork, with the Daywave sleeve as a fallback.
+
 ## 1.7.2
 
 - Removes the four CloudWatch alarms of the scheduled jobs. Functions, logs, schedulers and the alerts topic do not change.
