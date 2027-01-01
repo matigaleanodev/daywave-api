@@ -11,6 +11,8 @@ export type ApiErrorCode =
   | 'EXTRA_NOT_FOUND'
   | 'ROUTE_NOT_FOUND'
   | 'PLAYBACK_UNAVAILABLE'
+  | 'COVER_ART_NOT_FOUND'
+  | 'COVER_ART_UNAVAILABLE'
   | 'INTERNAL_ERROR';
 
 /** Cuerpo de toda respuesta de error. `requestId` permite correlacionar con CloudWatch. */
@@ -95,5 +97,16 @@ export interface PlaybackResponse {
   data: {
     spotifyTrackId: string;
     spotifyUrl: string;
+  };
+}
+
+/**
+ * GET /api/tracks/:date/cover-art y GET /api/extras/:date/:id/cover-art. El `release group` de
+ * MusicBrainz del disco de la edición; la imagen está en
+ * `https://coverartarchive.org/release-group/{releaseGroupMbid}/front`.
+ */
+export interface CoverArtResponse {
+  data: {
+    releaseGroupMbid: string;
   };
 }

@@ -104,7 +104,7 @@ aws $P cloudformation wait stack-update-complete --stack-name $S
 
 Con el release ya en `main`, el workflow **foundation** no encontraría nada que cambiar; solo hace falta para el próximo cambio de roles que pase por `main`.
 
-Las rutas de reproducción de la API pública (`/spotify`) requieren que el rol `tracks365-http` tenga `ssm:GetParameters` sobre las credenciales de la app de Spotify y `dynamodb:GetItem` sobre `WORK`, `CATART` y `LINK`, y que la boundary `runtime` los permita. Si la fundación desplegada no los tiene, publicá la boundary `runtime` regenerada y aplicá la fundación con este procedimiento **antes** de desplegar la API. Sin esos permisos, esas rutas fallan y el resto de la API sigue igual.
+Las rutas de reproducción de la API pública (`/spotify`) y las de tapa (`/cover-art`, que solo leen `WORK`) requieren que el rol `tracks365-http` tenga `ssm:GetParameters` sobre las credenciales de la app de Spotify y `dynamodb:GetItem` sobre `WORK`, `CATART` y `LINK`, y que la boundary `runtime` los permita. Si la fundación desplegada no los tiene, publicá la boundary `runtime` regenerada y aplicá la fundación con este procedimiento **antes** de desplegar la API. Sin esos permisos, esas rutas fallan y el resto de la API sigue igual.
 
 Cuando un release posterior cambia las boundaries o la política de CloudFormation de la fundación y el despliegue de la API está pausado, integrá primero el release y ejecutá **foundation** desde `main` en este orden: `update-iam` (una versión nueva de cada boundary cuyo documento cambió, más la política vigente; se detiene si una boundary no tiene cupo de versiones), `plan`, revisar el change set y `apply`. Reanudá el despliegue de la API solo después.
 

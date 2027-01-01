@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 /**
  * Compositor real: texto en inglés por canal y alt (hilo 4), imagen propia de Daywave renderizada
  * una sola vez por edición y subida a un `SocialImageHost` que devuelve una URL HTTPS que Meta
- * pueda descargar. Nunca usa portadas de Spotify.
+ * pueda descargar. La funda lleva la tapa de Cover Art Archive si la hay; nunca portadas de Spotify.
  */
+import type { FetchEditionCover } from './art/cover-fetch.ts';
 import { socialArtInputOf } from './art/edition-input.ts';
 import type { SocialArtRenderer } from './art/types.ts';
 import { composeSocialAltText, composeSocialText } from './text/captions.ts';
@@ -18,6 +19,8 @@ export interface SocialComposerDependencies {
   /** Carga diferida: el WASM y las fuentes solo se leen si hay algo que publicar. */
   renderer: () => Promise<SocialArtRenderer>;
   host: SocialImageHost;
+  /** Tapa del disco para la funda; sin ella, o si falla, va la funda de Daywave. */
+  cover?: FetchEditionCover;
 }
 
 /**
@@ -41,7 +44,8 @@ export function createSocialComposer(deps: SocialComposerDependencies): SocialCo
           renderer = undefined;
           throw error;
         });
-        const image = loaded.render(socialArtInputOf(edition));
+        const cover = deps.cover ? await deps.cover(edition).catch(() => null) : null;
+        const image = loaded.render(socialArtInputOf(edition, cover ?? undefined));
         if (image.degraded) return undefined;
         const digest = createHash('sha256').update(image.bytes).digest('hex');
         const key = socialImageKey(edition.key).replace(/\.jpg$/, `-${digest}.jpg`);

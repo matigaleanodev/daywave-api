@@ -17,7 +17,9 @@ import { DynamoEditorialStore } from '../editorial/dynamo-store.ts';
 import { createExtraReader } from '../editorial/extra-reader.ts';
 import { join } from 'node:path';
 import { createRotationPersister } from '../config/spotify-secrets-sync.ts';
+import { createEditionCoverFetcher, type FetchEditionCover } from '../social/art/cover-fetch.ts';
 import { loadSocialArtRendererFromDisk } from '../social/art/resvg-renderer.ts';
+import { SITE_ORIGIN } from '../social/edition.ts';
 import { createSocialComposer, type SocialImageHost } from '../social/composer.ts';
 import { createFacebookChannel, createInstagramChannel } from '../social/meta/channels.ts';
 import { createGraphClient, type GraphClient } from '../social/meta/graph.ts';
@@ -47,6 +49,8 @@ export interface SocialDependencyOptions {
   /** Donde se suben las imágenes para que Meta las descargue. Sin host, nada se publica. */
   imageHost?: SocialImageHost;
   renderer?: Parameters<typeof createSocialComposer>[0]['renderer'];
+  /** Tapa del disco para la funda (por defecto, `/art/...` del sitio). `null`: sin tapa. */
+  cover?: FetchEditionCover | null;
   renewThreadsToken?: boolean;
 }
 
@@ -172,6 +176,9 @@ export function createSocialDependencies(
               wasmPath: join(artDir, 'index_bg.wasm'),
               fontsDir: join(artDir, 'fonts'),
             })),
+        ...(options.cover !== null && {
+          cover: options.cover ?? createEditionCoverFetcher({ origin: SITE_ORIGIN }),
+        }),
       })
     : IMAGE_HOST_MISSING;
 
